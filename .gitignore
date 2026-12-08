@@ -9,3 +9,4 @@ coverage/
 .vektor-executions.json
 .vektor-dryrun-ledger.json
 
+.env
