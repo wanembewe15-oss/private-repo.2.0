@@ -542,7 +542,7 @@ export function StrategyBacktester({
 
                       {chartGeometry.coords.map((c, idx) => (
                         <circle
-                          key={c.data.timestamp}
+                          key={`${c.data.timestamp}-${idx}`}
                           cx={c.x}
                           cy={c.y}
                           r={hoverIdx === idx ? 4.5 : 2}

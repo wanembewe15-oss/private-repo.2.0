@@ -41,6 +41,7 @@ import {
   buildCalendarMonthGrid,
   buildDailyPnlMap,
   buildPnlTimeline,
+  getExecutionNetPnlUsd,
   groupExecutionsByDate,
   toLocalDateKey,
   type HeatmapScope,
@@ -256,8 +257,8 @@ export function ContractExecutionHistory({
     const dryRuns = executions.filter((e) => e.status === 'dry_run').length;
     const failed = executions.filter((e) => e.status === 'failed').length;
     const realizedConfirmedUsd = executions
-      .filter((e) => e.status === 'confirmed')
-      .reduce((acc, e) => acc + e.expectedNetProfitUsd, 0);
+      .filter((e) => e.status === 'confirmed' || (e.status === 'failed' && !e.isDryRun))
+      .reduce((acc, e) => acc + getExecutionNetPnlUsd(e), 0);
     const realizedVolumeUsd = executions
       .filter((e) => e.status === 'confirmed')
       .reduce((acc, e) => acc + e.borrowUsd, 0);

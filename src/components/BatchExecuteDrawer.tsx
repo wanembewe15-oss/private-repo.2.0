@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -31,10 +31,10 @@ import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
 import { formatZambiaTime } from '../lib/timezone.ts';
 import {
   authFetch,
-  executeArbitrageTransaction,
   type ExecutionReceipt,
   type WalletState,
 } from '../utils/wallet.ts';
+import { executionService } from '../lib/ExecutionService.ts';
 import { ChainIcon, DexIcon } from './TerminalBadges.tsx';
 
 interface BatchExecuteDrawerProps {
@@ -62,6 +62,7 @@ interface BatchExecuteDrawerProps {
   todayLiveLossUsd?: number;
   liveBlockHeight?: number;
   isAuthenticated?: boolean;
+  authReady?: boolean;
   onRequestAuth?: () => void;
 }
 
@@ -88,6 +89,7 @@ export function BatchExecuteDrawer({
   todayLiveLossUsd = 0,
   liveBlockHeight,
   isAuthenticated = false,
+  authReady = true,
   onRequestAuth,
 }: BatchExecuteDrawerProps) {
   const lead = opportunities[0];
@@ -113,17 +115,105 @@ export function BatchExecuteDrawer({
   const [execBusy, setExecBusy] = useState<boolean>(false);
   const [receipt, setReceipt] = useState<ExecutionReceipt | null>(null);
   const [copiedCalldata, setCopiedCalldata] = useState<boolean>(false);
+  const [lastPreflightKey, setLastPreflightKey] = useState<string | null>(null);
+
+  const opportunitiesRef = useRef(opportunities);
+  opportunitiesRef.current = opportunities;
+  const batchSimRef = useRef<BatchSimulationResult | null>(batchSim);
+  batchSimRef.current = batchSim;
+  const simLoadingRef = useRef<boolean>(simLoading);
+  simLoadingRef.current = simLoading;
+  const inFlightBatchParamKeyRef = useRef<string | null>(null);
+  const lastBatchTriggerRef = useRef<number>(0);
+  const simReqIdRef = useRef<number>(0);
+  const simAbortRef = useRef<AbortController | null>(null);
+  const preflightReqIdRef = useRef<number>(0);
+  const preflightAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      simAbortRef.current?.abort();
+      preflightAbortRef.current?.abort();
+      inFlightBatchParamKeyRef.current = null;
+      executionService.clearContext('BatchExecuteDrawer');
+    };
+  }, []);
+
+  const batchParamKey = useMemo(
+    () =>
+      [
+        chainId,
+        executorAddress.toLowerCase(),
+        flashLoanProvider,
+        slippageBps,
+        gasMultiplier,
+        mevProtection,
+        executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
+        opportunities.map((o) => `${o.id}:${Math.round(o.optimalBorrowUsd)}`).join(','),
+      ].join('|'),
+    [
+      chainId,
+      executorAddress,
+      flashLoanProvider,
+      slippageBps,
+      gasMultiplier,
+      mevProtection,
+      executionMode,
+      liveExecutionEnabled,
+      opportunities,
+    ]
+  );
+
+  const batchItemsKey = useMemo(
+    () =>
+      opportunities
+        .map(
+          (opp) =>
+            `${opp.id}:${opp.buyPriceUsd.toFixed(6)}:${opp.sellPriceUsd.toFixed(6)}:${Math.round(opp.optimalBorrowUsd)}`
+        )
+        .join('|'),
+    [opportunities]
+  );
 
   const runBatchSimulation = useCallback(
-    async (signal?: { active: boolean }) => {
-      if (opportunities.length < 2) return;
-      if (!isAuthenticated) {
-        if (!signal || signal.active) {
-          setSimError('Sign in with Google to simulate and verify multi-call batch execution.');
-          setBatchSim(null);
-        }
+    async (reason: 'params' | 'quote' | 'manual' = 'params') => {
+      const activeOpps = opportunitiesRef.current;
+      if (activeOpps.length < 2) return;
+
+      if (!authReady) {
+        setSimLoading(true);
+        setSimError(null);
         return;
       }
+
+      if (!isAuthenticated) {
+        simAbortRef.current?.abort();
+        inFlightBatchParamKeyRef.current = null;
+        setSimLoading(false);
+        setSimError('Sign in with Google to simulate and verify multi-call batch execution.');
+        setBatchSim(null);
+        return;
+      }
+
+      if (
+        reason === 'quote' &&
+        simLoadingRef.current &&
+        inFlightBatchParamKeyRef.current === batchParamKey
+      ) {
+        return;
+      }
+
+      const reqId = ++simReqIdRef.current;
+      simAbortRef.current?.abort();
+      inFlightBatchParamKeyRef.current = batchParamKey;
+
+      const controller = new AbortController();
+      simAbortRef.current = controller;
+      let timedOut = false;
+      const timeoutHandle = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 16_000);
 
       setSimLoading(true);
       setSimError(null);
@@ -131,6 +221,7 @@ export function BatchExecuteDrawer({
         const res = await authFetch('/api/batch-simulate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             chainId,
             executorAddress,
@@ -139,8 +230,8 @@ export function BatchExecuteDrawer({
             slippageBps,
             gasMultiplier,
             mevProtection,
-            executionMode,
-            items: opportunities.map((opp) => ({
+            executionMode: executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
+            items: activeOpps.map((opp) => ({
               opportunityId: opp.id,
               pair: opp.pair,
               baseSymbol: opp.baseSymbol,
@@ -164,27 +255,35 @@ export function BatchExecuteDrawer({
             })),
           }),
         });
+        if (reqId !== simReqIdRef.current) return;
         const json = await res.json().catch(() => ({}));
+        if (reqId !== simReqIdRef.current) return;
         if (!res.ok) {
           throw new Error((json as { error?: string }).error || 'Batch simulation failed');
         }
-        if (!signal || signal.active) {
-          setBatchSim(json as BatchSimulationResult);
-        }
+        setBatchSim(json as BatchSimulationResult);
       } catch (err) {
-        if (!signal || signal.active) {
+        if (reqId !== simReqIdRef.current) return;
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        if (timedOut) {
+          setSimError('Batch simulation timed out — click Refresh Simulation to retry.');
+          setBatchSim(null);
+        } else if (!isAbort) {
           setSimError(err instanceof Error ? err.message : 'Batch simulation error');
           setBatchSim(null);
         }
       } finally {
-        if (!signal || signal.active) {
+        window.clearTimeout(timeoutHandle);
+        if (reqId === simReqIdRef.current) {
+          inFlightBatchParamKeyRef.current = null;
           setSimLoading(false);
         }
       }
     },
     [
-      opportunities,
+      authReady,
       isAuthenticated,
+      batchParamKey,
       chainId,
       executorAddress,
       wallet.address,
@@ -193,106 +292,177 @@ export function BatchExecuteDrawer({
       gasMultiplier,
       mevProtection,
       executionMode,
+      liveExecutionEnabled,
     ]
   );
 
   useEffect(() => {
-    const signal = { active: true };
-    const timer = setTimeout(() => {
-      void runBatchSimulation(signal);
-    }, 150);
+    const isManual = simTrigger !== lastBatchTriggerRef.current;
+    lastBatchTriggerRef.current = simTrigger;
+    const timer = window.setTimeout(() => {
+      void runBatchSimulation(isManual ? 'manual' : 'params');
+    }, isManual ? 10 : 120);
     return () => {
-      signal.active = false;
-      clearTimeout(timer);
+      window.clearTimeout(timer);
     };
   }, [runBatchSimulation, simTrigger]);
 
-  // Run Live Pre-Flight verification whenever Live Mode is active with encoded batch calldata
-  const runLivePreflight = useCallback(
-    async (signal?: { active: boolean }) => {
-      if (
-        executionMode !== 'live' ||
-        !batchSim ||
-        !batchSim.batchCalldataEncoded ||
-        !isAuthenticated ||
-        !wallet.address
-      ) {
-        if (!signal || signal.active) {
-          setPreflight(null);
-          setPreflightError(null);
-        }
-        return;
-      }
+  useEffect(() => {
+    if (!batchSimRef.current || simLoadingRef.current || !authReady || !isAuthenticated) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runBatchSimulation('quote');
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [batchItemsKey, authReady, isAuthenticated, runBatchSimulation]);
 
-      setPreflightLoading(true);
-      setPreflightError(null);
-      try {
-        const res = await authFetch('/api/live-preflight', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chainId: batchSim.chainId,
-            executorAddress: batchSim.targetContract,
-            callerAddress: wallet.address,
-            calldataHex: batchSim.batchCalldataHex,
-            borrowUsd: batchSim.totalBorrowUsd,
-            grossSpreadUsd: batchSim.totalGrossSpreadUsd,
-            dexFeeUsd: batchSim.totalDexFeesUsd,
-            flashLoanFeeUsd: batchSim.totalFlashLoanFeesUsd,
-            slippageBps,
-            mevBribeUsd: batchSim.totalMevBribeUsd,
-            maxGasGwei,
-            dailyLossLimitUsd,
-            todayLiveLossUsd,
-            emergencyPaused,
-            customRpcUrl: customPrivateRpcUrl.trim() || undefined,
-          }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error((json as { error?: string }).error || 'Batch live pre-flight failed');
-        }
-        if (!signal || signal.active) {
-          setPreflight(json as LivePreflightReport);
-        }
-      } catch (err) {
-        if (!signal || signal.active) {
-          setPreflightError(
-            err instanceof Error ? err.message : 'Unable to complete live batch pre-flight check.'
-          );
-          setPreflight(null);
-        }
-      } finally {
-        if (!signal || signal.active) {
-          setPreflightLoading(false);
-        }
-      }
-    },
-    [
+  const currentPreflightKey = useMemo(() => {
+    if (!batchSim || !batchSim.batchCalldataEncoded) return null;
+    return [
       executionMode,
-      batchSim,
-      isAuthenticated,
-      wallet.address,
+      batchSim.chainId,
+      batchSim.targetContract.toLowerCase(),
+      (wallet.address ?? '').toLowerCase(),
+      batchSim.batchCalldataHex,
+      batchSim.totalBorrowUsd,
+      batchSim.netProfitUsd.toFixed(4),
       slippageBps,
-      maxGasGwei,
-      dailyLossLimitUsd,
+      maxGasGwei ?? 'none',
+      dailyLossLimitUsd ?? 'none',
       todayLiveLossUsd,
-      emergencyPaused,
-      customPrivateRpcUrl,
-    ]
-  );
+      emergencyPaused ? 'paused' : 'active',
+      customPrivateRpcUrl.trim(),
+    ].join('|');
+  }, [
+    executionMode,
+    batchSim?.chainId,
+    batchSim?.targetContract,
+    wallet.address,
+    batchSim?.batchCalldataEncoded,
+    batchSim?.batchCalldataHex,
+    batchSim?.totalBorrowUsd,
+    batchSim?.netProfitUsd,
+    slippageBps,
+    maxGasGwei,
+    dailyLossLimitUsd,
+    todayLiveLossUsd,
+    emergencyPaused,
+    customPrivateRpcUrl,
+  ]);
+
+  const effectiveLiveMode = executionMode === 'live' && liveExecutionEnabled;
+
+  // Run Live Pre-Flight verification whenever Live Mode is active with encoded batch calldata
+  const runLivePreflight = useCallback(async () => {
+    if (
+      !effectiveLiveMode ||
+      !batchSim ||
+      !batchSim.batchCalldataEncoded ||
+      !isAuthenticated ||
+      !wallet.address
+    ) {
+      preflightAbortRef.current?.abort();
+      preflightReqIdRef.current += 1;
+      setPreflightLoading(false);
+      setPreflight(null);
+      setPreflightError(null);
+      setLastPreflightKey(null);
+      return;
+    }
+
+    if (currentPreflightKey && currentPreflightKey === lastPreflightKey && preflight) {
+      setPreflightLoading(false);
+      return;
+    }
+
+    const reqId = ++preflightReqIdRef.current;
+    preflightAbortRef.current?.abort();
+    const controller = new AbortController();
+    preflightAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutHandle = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 14_000);
+
+    const keySnapshot = currentPreflightKey;
+    setPreflightLoading(true);
+    setPreflightError(null);
+    try {
+      const res = await authFetch('/api/live-preflight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          chainId: batchSim.chainId,
+          executorAddress: batchSim.targetContract,
+          callerAddress: wallet.address,
+          calldataHex: batchSim.batchCalldataHex,
+          borrowUsd: batchSim.totalBorrowUsd,
+          grossSpreadUsd: batchSim.totalGrossSpreadUsd,
+          dexFeeUsd: batchSim.totalDexFeesUsd,
+          flashLoanFeeUsd: batchSim.totalFlashLoanFeesUsd,
+          slippageBps,
+          mevBribeUsd: batchSim.totalMevBribeUsd,
+          maxGasGwei,
+          dailyLossLimitUsd,
+          todayLiveLossUsd,
+          emergencyPaused,
+          customRpcUrl: customPrivateRpcUrl.trim() || undefined,
+        }),
+      });
+      if (reqId !== preflightReqIdRef.current) return;
+      const json = await res.json().catch(() => ({}));
+      if (reqId !== preflightReqIdRef.current) return;
+      if (!res.ok) {
+        throw new Error((json as { error?: string }).error || 'Batch live pre-flight failed');
+      }
+      setPreflight(json as LivePreflightReport);
+      setLastPreflightKey(keySnapshot);
+    } catch (err) {
+      if (reqId !== preflightReqIdRef.current) return;
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      if (timedOut) {
+        setPreflightError('Batch pre-flight timed out — click Refresh Simulation to retry.');
+        setPreflight(null);
+      } else if (!isAbort) {
+        setPreflightError(
+          err instanceof Error ? err.message : 'Unable to complete live batch pre-flight check.'
+        );
+        setPreflight(null);
+      }
+    } finally {
+      window.clearTimeout(timeoutHandle);
+      if (reqId === preflightReqIdRef.current) {
+        setPreflightLoading(false);
+      }
+    }
+  }, [
+    effectiveLiveMode,
+    batchSim,
+    isAuthenticated,
+    wallet.address,
+    slippageBps,
+    maxGasGwei,
+    dailyLossLimitUsd,
+    todayLiveLossUsd,
+    emergencyPaused,
+    customPrivateRpcUrl,
+    currentPreflightKey,
+    lastPreflightKey,
+    preflight,
+  ]);
 
   useEffect(() => {
-    const signal = { active: true };
-    void runLivePreflight(signal);
-    return () => {
-      signal.active = false;
-    };
+    void runLivePreflight();
   }, [runLivePreflight]);
 
   const liveBlockers = useMemo(() => {
     const reasons: string[] = [];
-    if (executionMode !== 'live') return reasons;
+    if (!effectiveLiveMode) return reasons;
     if (!isAuthenticated) {
       reasons.push('Sign in with Google to run verified Live Mode pre-flight checks.');
     }
@@ -321,7 +491,7 @@ export function BatchExecuteDrawer({
     }
     return reasons;
   }, [
-    executionMode,
+    effectiveLiveMode,
     isAuthenticated,
     emergencyPaused,
     liveExecutionEnabled,
@@ -332,19 +502,54 @@ export function BatchExecuteDrawer({
     preflight,
   ]);
 
-  const canBroadcastLive =
-    executionMode === 'live' &&
-    liveExecutionEnabled &&
-    !emergencyPaused &&
-    isAuthenticated !== false &&
-    wallet.connected &&
-    wallet.connectionMethod !== 'watch' &&
-    Boolean(batchSim?.batchCalldataEncoded) &&
-    Boolean(batchSim?.supportsBatchMethod) &&
-    Boolean(preflight?.ready) &&
-    !preflightLoading &&
-    !simLoading &&
-    !execBusy;
+  const batchReadiness = useMemo(
+    () =>
+      executionService.evaluateBatchReadiness({
+        executionMode,
+        liveExecutionEnabled,
+        emergencyPaused,
+        isAuthenticated: isAuthenticated !== false,
+        walletConnected: wallet.connected,
+        walletConnectionMethod: wallet.connectionMethod,
+        hasBatchSim: Boolean(batchSim),
+        batchCalldataEncoded: Boolean(batchSim?.batchCalldataEncoded),
+        supportsBatchMethod: Boolean(batchSim?.supportsBatchMethod),
+        simLoading,
+        preflightReady: Boolean(preflight?.ready),
+        preflightLoading,
+        execBusy,
+        simError,
+        receiptStatus: receipt?.status ?? null,
+      }),
+    [
+      executionMode,
+      liveExecutionEnabled,
+      emergencyPaused,
+      isAuthenticated,
+      wallet.connected,
+      wallet.connectionMethod,
+      batchSim,
+      simLoading,
+      preflight?.ready,
+      preflightLoading,
+      execBusy,
+      simError,
+      receipt?.status,
+    ]
+  );
+
+  useEffect(() => {
+    executionService.traceTransition('BatchExecuteDrawer', batchReadiness, {
+      chainId,
+      itemCount: opportunities.length,
+      authReady,
+      isAuthenticated,
+      hasBatchSim: Boolean(batchSim),
+      simLoading,
+    });
+  }, [batchReadiness, chainId, opportunities.length, authReady, isAuthenticated, batchSim, simLoading]);
+
+  const canBroadcastLive = batchReadiness.canBroadcastLive;
 
   const buildBatchPairLabel = () => {
     const firstPair = opportunities[0]?.pair ?? 'ARB';
@@ -384,7 +589,7 @@ export function BatchExecuteDrawer({
       batchSim.totalMevBribeUsd;
 
     try {
-      const res = await executeArbitrageTransaction({
+      const res = await executionService.executeTrade('BatchExecuteDrawer', {
         chainId: batchSim.chainId,
         chainIdNum: batchSim.chainIdNum,
         targetContract: batchSim.targetContract,
@@ -880,7 +1085,7 @@ export function BatchExecuteDrawer({
           )}
 
           {/* Live Mode Pre-Flight Gate Banner */}
-          {executionMode === 'live' && (
+          {batchReadiness.effectiveLiveMode && (
             <div
               className={`rounded-lg border p-3 space-y-2 text-[11px] ${
                 liveBlockers.length > 0
@@ -965,7 +1170,7 @@ export function BatchExecuteDrawer({
 
         {/* Sticky Footer Action Bar */}
         <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#0B0F17]/90 flex flex-wrap items-center justify-between gap-2.5">
-          {!wallet.connected && executionMode === 'live' ? (
+          {!wallet.connected && batchReadiness.effectiveLiveMode ? (
             <button
               type="button"
               onClick={() => void onConnectWallet()}
@@ -974,11 +1179,12 @@ export function BatchExecuteDrawer({
               <Wallet className="w-4 h-4" />
               <span>Connect Signer Wallet</span>
             </button>
-          ) : executionMode === 'live' ? (
+          ) : batchReadiness.effectiveLiveMode ? (
             <>
               <button
                 type="button"
-                disabled={!batchSim || execBusy || simLoading}
+                disabled={!batchReadiness.canExecuteDryRun}
+                title={batchReadiness.disabledReason ?? 'Execute batch paper dry-run'}
                 onClick={() => void handleExecuteBatch(true)}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
               >
@@ -988,6 +1194,7 @@ export function BatchExecuteDrawer({
               <button
                 type="button"
                 disabled={!canBroadcastLive}
+                title={batchReadiness.disabledReason ?? 'Broadcast live multi-call batch transaction'}
                 onClick={() => void handleExecuteBatch(false)}
                 className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shadow-sm"
               >
@@ -999,7 +1206,7 @@ export function BatchExecuteDrawer({
             <>
               <button
                 type="button"
-                disabled={!batchSim || execBusy || simLoading}
+                disabled={!batchReadiness.canExecuteDryRun}
                 onClick={() => void handleQueueBatch()}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
               >
@@ -1007,7 +1214,8 @@ export function BatchExecuteDrawer({
               </button>
               <button
                 type="button"
-                disabled={!batchSim || execBusy || simLoading}
+                disabled={!batchReadiness.canExecuteDryRun}
+                title={batchReadiness.disabledReason ?? 'Simulate batch paper dry-run'}
                 onClick={() => void handleExecuteBatch(true)}
                 className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-lg bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shadow-sm"
               >

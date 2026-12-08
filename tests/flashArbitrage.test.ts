@@ -56,7 +56,11 @@ import {
 } from '../src/lib/dexQuoter.ts';
 import { evaluateOpportunityEconomics, formatDexName } from '../src/lib/economics.ts';
 import {
+  EXECUTOR_CHAIN_KEYS,
+  auditEnvExecutorAddresses,
+  buildAllSimulationExecutors,
   createSimulatedExecutorAddress,
+  parseBulkExecutorAddresses,
   readEnvExecutorAddresses,
   resolveChainExecutorAddress,
   sanitizeAddressBook,
@@ -108,9 +112,19 @@ import {
   buildDailyPerformanceSeries,
   buildDailyPnlMap,
   buildPnlTimeline,
+  getExecutionGasCostUsd,
+  getExecutionNetPnlUsd,
   groupExecutionsByDate,
   toLocalDateKey,
 } from '../src/lib/executionAnalytics.ts';
+import {
+  buildCriticalPreflightKey,
+  buildFullPreflightKey,
+  buildSimulationQuoteKey,
+  buildUserSimulationParamKey,
+  computeTradeExecutionReadiness,
+} from '../src/lib/executionReadiness.ts';
+import { ExecutionService } from '../src/lib/ExecutionService.ts';
 import type {
   ArbitrageOpportunity,
   ChainTelemetry,
@@ -1871,6 +1885,670 @@ test('Performance Chart Analytics: computes daily PnL, Win/Loss ratio, historica
   assert.equal(dryRunOnly.totalNetPnlUsd, 22.5);
   assert.equal(dryRunOnly.totalGasSpendUsd, 0.8);
 });
+
+test('Multi-Chain Executor Audit, Bulk Import Parser, and 7-Network Simulation Setup', () => {
+  // 1. auditEnvExecutorAddresses rejects malformed 41-char Ethereum address and burn addresses
+  const audit = auditEnvExecutorAddresses({
+    EXECUTOR_ADDRESS_ETHEREUM: '0xb9842f2d8e195498aa3da0a317325397dbd9c93', // 41 chars
+    EXECUTOR_ADDRESS_ARBITRUM: '0x1111111111111111111111111111111111111111',
+    EXECUTOR_ADDRESS_BASE: DEAD_BURN_ADDRESS,
+  });
+  assert.equal(audit.validAddresses.ethereum, undefined);
+  assert.equal(audit.validAddresses.arbitrum, '0x1111111111111111111111111111111111111111');
+  assert.equal(audit.validAddresses.base, undefined);
+  assert.equal(audit.warnings.length, 2);
+  const ethWarn = audit.warnings.find((w) => w.chainId === 'ethereum');
+  const baseWarn = audit.warnings.find((w) => w.chainId === 'base');
+  assert.ok(ethWarn);
+  assert.match(ethWarn.reason, /41 characters/);
+  assert.ok(baseWarn);
+
+  // 2. parseBulkExecutorAddresses handles multi-line aliases and rejects malformed entries
+  const bulkText = [
+    '# Comment line',
+    'Arbitrum One: 0x1111111111111111111111111111111111111111',
+    'base=0x2222222222222222222222222222222222222222',
+    'Optimism: 0x3333333333333333333333333333333333333333',
+    'Polygon PoS: 0x4444444444444444444444444444444444444444',
+    'BNB Chain: 0x5555555555555555555555555555555555555555',
+    'Avalanche C-Chain: 0x6666666666666666666666666666666666666666',
+    'ethereum: 0xb9842f2d8e195498aa3da0a317325397dbd9c93',
+  ].join('\n');
+  const parsedMulti = parseBulkExecutorAddresses(bulkText);
+  assert.equal(Object.keys(parsedMulti.parsed).length, 6);
+  assert.equal(parsedMulti.parsed.arbitrum, '0x1111111111111111111111111111111111111111');
+  assert.equal(parsedMulti.parsed.bsc, '0x5555555555555555555555555555555555555555');
+  assert.equal(parsedMulti.parsed.avalanche, '0x6666666666666666666666666666666666666666');
+  assert.equal(parsedMulti.invalidLines.length, 1);
+  assert.match(parsedMulti.invalidLines[0], /ethereum.*41 chars/);
+
+  // JSON format bulk import
+  const parsedJson = parseBulkExecutorAddresses(
+    JSON.stringify({
+      ethereum: '0x7777777777777777777777777777777777777777',
+      base: DEAD_BURN_ADDRESS,
+    })
+  );
+  assert.equal(parsedJson.parsed.ethereum, '0x7777777777777777777777777777777777777777');
+  assert.equal(parsedJson.invalidLines.length, 1);
+
+  // 3. buildAllSimulationExecutors populates all 7 chains & preserves existing valid entries
+  const customSimEth = '0x8888888888888888888888888888888888888888';
+  const simAll = buildAllSimulationExecutors({ ethereum: customSimEth });
+  assert.equal(Object.keys(simAll).length, 7);
+  assert.equal(simAll.ethereum, customSimEth);
+  for (const chainKey of EXECUTOR_CHAIN_KEYS) {
+    assert.ok(simAll[chainKey] && ethers.isAddress(simAll[chainKey]!));
+    assert.notEqual(simAll[chainKey], DEAD_BURN_ADDRESS);
+  }
+
+  // 4. Server wires Mainnet RPC guard & /api/executor/readiness
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /TESTNET_RPC_PATTERN/);
+  assert.match(serverSrc, /app\.post\('\/api\/executor\/readiness'/);
+  assert.match(serverSrc, /auditEnvExecutorAddresses/);
+});
+
+test('Execution Readiness: background quote refreshes keep Execute enabled and preflight key ignores timestamps', () => {
+  const opp = {
+    id: 'arb-weth-usdc',
+    chainId: 'arbitrum' as const,
+    baseAddress: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+    quoteAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+    buyDex: 'Camelot V3',
+    sellDex: 'Uniswap V3',
+    buyPairAddress: '0x1111111111111111111111111111111111111111',
+    sellPairAddress: '0x2222222222222222222222222222222222222222',
+    dataSource: 'live_dex' as const,
+    buyPriceUsd: 3000,
+    sellPriceUsd: 3018,
+    buyLiquidityUsd: 400_000,
+    sellLiquidityUsd: 800_000,
+  };
+
+  const simKeyA = buildUserSimulationParamKey({
+    opportunity: opp,
+    borrowUsd: 15_000,
+    flashLoanProvider: 'balancer_v2',
+    slippageBps: 50,
+    mevProtection: 'mev_blocker',
+    gasMultiplier: 1.15,
+    executorAddress: '0x3333333333333333333333333333333333333333',
+    executionMode: 'live',
+    liveExecutionEnabled: true,
+  });
+  // Changing quote prices changes quoteKey but preserves userParamKey
+  const simKeyTicked = buildUserSimulationParamKey({
+    opportunity: { ...opp, buyPriceUsd: 3001 },
+    borrowUsd: 15_000,
+    flashLoanProvider: 'balancer_v2',
+    slippageBps: 50,
+    mevProtection: 'mev_blocker',
+    gasMultiplier: 1.15,
+    executorAddress: '0x3333333333333333333333333333333333333333',
+    executionMode: 'live',
+    liveExecutionEnabled: true,
+  });
+  assert.equal(simKeyA, simKeyTicked);
+  assert.notEqual(
+    buildSimulationQuoteKey({
+      opportunity: opp,
+      borrowUsd: 15_000,
+      flashLoanProvider: 'balancer_v2',
+      slippageBps: 50,
+      mevProtection: 'mev_blocker',
+      gasMultiplier: 1.15,
+      executorAddress: '0x3333333333333333333333333333333333333333',
+      executionMode: 'live',
+      liveExecutionEnabled: true,
+    }),
+    buildSimulationQuoteKey({
+      opportunity: { ...opp, buyPriceUsd: 3001 },
+      borrowUsd: 15_000,
+      flashLoanProvider: 'balancer_v2',
+      slippageBps: 50,
+      mevProtection: 'mev_blocker',
+      gasMultiplier: 1.15,
+      executorAddress: '0x3333333333333333333333333333333333333333',
+      executionMode: 'live',
+      liveExecutionEnabled: true,
+    })
+  );
+
+  // Preflight keys ignore simulatedAt / blockNumber changes
+  const preKey1 = buildFullPreflightKey({
+    executionMode: 'live',
+    chainId: 'arbitrum',
+    targetContract: '0x3333333333333333333333333333333333333333',
+    walletAddress: '0x4444444444444444444444444444444444444444',
+    calldataHex: '0xdeadbeef',
+    borrowUsd: 15_000,
+    netProfitUsd: 32.5,
+    slippageBps: 50,
+    maxGasGwei: 1,
+    dailyLossLimitUsd: 500,
+    todayLiveLossUsd: 0,
+    emergencyPaused: false,
+  });
+  const critKey1 = buildCriticalPreflightKey({
+    executionMode: 'live',
+    chainId: 'arbitrum',
+    targetContract: '0x3333333333333333333333333333333333333333',
+    walletAddress: '0x4444444444444444444444444444444444444444',
+    borrowUsd: 15_000,
+    slippageBps: 50,
+    maxGasGwei: 1,
+    dailyLossLimitUsd: 500,
+    todayLiveLossUsd: 0,
+    emergencyPaused: false,
+  });
+  assert.ok(preKey1.startsWith(critKey1));
+
+  const mockSim = {
+    executable: true,
+    simulationOnly: false,
+    executionMode: 'live' as const,
+    chainId: 'arbitrum' as const,
+    chainIdNum: 42161,
+    baseDecimals: 18,
+    quoteDecimals: 6,
+    borrowAmountTokens: 5,
+    minProfitTokens: 0.01,
+    borrowUsd: 15_000,
+    grossReturnUsd: 15_050,
+    grossSpreadUsd: 50,
+    grossSpreadBps: 33,
+    dexFeeUsd: 12,
+    flashLoanFeeUsd: 0,
+    slippageImpactUsd: 5,
+    gasCostUsd: 0.5,
+    l1DataFeeUsd: 0.02,
+    mevBribeUsd: 0,
+    netProfitUsd: 32.5,
+    netRoiBps: 21.6,
+    breakEvenBorrowUsd: 2000,
+    priceImpactBps: 3,
+    estimatedGasUnits: 345_000,
+    maxFeePerGasGwei: 0.1,
+    maxPriorityFeeGwei: 0.01,
+    blockNumber: 280000100,
+    calldataHex: '0xdeadbeef',
+    buyCalldata: '0x1234',
+    sellCalldata: '0x5678',
+    quoteData: {
+      quoteSource: 'onchain_quoter' as const,
+      onChainQuoteVerified: true,
+      buyPoolAddress: '0x1111111111111111111111111111111111111111',
+      sellPoolAddress: '0x2222222222222222222222222222222222222222',
+      expectedQuoteOut: '15050',
+      minQuoteOut: '15000',
+      expectedBaseBack: '5.01',
+      minBaseBack: '5.00',
+      buyPoolKind: 'uniswap_v3',
+      sellPoolKind: 'uniswap_v3',
+      detail: 'ok',
+    },
+    ethCallRevertReason: null,
+    targetContract: '0x3333333333333333333333333333333333333333',
+    checks: [],
+    validationSummary: buildValidationStageSummary({
+      quoteDataSource: 'live_dex',
+      quoteValid: true,
+      tokensValid: true,
+      lenderValid: true,
+      routersValid: true,
+      economicProfitable: true,
+      slippageWithinCap: true,
+      poolDepthSafe: true,
+      calldataEncoded: true,
+      hasSwapCalldata: true,
+      executorAddressValid: true,
+      executorHasCode: true,
+      ethCallPassed: true,
+    }),
+    simulatedAt: Date.now(),
+  };
+
+  const mockPreflight = {
+    ready: true,
+    chainId: 'arbitrum' as const,
+    chainIdNum: 42161,
+    rpcEndpoint: 'arb1.arbitrum.io',
+    blockNumber: 280000100,
+    syncing: false,
+    executorHasCode: true,
+    bytecodeSizeBytes: 5000,
+    signerBalanceNative: 0.5,
+    signerBalanceWei: '500000000000000000',
+    estimatedGasUnits: '345000',
+    maxFeePerGasGwei: 0.1,
+    estimatedGasCostUsd: 0.1,
+    expectedProfitBeforeGasUsd: 38,
+    slippageBufferUsd: 5,
+    expectedNetAfterGasAndSlippageUsd: 32.9,
+    ethCallPassed: true,
+    ethCallRevertReason: null,
+    checks: [],
+    blockingReason: null,
+    checkedAt: Date.now(),
+  };
+
+  // 1) Initial blocking simulation disables both buttons
+  const initialSimming = computeTradeExecutionReadiness({
+    executionMode: 'simulation',
+    liveExecutionEnabled: false,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: true,
+    walletConnectionMethod: 'injected',
+    simulation: null,
+    simLoading: true,
+    lastCompletedSimUserKey: null,
+    currentSimUserKey: simKeyA,
+    preflight: null,
+    preflightLoading: false,
+    lastCompletedCriticalPreflightKey: null,
+    currentCriticalPreflightKey: critKey1,
+    execBusy: false,
+    simError: null,
+  });
+  assert.equal(initialSimming.simPendingBlocking, true);
+  assert.equal(initialSimming.canExecuteDryRun, false);
+
+  // 2) Background re-simulation while simKeyA already verified MUST keep Execute enabled
+  const bgSimRefreshing = computeTradeExecutionReadiness({
+    executionMode: 'live',
+    liveExecutionEnabled: true,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: true,
+    walletConnectionMethod: 'injected',
+    simulation: mockSim,
+    simLoading: true,
+    lastCompletedSimUserKey: simKeyA,
+    currentSimUserKey: simKeyA,
+    preflight: mockPreflight,
+    preflightLoading: true,
+    lastCompletedCriticalPreflightKey: critKey1,
+    currentCriticalPreflightKey: critKey1,
+    execBusy: false,
+    simError: null,
+  });
+  assert.equal(bgSimRefreshing.simPendingBlocking, false);
+  assert.equal(bgSimRefreshing.simRefreshingBackground, true);
+  assert.equal(bgSimRefreshing.preflightPendingBlocking, false);
+  assert.equal(bgSimRefreshing.canExecuteDryRun, true);
+  assert.equal(bgSimRefreshing.canBroadcastLive, true);
+
+  // 3) User edits borrow size -> critical key changes -> blocks until re-verified
+  const userEditedCritKey = buildCriticalPreflightKey({
+    executionMode: 'live',
+    chainId: 'arbitrum',
+    targetContract: '0x3333333333333333333333333333333333333333',
+    walletAddress: '0x4444444444444444444444444444444444444444',
+    borrowUsd: 50_000,
+    slippageBps: 50,
+    maxGasGwei: 1,
+    dailyLossLimitUsd: 500,
+    todayLiveLossUsd: 0,
+    emergencyPaused: false,
+  });
+  const userEdited = computeTradeExecutionReadiness({
+    executionMode: 'live',
+    liveExecutionEnabled: true,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: true,
+    walletConnectionMethod: 'injected',
+    simulation: mockSim,
+    simLoading: true,
+    lastCompletedSimUserKey: simKeyA,
+    currentSimUserKey: `${simKeyA}-edited`,
+    preflight: mockPreflight,
+    preflightLoading: true,
+    lastCompletedCriticalPreflightKey: critKey1,
+    currentCriticalPreflightKey: userEditedCritKey,
+    execBusy: false,
+    simError: null,
+  });
+  assert.equal(userEdited.simPendingBlocking, true);
+  assert.equal(userEdited.preflightPendingBlocking, true);
+  assert.equal(userEdited.canExecuteDryRun, false);
+  assert.equal(userEdited.canBroadcastLive, false);
+
+  // 4) Confirm PreTradeSimulator uses AbortController and non-overlapping setTimeout refresh
+  const simUiSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PreTradeSimulator.tsx'),
+    'utf8'
+  );
+  assert.match(simUiSrc, /new AbortController\(\)/);
+  assert.match(simUiSrc, /computeTradeExecutionReadiness|executionService\.evaluateReadiness/);
+  assert.doesNotMatch(simUiSrc, /setInterval\(\(\) => \{\s*setSimTrigger/);
+});
+
+test('ExecutionService State Transitions: traces simulating -> ready cleanly and evaluates effectiveLiveMode + wallet.connected properly', () => {
+  const service = new ExecutionService();
+  const simKey = 'opp-1|15000|balancer_v2|50|mev_blocker|1.15|0x333|simulation|false';
+  const critKey = 'simulation|arbitrum|0x333||15000|50||';
+
+  const mockSim = {
+    executable: true,
+    simulationOnly: true,
+    executionMode: 'simulation' as const,
+    chainId: 'arbitrum' as const,
+    chainIdNum: 42161,
+    baseDecimals: 18,
+    quoteDecimals: 6,
+    borrowAmountTokens: 5,
+    minProfitTokens: 0.01,
+    borrowUsd: 15_000,
+    grossReturnUsd: 15_050,
+    grossSpreadUsd: 50,
+    grossSpreadBps: 33,
+    dexFeeUsd: 12,
+    flashLoanFeeUsd: 0,
+    slippageImpactUsd: 5,
+    gasCostUsd: 0.5,
+    l1DataFeeUsd: 0.02,
+    mevBribeUsd: 0,
+    netProfitUsd: 32.5,
+    netRoiBps: 21.6,
+    breakEvenBorrowUsd: 2000,
+    priceImpactBps: 3,
+    estimatedGasUnits: 345_000,
+    maxFeePerGasGwei: 0.1,
+    maxPriorityFeeGwei: 0.01,
+    blockNumber: 280000100,
+    calldataHex: '0xdeadbeef',
+    buyCalldata: '0x1234',
+    sellCalldata: '0x5678',
+    quoteData: {
+      quoteSource: 'onchain_quoter' as const,
+      onChainQuoteVerified: true,
+      buyPoolAddress: '0x1111111111111111111111111111111111111111',
+      sellPoolAddress: '0x2222222222222222222222222222222222222222',
+      expectedQuoteOut: '15050',
+      minQuoteOut: '15000',
+      expectedBaseBack: '5.01',
+      minBaseBack: '5.00',
+      buyPoolKind: 'uniswap_v3',
+      sellPoolKind: 'uniswap_v3',
+      detail: 'ok',
+    },
+    ethCallRevertReason: null,
+    targetContract: '0x3333333333333333333333333333333333333333',
+    checks: [],
+    validationSummary: buildValidationStageSummary({
+      quoteDataSource: 'live_dex',
+      quoteValid: true,
+      tokensValid: true,
+      lenderValid: true,
+      routersValid: true,
+      economicProfitable: true,
+      slippageWithinCap: true,
+      poolDepthSafe: true,
+      calldataEncoded: true,
+      hasSwapCalldata: true,
+      executorAddressValid: true,
+      executorHasCode: true,
+      ethCallPassed: true,
+    }),
+    simulatedAt: Date.now(),
+  };
+
+  // 1) Initial simulating state: button disabled, stage === 'simulating'
+  const simulatingEval = service.evaluateReadiness({
+    executionMode: 'simulation',
+    liveExecutionEnabled: false,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: false,
+    walletConnectionMethod: null,
+    simulation: null,
+    simLoading: true,
+    lastCompletedSimUserKey: null,
+    currentSimUserKey: simKey,
+    preflight: null,
+    preflightLoading: false,
+    lastCompletedCriticalPreflightKey: null,
+    currentCriticalPreflightKey: critKey,
+    execBusy: false,
+    simError: null,
+  });
+  const ev1 = service.traceTransition('TestDrawer', simulatingEval, { opportunityId: 'opp-1' });
+  assert.equal(ev1?.previousStage, null);
+  assert.equal(ev1?.nextStage, 'simulating');
+  assert.equal(simulatingEval.effectiveLiveMode, false);
+  assert.equal(simulatingEval.buttonEnabled, false);
+
+  // 2) Simulation completes without wallet connected: transitions 'simulating' -> 'ready' and enables Paper Trade button
+  const readyDryRunEval = service.evaluateReadiness({
+    executionMode: 'simulation',
+    liveExecutionEnabled: false,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: false,
+    walletConnectionMethod: null,
+    simulation: mockSim,
+    simLoading: false,
+    lastCompletedSimUserKey: simKey,
+    currentSimUserKey: simKey,
+    preflight: null,
+    preflightLoading: false,
+    lastCompletedCriticalPreflightKey: null,
+    currentCriticalPreflightKey: critKey,
+    execBusy: false,
+    simError: null,
+  });
+  const ev2 = service.traceTransition('TestDrawer', readyDryRunEval, { opportunityId: 'opp-1' });
+  assert.equal(ev2?.previousStage, 'simulating');
+  assert.equal(ev2?.nextStage, 'ready');
+  assert.equal(readyDryRunEval.effectiveLiveMode, false);
+  assert.equal(readyDryRunEval.walletConnected, false);
+  assert.equal(readyDryRunEval.canExecuteDryRun, true);
+  assert.equal(readyDryRunEval.buttonEnabled, true);
+  assert.equal(readyDryRunEval.disabledReason, null);
+
+  // 3) Even when raw executionMode === 'live', server lock (liveExecutionEnabled=false) keeps effectiveLiveMode=false & enables Paper Trade
+  const serverLockedEval = service.evaluateReadiness({
+    executionMode: 'live',
+    liveExecutionEnabled: false,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: false,
+    walletConnectionMethod: 'watch',
+    simulation: mockSim,
+    simLoading: false,
+    lastCompletedSimUserKey: simKey,
+    currentSimUserKey: simKey,
+    preflight: null,
+    preflightLoading: false,
+    lastCompletedCriticalPreflightKey: null,
+    currentCriticalPreflightKey: critKey,
+    execBusy: false,
+    simError: null,
+  });
+  assert.equal(serverLockedEval.effectiveLiveMode, false);
+  assert.equal(serverLockedEval.canExecuteDryRun, true);
+  assert.equal(serverLockedEval.canBroadcastLive, false);
+  assert.equal(serverLockedEval.buttonEnabled, true);
+
+  // 4) Live Mode unlocked (effectiveLiveMode=true) strictly requires connected non-watch signer wallet
+  const liveDisconnectedEval = service.evaluateReadiness({
+    executionMode: 'live',
+    liveExecutionEnabled: true,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: false,
+    walletConnectionMethod: null,
+    simulation: mockSim,
+    simLoading: false,
+    lastCompletedSimUserKey: simKey,
+    currentSimUserKey: simKey,
+    preflight: null,
+    preflightLoading: false,
+    lastCompletedCriticalPreflightKey: null,
+    currentCriticalPreflightKey: critKey,
+    execBusy: false,
+    simError: null,
+  });
+  assert.equal(liveDisconnectedEval.effectiveLiveMode, true);
+  assert.equal(liveDisconnectedEval.hasSignerWallet, false);
+  assert.equal(liveDisconnectedEval.canBroadcastLive, false);
+  assert.equal(liveDisconnectedEval.buttonEnabled, false);
+  assert.match(liveDisconnectedEval.disabledReason ?? '', /wallet/i);
+
+  const liveWatchOnlyEval = service.evaluateReadiness({
+    executionMode: 'live',
+    liveExecutionEnabled: true,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: true,
+    walletConnectionMethod: 'watch',
+    simulation: mockSim,
+    simLoading: false,
+    lastCompletedSimUserKey: simKey,
+    currentSimUserKey: simKey,
+    preflight: {
+      ready: true,
+      chainId: 'arbitrum',
+      chainIdNum: 42161,
+      rpcEndpoint: 'arb1.arbitrum.io',
+      blockNumber: 280000100,
+      syncing: false,
+      executorHasCode: true,
+      bytecodeSizeBytes: 5000,
+      signerBalanceNative: 0.5,
+      signerBalanceWei: '500000000000000000',
+      estimatedGasUnits: '345000',
+      maxFeePerGasGwei: 0.1,
+      estimatedGasCostUsd: 0.1,
+      expectedProfitBeforeGasUsd: 38,
+      slippageBufferUsd: 5,
+      expectedNetAfterGasAndSlippageUsd: 32.9,
+      ethCallPassed: true,
+      ethCallRevertReason: null,
+      checks: [],
+      blockingReason: null,
+      checkedAt: Date.now(),
+    },
+    preflightLoading: false,
+    lastCompletedCriticalPreflightKey: critKey,
+    currentCriticalPreflightKey: critKey,
+    execBusy: false,
+    simError: null,
+  });
+  assert.equal(liveWatchOnlyEval.walletConnected, true);
+  assert.equal(liveWatchOnlyEval.hasSignerWallet, false);
+  assert.equal(liveWatchOnlyEval.canBroadcastLive, false);
+  assert.equal(liveWatchOnlyEval.buttonEnabled, false);
+
+  // 5) Batch readiness mirrors single-trade rules for simulation & live
+  const batchSimReady = service.evaluateBatchReadiness({
+    executionMode: 'simulation',
+    liveExecutionEnabled: false,
+    emergencyPaused: false,
+    isAuthenticated: true,
+    walletConnected: false,
+    walletConnectionMethod: null,
+    hasBatchSim: true,
+    batchCalldataEncoded: true,
+    supportsBatchMethod: true,
+    simLoading: false,
+    preflightReady: false,
+    preflightLoading: false,
+    execBusy: false,
+    simError: null,
+  });
+  assert.equal(batchSimReady.stage, 'ready');
+  assert.equal(batchSimReady.effectiveLiveMode, false);
+  assert.equal(batchSimReady.buttonEnabled, true);
+
+  // 6) Regression check: PreTradeSimulator opportunity reset effect must only depend on opportunity.id (not optimalBorrowUsd ticks)
+  const simUiSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PreTradeSimulator.tsx'),
+    'utf8'
+  );
+  assert.match(simUiSrc, /\[opportunity\.id,\s*mevProtectionDefault\]/);
+  assert.match(simUiSrc, /executionService\.traceTransition/);
+
+  const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.match(appSrc, /\[App\] Execution context state updated/);
+});
+
+test('System Audit Fixes: uncapped failed gas P&L, Ethereum Uniswap V2 router, verified live DEX pairing & WS reconnect', () => {
+  // 1) Confirmed live trade uses netPnlUsd if present, else expectedNetProfitUsd
+  const confirmedRec: ContractExecutionRecord = {
+    id: 'exec-conf-1',
+    chainId: 'ethereum',
+    chainIdNum: 1,
+    chainName: 'Ethereum Mainnet',
+    pair: 'WETH/USDC',
+    route: 'Uniswap V2 -> Uniswap V3',
+    flashLoanProvider: 'balancer_v2',
+    targetContract: '0x1111111111111111111111111111111111111111',
+    calldataHex: '0x1234',
+    borrowUsd: 25000,
+    expectedNetProfitUsd: 40,
+    gasPaidUsd: 12.5,
+    netPnlUsd: 27.5,
+    isDryRun: false,
+    estimatedGasUnits: 340000,
+    maxFeePerGasGwei: 15,
+    maxPriorityFeeGwei: 1,
+    status: 'confirmed',
+    mode: 'onchain',
+    detail: 'Confirmed',
+    createdAt: 1_700_000_000_000,
+    executedAt: 1_700_000_000_000,
+  };
+  assert.equal(getExecutionNetPnlUsd(confirmedRec), 27.5);
+  assert.equal(getExecutionGasCostUsd(confirmedRec), 12.5);
+
+  // 2) Failed live trade deducts full gasPaidUsd (no $5 cap) and ignores expectedNetProfitUsd
+  const failedHighGasRec: ContractExecutionRecord = {
+    ...confirmedRec,
+    id: 'exec-fail-1',
+    status: 'failed',
+    gasPaidUsd: 18.75,
+    netPnlUsd: undefined,
+  };
+  assert.equal(getExecutionGasCostUsd(failedHighGasRec), 18.75);
+  assert.equal(getExecutionNetPnlUsd(failedHighGasRec), -18.75);
+
+  // 3) Paper dry-run pays 0 real gas and records simulated expectedNetProfitUsd
+  const dryRunRec: ContractExecutionRecord = {
+    ...confirmedRec,
+    id: 'exec-sim-1',
+    status: 'dry_run',
+    mode: 'paper_dry_run',
+    isDryRun: true,
+    gasPaidUsd: 0,
+    netPnlUsd: undefined,
+    expectedNetProfitUsd: 19.25,
+  };
+  assert.equal(getExecutionGasCostUsd(dryRunRec), 0);
+  assert.equal(getExecutionNetPnlUsd(dryRunRec), 19.25);
+
+  // 4) Ethereum Uniswap V2 Router02 resolves cleanly
+  const ethV2 = resolveVerifiedDexRouter('ethereum', 'Uniswap V2');
+  assert.equal(ethV2.verified, true);
+  assert.equal(ethV2.kind, 'uniswap_v2_router');
+  assert.equal(ethV2.routerAddress, '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D');
+
+  // 5) Server WS reconnect & verified-DEX-only live feed pairing + ContractExecutionHistory consistency
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /function scheduleWsReconnect\(/);
+  assert.match(serverSrc, /const verifiedPools = distinctPools\.filter\(/);
+  const execHistSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ContractExecutionHistory.tsx'),
+    'utf8'
+  );
+  assert.match(execHistSrc, /getExecutionNetPnlUsd\(e\)/);
+});
+
+
+
 
 
 

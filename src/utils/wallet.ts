@@ -1307,6 +1307,16 @@ export async function fetchExecutionPolicy(): Promise<ClientExecutionPolicy> {
   }
 }
 
+const CHAIN_NATIVE_SYMBOLS: Partial<Record<ChainKey, string>> = {
+  ethereum: 'ETH',
+  arbitrum: 'ETH',
+  base: 'ETH',
+  optimism: 'ETH',
+  polygon: 'POL',
+  bsc: 'BNB',
+  avalanche: 'AVAX',
+};
+
 export async function deployExecutorWithWallet(params: {
   chainId: ChainKey;
   chainIdNum: number;
@@ -1334,15 +1344,37 @@ export async function deployExecutorWithWallet(params: {
   }
 
   const refreshedProvider = new ethers.BrowserProvider(eth);
+  const verifiedNet = await refreshedProvider.getNetwork();
+  if (Number(verifiedNet.chainId) !== params.chainIdNum) {
+    throw new Error(
+      `Wallet stayed on chain #${Number(verifiedNet.chainId)} instead of switching to #${params.chainIdNum}.`
+    );
+  }
+
   const signer = await refreshedProvider.getSigner();
   const from = await signer.getAddress();
 
-  const estimatedGas = await refreshedProvider.estimateGas({
-    from,
-    data: params.deployDataHex,
-    value: 0n,
-  });
+  const [estimatedGas, feeData, balanceWei] = await Promise.all([
+    refreshedProvider.estimateGas({
+      from,
+      data: params.deployDataHex,
+      value: 0n,
+    }),
+    refreshedProvider.getFeeData(),
+    refreshedProvider.getBalance(from),
+  ]);
   const gasLimit = (estimatedGas * 120n) / 100n;
+  const gasUnitPrice = feeData.maxFeePerGas ?? feeData.gasPrice ?? 0n;
+  const requiredWei = gasLimit * gasUnitPrice;
+
+  if (requiredWei > 0n && balanceWei < requiredWei) {
+    const sym = CHAIN_NATIVE_SYMBOLS[params.chainId] ?? 'ETH';
+    const haveFmt = Number(ethers.formatEther(balanceWei)).toFixed(5);
+    const needFmt = Number(ethers.formatEther(requiredWei)).toFixed(5);
+    throw new Error(
+      `Insufficient ${sym} gas on ${params.chainId} (chain #${params.chainIdNum}): wallet ${from.slice(0, 8)}… has ${haveFmt} ${sym}, need ~${needFmt} ${sym}.`
+    );
+  }
 
   const txResponse = await signer.sendTransaction({
     data: params.deployDataHex,

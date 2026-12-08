@@ -70,7 +70,10 @@ import {
   scaleTokenUnitsAcrossDecimals,
 } from './src/lib/dexQuoter.ts';
 import { encodeDexLegSwapCalldata } from './src/lib/swapCalldata.ts';
-import { readEnvExecutorAddresses } from './src/lib/executorAddresses.ts';
+import {
+  EXECUTOR_CHAIN_KEYS,
+  auditEnvExecutorAddresses,
+} from './src/lib/executorAddresses.ts';
 import {
   FLASHBOTS_MAINNET_FAST,
   FLASHBOTS_MAINNET_STANDARD,
@@ -106,6 +109,7 @@ import type {
   ContractTestCaseResult,
   ContractTestSuiteResult,
   DryRunLedgerSummary,
+  EnvRpcWarning,
   ExecutorBalancesReport,
   ExecutorDeployArtifactResult,
   ExecutorDeploymentVerifyResult,
@@ -118,6 +122,8 @@ import type {
   ForkSimulationResult,
   ForkTraceStep,
   ImportedStrategyConfig,
+  MultiChainDeployReadinessItem,
+  MultiChainDeployReadinessReport,
   LatencyGasSample,
   LiveLenderItem,
   LiveLenderReport,
@@ -566,21 +572,36 @@ const DEFAULT_KEYLESS_WS_RPCS: Partial<Record<ChainKey, string>> = {
   avalanche: 'wss://avalanche-c-chain-rpc.publicnode.com',
 };
 
+const TESTNET_RPC_PATTERN = /(sepolia|goerli|holesky|amoy|mumbai|fuji|chapel|testnet)/i;
+const envRpcWarnings: EnvRpcWarning[] = [];
 const privateRpcChains: ChainKey[] = [];
 for (const key of Object.keys(CHAIN_CONFIGS) as ChainKey[]) {
   const envKey = `RPC_URL_${key.toUpperCase()}`;
   const customHttp = isSafeExternalRpcUrl(process.env[envKey], ['https:', 'http:']);
   if (customHttp) {
+    const parsedHost = new URL(customHttp).hostname;
+    if (TESTNET_RPC_PATTERN.test(customHttp)) {
+      envRpcWarnings.push({
+        chainId: key,
+        envKey,
+        ignoredUrlHost: parsedHost,
+        reason: `Ignored testnet RPC override (${parsedHost}) for mainnet ${CHAIN_CONFIGS[key].name}; restored Mainnet RPC.`,
+      });
+      continue;
+    }
     if (!CHAIN_CONFIGS[key].rpcUrls.includes(customHttp)) {
       CHAIN_CONFIGS[key].rpcUrls = [customHttp, ...CHAIN_CONFIGS[key].rpcUrls];
     }
-    if (!/publicnode\.com$/i.test(new URL(customHttp).hostname)) {
+    if (!/publicnode\.com$/i.test(parsedHost)) {
       privateRpcChains.push(key);
     }
   }
 }
 
-const envExecutorAddresses = readEnvExecutorAddresses(process.env);
+const {
+  validAddresses: envExecutorAddresses,
+  warnings: envExecutorAddressWarnings,
+} = auditEnvExecutorAddresses(process.env);
 
 type ScannerSseListener = (event: {
   type: 'block' | 'scan';
@@ -593,23 +614,52 @@ type ScannerSseListener = (event: {
 
 const scannerSseListeners = new Set<ScannerSseListener>();
 const activeWsProviders = new Map<ChainKey, ethers.WebSocketProvider>();
+const wsReconnectTimers = new Map<ChainKey, ReturnType<typeof setTimeout>>();
+const wsReconnectAttempts = new Map<ChainKey, number>();
 const latestWsBlocks = new Map<
   ChainKey,
   { blockNumber: number; updatedAt: number; latencyMs: number; connected: boolean }
 >();
 let lastWsTriggeredScanMs = 0;
 
+function scheduleWsReconnect(
+  key: ChainKey,
+  primaryWsUrl: string,
+  fallbackWsUrl: string | null
+): void {
+  if (wsReconnectTimers.has(key)) return;
+  const attempt = (wsReconnectAttempts.get(key) ?? 0) + 1;
+  wsReconnectAttempts.set(key, attempt);
+  const delayMs = Math.min(60_000, 15_000 * Math.pow(2, Math.min(2, attempt - 1)));
+  const timer = setTimeout(() => {
+    wsReconnectTimers.delete(key);
+    if (!activeWsProviders.has(key)) {
+      connectWsBlockStream(key, primaryWsUrl, fallbackWsUrl);
+    }
+  }, delayMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  wsReconnectTimers.set(key, timer);
+}
+
 function connectWsBlockStream(
   key: ChainKey,
   wsUrl: string,
   fallbackWsUrl: string | null = null
 ): void {
+  const existingTimer = wsReconnectTimers.get(key);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    wsReconnectTimers.delete(key);
+  }
   try {
     const wsProvider = new ethers.WebSocketProvider(wsUrl);
     activeWsProviders.set(key, wsProvider);
     let fellBack = false;
+    let disposed = false;
 
     const triggerFallbackOrRemove = () => {
+      if (disposed) return;
+      disposed = true;
       if (activeWsProviders.get(key) === wsProvider) {
         activeWsProviders.delete(key);
       }
@@ -617,10 +667,12 @@ function connectWsBlockStream(
       if (prev) {
         latestWsBlocks.set(key, { ...prev, connected: false });
       }
+      void wsProvider.destroy().catch(() => {});
       if (!fellBack && fallbackWsUrl && fallbackWsUrl !== wsUrl) {
         fellBack = true;
-        void wsProvider.destroy().catch(() => {});
         connectWsBlockStream(key, fallbackWsUrl, null);
+      } else {
+        scheduleWsReconnect(key, wsUrl, fallbackWsUrl);
       }
     };
 
@@ -645,6 +697,7 @@ function connectWsBlockStream(
     }
 
     wsProvider.on('block', (blockNumber: number) => {
+      wsReconnectAttempts.set(key, 0);
       const now = Date.now();
       const prev = latestWsBlocks.get(key);
       const expectedBlockMs = CHAIN_CONFIGS[key].blockTimeSec * 1000;
@@ -706,6 +759,8 @@ function connectWsBlockStream(
   } catch {
     if (fallbackWsUrl && fallbackWsUrl !== wsUrl) {
       connectWsBlockStream(key, fallbackWsUrl, null);
+    } else {
+      scheduleWsReconnect(key, wsUrl, fallbackWsUrl);
     }
   }
 }
@@ -1043,13 +1098,17 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       }
     }
 
+    const chainKey = groupKey.split(':')[0] as ChainKey;
     const distinctPools = Array.from(byDex.entries());
-    if (distinctPools.length < 2) continue;
+    const verifiedPools = distinctPools.filter(
+      ([dex]) => resolveVerifiedDexRouter(chainKey, dex).verified
+    );
+    if (verifiedPools.length < 2) continue;
 
-    // Sort by price ascending to pair lowest ask vs highest bid
-    distinctPools.sort((a, b) => Number(a[1].priceUsd) - Number(b[1].priceUsd));
-    const [buyDex, buyPool] = distinctPools[0];
-    const [sellDex, sellPool] = distinctPools[distinctPools.length - 1];
+    // Sort verified pools by price ascending to pair lowest ask vs highest bid
+    verifiedPools.sort((a, b) => Number(a[1].priceUsd) - Number(b[1].priceUsd));
+    const [buyDex, buyPool] = verifiedPools[0];
+    const [sellDex, sellPool] = verifiedPools[verifiedPools.length - 1];
 
     const buyPriceUsd = Number(buyPool.priceUsd);
     const sellPriceUsd = Number(sellPool.priceUsd);
@@ -1059,7 +1118,6 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
     // Filter out clearly decoupled/wrapped-mismatch outliers (>450 bps) unless realistic
     if (spreadBps < 2 || spreadBps > 450) continue;
 
-    const chainKey = groupKey.split(':')[0] as ChainKey;
     const pairLabel = groupKey.split(':')[1];
     const chainCfg = CHAIN_CONFIGS[chainKey];
     const chainTele = telemetryMap.get(chainKey);
@@ -1844,33 +1902,62 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
     let codeHex = '0x';
     let rpcReachable = false;
 
-    for (const rpcUrl of rpcUrls) {
-      try {
-        const [blockHex, syncingRes, gasHex, balHex, fetchedCode] = await Promise.all([
-          jsonRpcCall(rpcUrl, 'eth_blockNumber'),
-          fetchWithTimeout(
-            rpcUrl,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_syncing', params: [] }),
-            },
-            3200
-          ).then((r) => r.json() as Promise<{ result?: boolean | Record<string, unknown> }>),
-          jsonRpcCall(rpcUrl, 'eth_gasPrice').catch(() => '0x0'),
-          jsonRpcCall(rpcUrl, 'eth_getBalance', [callerAddress, 'latest']).catch(() => '0x0'),
-          jsonRpcCall(rpcUrl, 'eth_getCode', [executorAddress, 'latest']).catch(() => '0x'),
-        ]);
-        blockNumber = Number.parseInt(blockHex, 16);
-        syncing = Boolean(syncingRes && syncingRes.result !== false && syncingRes.result !== undefined);
-        gasPriceWei = BigInt(gasHex || '0x0');
-        signerBalanceWei = BigInt(balHex || '0x0');
-        codeHex = fetchedCode || '0x';
-        activeRpc = rpcUrl;
-        rpcReachable = Number.isFinite(blockNumber) && blockNumber > 0;
-        break;
-      } catch {
-        // try next RPC
+    const probePreflightRpc = async (rpcUrl: string) => {
+      const [blockHex, syncingRes, gasHex, balHex, fetchedCode] = await Promise.all([
+        jsonRpcCall(rpcUrl, 'eth_blockNumber'),
+        fetchWithTimeout(
+          rpcUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_syncing', params: [] }),
+          },
+          2600
+        )
+          .then((r) => r.json() as Promise<{ result?: boolean | Record<string, unknown> }>)
+          .catch(() => ({ result: false })),
+        jsonRpcCall(rpcUrl, 'eth_gasPrice').catch(() => '0x0'),
+        jsonRpcCall(rpcUrl, 'eth_getBalance', [callerAddress, 'latest']).catch(() => '0x0'),
+        jsonRpcCall(rpcUrl, 'eth_getCode', [executorAddress, 'latest']).catch(() => '0x'),
+      ]);
+      const parsedBlock = Number.parseInt(blockHex, 16);
+      if (!Number.isFinite(parsedBlock) || parsedBlock <= 0) {
+        throw new Error('Invalid blockNumber from RPC');
+      }
+      return {
+        rpcUrl,
+        blockNumber: parsedBlock,
+        syncing: Boolean(syncingRes && syncingRes.result !== false && syncingRes.result !== undefined),
+        gasPriceWei: BigInt(gasHex || '0x0'),
+        signerBalanceWei: BigInt(balHex || '0x0'),
+        codeHex: fetchedCode || '0x',
+      };
+    };
+
+    try {
+      const primarySnap = await Promise.any(rpcUrls.slice(0, 2).map((u) => probePreflightRpc(u)));
+      activeRpc = primarySnap.rpcUrl;
+      blockNumber = primarySnap.blockNumber;
+      syncing = primarySnap.syncing;
+      gasPriceWei = primarySnap.gasPriceWei;
+      signerBalanceWei = primarySnap.signerBalanceWei;
+      codeHex = primarySnap.codeHex;
+      rpcReachable = true;
+    } catch {
+      for (const rpcUrl of rpcUrls.slice(2)) {
+        try {
+          const snap = await probePreflightRpc(rpcUrl);
+          activeRpc = snap.rpcUrl;
+          blockNumber = snap.blockNumber;
+          syncing = snap.syncing;
+          gasPriceWei = snap.gasPriceWei;
+          signerBalanceWei = snap.signerBalanceWei;
+          codeHex = snap.codeHex;
+          rpcReachable = true;
+          break;
+        } catch {
+          // try next fallback RPC
+        }
       }
     }
 
@@ -2077,6 +2164,8 @@ app.get('/api/execution-policy', (_req, res) => {
     privateRpcChains,
     wsBlockStreamsActive: activeWsProviders.size,
     executorAddresses: envExecutorAddresses,
+    executorAddressWarnings: envExecutorAddressWarnings,
+    rpcWarnings: envRpcWarnings,
   });
 });
 
@@ -2185,18 +2274,29 @@ app.get('/api/executor/verify', async (req, res) => {
 
     let blockNumber = 0;
     let activeRpc = cfg.rpcUrls[0];
+    const verifiedRpcUrls: string[] = [];
     for (const url of cfg.rpcUrls) {
       try {
-        const hex = await jsonRpcCall(url, 'eth_blockNumber');
-        blockNumber = Number.parseInt(hex, 16);
-        activeRpc = url;
-        break;
+        const [chainIdHex, blockHex] = await Promise.all([
+          jsonRpcCall(url, 'eth_chainId'),
+          jsonRpcCall(url, 'eth_blockNumber'),
+        ]);
+        const reportedChainId = Number.parseInt(chainIdHex, 16);
+        if (reportedChainId !== cfg.chainIdNum) {
+          continue;
+        }
+        verifiedRpcUrls.push(url);
+        if (blockNumber === 0) {
+          blockNumber = Number.parseInt(blockHex, 16);
+          activeRpc = url;
+        }
       } catch {
         // try fallback
       }
     }
+    const probeRpcs = verifiedRpcUrls.length > 0 ? verifiedRpcUrls : cfg.rpcUrls;
     const blockTag = blockNumber > 0 ? `0x${blockNumber.toString(16)}` : 'latest';
-    const details = await readExecutorOnChainDetails(cfg.rpcUrls, normalizedAddr, blockTag);
+    const details = await readExecutorOnChainDetails(probeRpcs, normalizedAddr, blockTag);
 
     const aavePoolMatches =
       Boolean(details.aavePoolAddress) &&
@@ -2251,6 +2351,222 @@ app.get('/api/executor/verify', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Executor verification failed' });
+  }
+});
+
+app.post('/api/executor/readiness', async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as {
+      walletAddress?: unknown;
+      addresses?: Record<string, unknown>;
+    };
+    const rawWallet = typeof body.walletAddress === 'string' ? body.walletAddress.trim() : '';
+    const validWallet =
+      rawWallet && ethers.isAddress(rawWallet) && !isZeroOrBurnAddress(rawWallet)
+        ? ethers.getAddress(rawWallet)
+        : null;
+    const candidateBook =
+      body.addresses && typeof body.addresses === 'object' && !Array.isArray(body.addresses)
+        ? body.addresses
+        : {};
+
+    const nativePrices = await fetchNativeUsdPrices().catch(() => ({} as Record<string, number>));
+    const policy = getServerExecutionPolicy();
+
+    const chains = await Promise.all(
+      EXECUTOR_CHAIN_KEYS.map(async (chainId): Promise<MultiChainDeployReadinessItem> => {
+        const cfg = CHAIN_CONFIGS[chainId];
+        const rawCandidate =
+          typeof candidateBook[chainId] === 'string'
+            ? (candidateBook[chainId] as string).trim()
+            : envExecutorAddresses[chainId] ?? DEAD_BURN_ADDRESS;
+
+        const rawCandidateLen = rawCandidate.length;
+        const isValidFormat = ethers.isAddress(rawCandidate);
+        const normalizedAddr = isValidFormat ? ethers.getAddress(rawCandidate) : rawCandidate;
+        const isBurnOrZero = !isValidFormat || isZeroOrBurnAddress(normalizedAddr);
+
+        const encodedConstructorArgsHex = ethers.AbiCoder.defaultAbiCoder().encode(
+          ['address', 'address'],
+          [cfg.aavePoolAddress, cfg.balancerVaultAddress]
+        );
+        const deployDataHex = ethers.concat([FLASH_EXECUTOR_BYTECODE, encodedConstructorArgsHex]);
+
+        let activeRpc = cfg.rpcUrls[0];
+        let blockNumber = 0;
+        let gasPriceWei = 1_000_000_000n;
+        let rpcWarning: string | null =
+          envRpcWarnings.find((w) => w.chainId === chainId)?.reason ?? null;
+        const verifiedRpcUrls: string[] = [];
+
+        for (const url of cfg.rpcUrls) {
+          try {
+            const [chainIdHex, blockHex, gasHex] = await Promise.all([
+              jsonRpcCall(url, 'eth_chainId'),
+              jsonRpcCall(url, 'eth_blockNumber'),
+              jsonRpcCall(url, 'eth_gasPrice').catch(() => '0x3b9aca00'),
+            ]);
+            const reportedChainId = Number.parseInt(chainIdHex, 16);
+            if (reportedChainId !== cfg.chainIdNum) {
+              rpcWarning = `Skipped ${new URL(url).hostname}: reported chainId ${reportedChainId} instead of ${cfg.chainIdNum}.`;
+              continue;
+            }
+            verifiedRpcUrls.push(url);
+            if (blockNumber === 0) {
+              activeRpc = url;
+              blockNumber = Number.parseInt(blockHex, 16);
+              const parsedGas = BigInt(gasHex);
+              if (parsedGas > 0n) gasPriceWei = parsedGas;
+            }
+          } catch {
+            // try fallback RPC
+          }
+        }
+
+        const probeRpcs = verifiedRpcUrls.length > 0 ? verifiedRpcUrls : cfg.rpcUrls;
+        const blockTag = blockNumber > 0 ? `0x${blockNumber.toString(16)}` : 'latest';
+
+        let estimatedDeployGas = 1_450_000;
+        try {
+          const estHex = await jsonRpcWithFallback(probeRpcs, 'eth_estimateGas', [
+            {
+              ...(validWallet ? { from: validWallet } : {}),
+              data: deployDataHex,
+            },
+          ]);
+          const parsedEst = Number(BigInt(estHex));
+          if (Number.isFinite(parsedEst) && parsedEst > 100_000) {
+            estimatedDeployGas = parsedEst;
+          }
+        } catch {
+          // keep 1_450_000 fallback
+        }
+
+        const bufferedGasUnits = (BigInt(estimatedDeployGas) * 125n) / 100n;
+        const requiredGasWei = bufferedGasUnits * gasPriceWei;
+        const requiredGasNative = Number(ethers.formatEther(requiredGasWei));
+        const gasPriceGwei = Number(ethers.formatUnits(gasPriceWei, 'gwei'));
+        const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
+        const estimatedDeployCostUsd = Number((requiredGasNative * nativePriceUsd).toFixed(4));
+
+        let walletBalanceWei: string | null = null;
+        let walletBalanceNative: number | null = null;
+        let hasEnoughGas: boolean | null = null;
+        if (validWallet) {
+          try {
+            const balHex = await jsonRpcWithFallback(probeRpcs, 'eth_getBalance', [
+              validWallet,
+              blockTag,
+            ]);
+            const balWei = BigInt(balHex);
+            walletBalanceWei = balWei.toString();
+            walletBalanceNative = Number(ethers.formatEther(balWei));
+            hasEnoughGas = balWei >= requiredGasWei;
+          } catch {
+            walletBalanceWei = null;
+            walletBalanceNative = null;
+            hasEnoughGas = null;
+          }
+        }
+
+        const notes: string[] = [];
+        let hasCode = false;
+        let bytecodeSizeBytes = 0;
+        let ownerAddress: string | null = null;
+        let aavePoolAddress: string | null = null;
+        let balancerVaultAddress: string | null = null;
+        let aavePoolMatches = false;
+        let balancerVaultMatches = false;
+        let verified = false;
+
+        if (!isValidFormat) {
+          notes.push(
+            `Malformed address (${rawCandidateLen} characters; expected 42-char 0x EVM address).`
+          );
+        } else if (isBurnOrZero) {
+          notes.push('Unconfigured — ready to deploy or bind a FlashArbitrageExecutor address.');
+        } else {
+          const details = await readExecutorOnChainDetails(probeRpcs, normalizedAddr, blockTag);
+          hasCode = details.hasCode;
+          bytecodeSizeBytes = details.bytecodeSizeBytes;
+          ownerAddress = details.ownerAddress;
+          aavePoolAddress = details.aavePoolAddress;
+          balancerVaultAddress = details.balancerVaultAddress;
+          aavePoolMatches =
+            Boolean(details.aavePoolAddress) &&
+            details.aavePoolAddress!.toLowerCase() === cfg.aavePoolAddress.toLowerCase();
+          balancerVaultMatches =
+            Boolean(details.balancerVaultAddress) &&
+            details.balancerVaultAddress!.toLowerCase() === cfg.balancerVaultAddress.toLowerCase();
+          verified =
+            details.hasCode &&
+            Boolean(details.ownerAddress) &&
+            (aavePoolMatches || balancerVaultMatches);
+          if (!details.hasCode) {
+            notes.push(`No contract bytecode found at ${normalizedAddr} on ${cfg.name}.`);
+          } else if (verified) {
+            notes.push(
+              `Verified ${details.bytecodeSizeBytes.toLocaleString()} bytes at block #${blockNumber.toLocaleString()}.`
+            );
+          } else {
+            notes.push('Contract bytecode found, but owner()/pool immutables do not match.');
+          }
+        }
+
+        if (validWallet && hasEnoughGas === false) {
+          notes.push(
+            `Insufficient ${cfg.nativeSymbol} for deploy gas: need ~${requiredGasNative.toFixed(5)} ${cfg.nativeSymbol}, wallet holds ${(walletBalanceNative ?? 0).toFixed(5)} ${cfg.nativeSymbol}.`
+          );
+        }
+
+        return {
+          chainId: cfg.id,
+          chainIdNum: cfg.chainIdNum,
+          chainName: cfg.name,
+          shortName: cfg.shortName,
+          nativeSymbol: cfg.nativeSymbol,
+          explorerUrl: cfg.explorerUrl,
+          address: normalizedAddr,
+          isValidFormat,
+          isBurnOrZero,
+          hasCode,
+          verified,
+          bytecodeSizeBytes,
+          ownerAddress,
+          aavePoolAddress,
+          balancerVaultAddress,
+          expectedAavePoolAddress: cfg.aavePoolAddress,
+          expectedBalancerVaultAddress: cfg.balancerVaultAddress,
+          aavePoolMatches,
+          balancerVaultMatches,
+          deployDataHex,
+          estimatedDeployGas,
+          gasPriceGwei,
+          requiredGasWei: requiredGasWei.toString(),
+          requiredGasNative,
+          estimatedDeployCostUsd,
+          walletBalanceWei,
+          walletBalanceNative,
+          hasEnoughGas,
+          rpcEndpoint: new URL(activeRpc).hostname,
+          blockNumber,
+          rpcWarning,
+          notes,
+        };
+      })
+    );
+
+    const report: MultiChainDeployReadinessReport = {
+      walletAddress: validWallet,
+      liveExecutionEnabled: policy.liveExecutionEnabled,
+      checkedAt: Date.now(),
+      chains,
+    };
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Multi-chain readiness scan failed',
+    });
   }
 });
 
@@ -4128,16 +4444,29 @@ async function runPinnedEthCall(
   data: string,
   blockTag: string
 ): Promise<{ result: string; rpcUrl: string }> {
-  let lastErr: unknown = null;
-  for (const url of rpcUrls) {
-    try {
-      const result = await jsonRpcCall(url, 'eth_call', [{ to, data }, blockTag]);
-      return { result, rpcUrl: url };
-    } catch (err) {
-      lastErr = err;
-    }
+  if (rpcUrls.length === 0) {
+    throw new Error('No RPC endpoints configured for eth_call');
   }
-  throw lastErr instanceof Error ? lastErr : new Error('RPC eth_call failed');
+  const primaryBatch = rpcUrls.slice(0, 2);
+  try {
+    return await Promise.any(
+      primaryBatch.map(async (url) => {
+        const result = await jsonRpcCall(url, 'eth_call', [{ to, data }, blockTag]);
+        return { result, rpcUrl: url };
+      })
+    );
+  } catch (err) {
+    let lastErr: unknown = err;
+    for (const url of rpcUrls.slice(2)) {
+      try {
+        const result = await jsonRpcCall(url, 'eth_call', [{ to, data }, blockTag]);
+        return { result, rpcUrl: url };
+      } catch (fallbackErr) {
+        lastErr = fallbackErr;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('RPC eth_call failed');
+  }
 }
 
 async function verifyLiveLenders(params: {

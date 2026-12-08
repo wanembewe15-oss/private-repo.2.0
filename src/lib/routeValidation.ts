@@ -19,6 +19,7 @@ export interface DexRouterEntry {
 export const CHAIN_DEX_ROUTERS: Partial<Record<ChainKey, DexRouterEntry[]>> = {
   ethereum: [
     { dexName: 'Uniswap V3', routerAddress: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45', kind: 'uniswap_v3_router' },
+    { dexName: 'Uniswap V2', routerAddress: '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D', kind: 'uniswap_v2_router' },
     { dexName: 'PancakeSwap V3', routerAddress: '0x13f4EA83D0bd40E75C8222255bc855a974568Dd4', kind: 'uniswap_v3_router' },
     { dexName: 'SushiSwap', routerAddress: '0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F', kind: 'uniswap_v2_router' },
     { dexName: 'Balancer V2', routerAddress: '0xBA12222222228d8Ba445958a75a0704d566BF2C8', kind: 'balancer_vault' },

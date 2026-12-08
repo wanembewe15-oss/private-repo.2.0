@@ -846,5 +846,62 @@ export interface BatchSimulationResult {
   simulatedAt: number;
 }
 
+export interface EnvExecutorAddressWarning {
+  chainId: ChainKey;
+  envKey: string;
+  rawValue: string;
+  reason: string;
+}
+
+export interface EnvRpcWarning {
+  chainId: ChainKey;
+  envKey: string;
+  ignoredUrlHost: string;
+  reason: string;
+}
+
+export interface MultiChainDeployReadinessItem {
+  chainId: ChainKey;
+  chainIdNum: number;
+  chainName: string;
+  shortName: string;
+  nativeSymbol: string;
+  explorerUrl: string;
+  address: string;
+  isValidFormat: boolean;
+  isBurnOrZero: boolean;
+  hasCode: boolean;
+  verified: boolean;
+  bytecodeSizeBytes: number;
+  ownerAddress: string | null;
+  aavePoolAddress: string | null;
+  balancerVaultAddress: string | null;
+  expectedAavePoolAddress: string;
+  expectedBalancerVaultAddress: string;
+  aavePoolMatches: boolean;
+  balancerVaultMatches: boolean;
+  deployDataHex: string;
+  estimatedDeployGas: number;
+  gasPriceGwei: number;
+  requiredGasWei: string;
+  requiredGasNative: number;
+  estimatedDeployCostUsd: number;
+  walletBalanceWei: string | null;
+  walletBalanceNative: number | null;
+  hasEnoughGas: boolean | null;
+  rpcEndpoint: string;
+  blockNumber: number;
+  rpcWarning: string | null;
+  notes: string[];
+}
+
+export interface MultiChainDeployReadinessReport {
+  walletAddress: string | null;
+  liveExecutionEnabled: boolean;
+  checkedAt: number;
+  chains: MultiChainDeployReadinessItem[];
+}
+
+
 
 

@@ -15,7 +15,7 @@ import type {
   DryRunLedgerSummary,
   RealtimeWalletBalance,
 } from '../types/arbitrage.ts';
-import { toLocalDateKey } from '../lib/executionAnalytics.ts';
+import { getExecutionNetPnlUsd, toLocalDateKey } from '../lib/executionAnalytics.ts';
 import type { WalletState } from '../utils/wallet.ts';
 
 interface TopProfitDashboardProps {
@@ -29,6 +29,8 @@ interface TopProfitDashboardProps {
   autoScan: boolean;
   onConnectWallet: () => void;
   onSelectOpportunity: (id: string) => void;
+  onInspectTrades?: () => void;
+  onInspectChains?: () => void;
 }
 
 export function TopProfitDashboard({
@@ -42,29 +44,42 @@ export function TopProfitDashboard({
   autoScan,
   onConnectWallet,
   onSelectOpportunity,
+  onInspectTrades,
+  onInspectChains,
 }: TopProfitDashboardProps) {
   const [countdownSec, setCountdownSec] = useState<number>(10);
+  const [overdueSec, setOverdueSec] = useState<number>(0);
   const [gasTrend, setGasTrend] = useState<'up' | 'down' | 'flat'>('flat');
   const prevGasRef = useRef<number | null>(null);
 
-  // Sync 10s -> 0s countdown timer with lastUpdated & autoScan
+  // Sync 10s -> 0s countdown timer with lastUpdated & autoScan without stale modulo wrap-around
   useEffect(() => {
-    if (!autoScan) return;
+    if (!autoScan) {
+      setCountdownSec(10);
+      setOverdueSec(0);
+      return;
+    }
     const syncTimer = () => {
       if (!lastUpdated) {
         setCountdownSec(10);
+        setOverdueSec(0);
         return;
       }
-      const elapsedSec = Math.floor((Date.now() - lastUpdated) / 1000);
-      const remaining = 10 - (elapsedSec % 10);
-      setCountdownSec(remaining === 0 ? 10 : remaining);
+      const elapsedSec = Math.max(0, Math.floor((Date.now() - lastUpdated) / 1000));
+      if (elapsedSec >= 10) {
+        setCountdownSec(0);
+        setOverdueSec(elapsedSec - 10);
+      } else {
+        setCountdownSec(10 - elapsedSec);
+        setOverdueSec(0);
+      }
     };
     syncTimer();
     const id = window.setInterval(syncTimer, 1000);
     return () => window.clearInterval(id);
   }, [lastUpdated, autoScan]);
 
-  // Compute today's net profit & win rate
+  // Compute today's net profit & win rate using actual netPnlUsd / gas costs
   const todayStats = useMemo(() => {
     const todayKey = toLocalDateKey(Date.now());
     const todayTrades = executions.filter((item) => {
@@ -73,19 +88,13 @@ export function TopProfitDashboard({
       return toLocalDateKey(ts) === todayKey;
     });
 
-    const netProfitTodayUsd = todayTrades.reduce((acc, item) => {
-      if (item.status === 'confirmed' || item.status === 'dry_run') {
-        return acc + item.expectedNetProfitUsd;
-      }
-      if (item.status === 'failed' && typeof item.feesAndGasUsd === 'number') {
-        return acc - Math.min(item.feesAndGasUsd, 5);
-      }
-      return acc;
-    }, 0);
+    const netProfitTodayUsd = todayTrades.reduce(
+      (acc, item) => acc + getExecutionNetPnlUsd(item),
+      0
+    );
 
     const wins = todayTrades.filter(
-      (item) =>
-        (item.status === 'confirmed' || item.status === 'dry_run') && item.expectedNetProfitUsd > 0
+      (item) => item.status !== 'failed' && getExecutionNetPnlUsd(item) > 0
     ).length;
 
     const totalCount = todayTrades.length;
@@ -129,16 +138,36 @@ export function TopProfitDashboard({
     prevGasRef.current = gasSnapshot.gasGwei;
   }, [gasSnapshot.gasGwei]);
 
-  // RPC latency & status
+  // RPC latency & accurate multi-chain health ratio
   const rpcMetrics = useMemo(() => {
-    const healthy = chains.filter((c) => c.rpcStatus !== 'offline' && c.rpcLatencyMs > 0);
-    if (healthy.length === 0) {
-      return { live: false, latencyMs: 0 };
+    const totalCount = chains.length;
+    const active = chains.filter((c) => c.rpcStatus !== 'offline' && c.rpcLatencyMs > 0);
+    const healthyCount = chains.filter((c) => c.rpcStatus === 'healthy').length;
+    const degradedCount = chains.filter((c) => c.rpcStatus === 'degraded').length;
+    const offlineCount = chains.filter((c) => c.rpcStatus === 'offline').length;
+    if (active.length === 0) {
+      return {
+        live: false,
+        allHealthy: false,
+        latencyMs: 0,
+        healthyCount: 0,
+        totalCount,
+        degradedCount,
+        offlineCount,
+      };
     }
     const avgLatency = Math.round(
-      healthy.reduce((acc, c) => acc + c.rpcLatencyMs, 0) / healthy.length
+      active.reduce((acc, c) => acc + c.rpcLatencyMs, 0) / active.length
     );
-    return { live: true, latencyMs: avgLatency };
+    return {
+      live: true,
+      allHealthy: offlineCount === 0 && degradedCount === 0,
+      latencyMs: avgLatency,
+      healthyCount,
+      totalCount,
+      degradedCount,
+      offlineCount,
+    };
   }, [chains]);
 
   // Wallet balance snapshot
@@ -169,8 +198,10 @@ export function TopProfitDashboard({
       {/* 5 Metric Cards: 2 cols on mobile, 5 cols on desktop */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
         {/* 1. Net Profit Today */}
-        <div
-          className={`col-span-2 sm:col-span-1 rounded-xl border px-3.5 py-2.5 bg-white dark:bg-[#111724] transition-colors ${
+        <button
+          type="button"
+          onClick={() => onInspectTrades?.()}
+          className={`col-span-2 sm:col-span-1 text-left rounded-xl border px-3.5 py-2.5 bg-white/90 dark:bg-[#111724]/90 backdrop-blur-sm vektor-card-interactive cursor-pointer ${
             profitPositive
               ? 'border-emerald-500/40 shadow-[0_0_24px_-6px_rgba(16,185,129,0.28)]'
               : 'border-red-500/40 shadow-[0_0_24px_-6px_rgba(239,68,68,0.22)]'
@@ -197,13 +228,18 @@ export function TopProfitDashboard({
               maximumFractionDigits: 2,
             })}
           </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-            after gas{todayStats.todayCount > 0 ? ` · ${todayStats.todayCount} trades` : ''}
+          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center justify-between">
+            <span>after gas{todayStats.todayCount > 0 ? ` · ${todayStats.todayCount} trades` : ''}</span>
+            {onInspectTrades && <span className="text-sky-500 font-medium">Trades →</span>}
           </div>
-        </div>
+        </button>
 
         {/* 2. Win Rate */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] px-3.5 py-2.5">
+        <button
+          type="button"
+          onClick={() => onInspectTrades?.()}
+          className="text-left rounded-xl border border-slate-200/90 dark:border-slate-800/90 bg-white/90 dark:bg-[#111724]/90 backdrop-blur-sm px-3.5 py-2.5 vektor-card-interactive cursor-pointer"
+        >
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Win Rate</span>
             <Award className="w-3.5 h-3.5 text-sky-500" />
@@ -213,14 +249,18 @@ export function TopProfitDashboard({
           </div>
           <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-violet-500 transition-all duration-300"
+              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-sky-500 to-fuchsia-500 transition-all duration-300"
               style={{ width: `${Math.min(100, Math.max(0, todayStats.winRatePct))}%` }}
             />
           </div>
-        </div>
+        </button>
 
         {/* 3. Live Gas Cost */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] px-3.5 py-2.5">
+        <button
+          type="button"
+          onClick={() => onInspectChains?.()}
+          className="text-left rounded-xl border border-slate-200/90 dark:border-slate-800/90 bg-white/90 dark:bg-[#111724]/90 backdrop-blur-sm px-3.5 py-2.5 vektor-card-interactive cursor-pointer"
+        >
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Live Gas Cost ({gasSnapshot.chainShort})</span>
             <Flame className="w-3.5 h-3.5 text-amber-500" />
@@ -246,13 +286,14 @@ export function TopProfitDashboard({
               </span>
             )}
           </div>
-          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
-            {gasSnapshot.gasGwei.toFixed(2)} Gwei
+          <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 flex items-center justify-between">
+            <span>{gasSnapshot.gasGwei.toFixed(2)} Gwei</span>
+            {onInspectChains && <span className="text-sky-500 font-sans font-medium">Chains →</span>}
           </div>
-        </div>
+        </button>
 
         {/* 4. Wallet Balance */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] px-3.5 py-2.5">
+        <div className="rounded-xl border border-slate-200/90 dark:border-slate-800/90 bg-white/90 dark:bg-[#111724]/90 backdrop-blur-sm px-3.5 py-2.5 vektor-card-interactive">
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Wallet Balance</span>
             <Wallet className="w-3.5 h-3.5 text-violet-500" />
@@ -289,33 +330,63 @@ export function TopProfitDashboard({
         </div>
 
         {/* 5. RPC Status */}
-        <div className="col-span-2 lg:col-span-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] px-3.5 py-2.5">
+        <button
+          type="button"
+          onClick={() => onInspectChains?.()}
+          className="col-span-2 lg:col-span-1 text-left rounded-xl border border-slate-200/90 dark:border-slate-800/90 bg-white/90 dark:bg-[#111724]/90 backdrop-blur-sm px-3.5 py-2.5 vektor-card-interactive cursor-pointer"
+        >
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>RPC Status</span>
-            <Activity className="w-3.5 h-3.5 text-emerald-500" />
+            <Activity
+              className={`w-3.5 h-3.5 ${
+                rpcMetrics.allHealthy
+                  ? 'text-emerald-500'
+                  : rpcMetrics.live
+                    ? 'text-amber-500'
+                    : 'text-red-500'
+              }`}
+            />
           </div>
           <div className="mt-1 flex items-center gap-2">
             <span className="relative flex h-2 w-2 shrink-0">
               {rpcMetrics.live && (
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span
+                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                    rpcMetrics.allHealthy ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
               )}
               <span
                 className={`relative inline-flex rounded-full h-2 w-2 ${
-                  rpcMetrics.live ? 'bg-emerald-500' : 'bg-amber-500'
+                  rpcMetrics.allHealthy
+                    ? 'bg-emerald-500'
+                    : rpcMetrics.live
+                      ? 'bg-amber-500'
+                      : 'bg-red-500'
                 }`}
               />
             </span>
             <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {rpcMetrics.live ? 'Live' : 'Syncing'}
+              {!rpcMetrics.live
+                ? 'Offline'
+                : rpcMetrics.allHealthy
+                  ? `${rpcMetrics.healthyCount}/${rpcMetrics.totalCount} Live`
+                  : `Degraded (${rpcMetrics.healthyCount}/${rpcMetrics.totalCount})`}
             </span>
             <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
               {rpcMetrics.latencyMs > 0 ? `${rpcMetrics.latencyMs}ms` : '—'}
             </span>
           </div>
           <div className="text-[11px] font-mono tabular-nums text-sky-600 dark:text-sky-400 mt-0.5">
-            {autoScan ? `Next scan in ${countdownSec}s` : 'Auto-scan paused'}
+            {!autoScan
+              ? 'Auto-scan paused'
+              : overdueSec > 5
+                ? `Refreshing (+${overdueSec}s)`
+                : countdownSec === 0
+                  ? 'Syncing feed...'
+                  : `Next scan in ${countdownSec}s`}
           </div>
-        </div>
+        </button>
       </div>
 
       {/* Thin Scrolling Live Ticker Bar */}

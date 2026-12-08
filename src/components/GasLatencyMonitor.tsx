@@ -645,8 +645,8 @@ export function GasLatencyMonitor({
                 .slice()
                 .reverse()
                 .slice(0, 5)
-                .map((s) => (
-                  <div key={s.timestamp} className="py-1 flex justify-between text-slate-600 dark:text-slate-400">
+                .map((s, idx) => (
+                  <div key={`${s.timestamp}-${idx}`} className="py-1 flex justify-between text-slate-600 dark:text-slate-400">
                     <span>{formatZambiaTime(s.timestamp)}</span>
                     <span>{s.gasGwei.toFixed(3)} Gwei</span>
                     <span>{s.latencyMs} ms</span>

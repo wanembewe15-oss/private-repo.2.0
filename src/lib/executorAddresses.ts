@@ -145,3 +145,172 @@ export function createSimulatedExecutorAddress(params: {
   );
   return { contractAddress, deployerAddress, nonce };
 }
+
+export interface EnvExecutorAuditResult {
+  validAddresses: ExecutorAddressBook;
+  warnings: Array<{
+    chainId: ChainKey;
+    envKey: string;
+    rawValue: string;
+    reason: string;
+  }>;
+}
+
+export function auditEnvExecutorAddresses(
+  env: Record<string, string | undefined>
+): EnvExecutorAuditResult {
+  const validAddresses: ExecutorAddressBook = {};
+  const warnings: EnvExecutorAuditResult['warnings'] = [];
+
+  for (const chainId of EXECUTOR_CHAIN_KEYS) {
+    const envKey = `EXECUTOR_ADDRESS_${chainId.toUpperCase()}`;
+    const raw = env[envKey]?.trim();
+    if (!raw) continue;
+    const rawLen = raw.length;
+    if (!ethers.isAddress(raw)) {
+      warnings.push({
+        chainId,
+        envKey,
+        rawValue: raw,
+        reason: `Malformed EVM address (${rawLen} characters; expected 42-character 0x hex address).`,
+      });
+      continue;
+    }
+    const checksum = ethers.getAddress(raw);
+    if (isZeroOrBurnAddress(checksum)) {
+      warnings.push({
+        chainId,
+        envKey,
+        rawValue: raw,
+        reason: `Cannot use zero/burn address (${checksum}) as an executor contract.`,
+      });
+      continue;
+    }
+    validAddresses[chainId] = checksum;
+  }
+
+  return { validAddresses, warnings };
+}
+
+const CHAIN_ALIAS_MAP: Record<string, ChainKey> = {
+  arbitrum: 'arbitrum',
+  'arbitrum one': 'arbitrum',
+  arb: 'arbitrum',
+  base: 'base',
+  ethereum: 'ethereum',
+  'ethereum mainnet': 'ethereum',
+  eth: 'ethereum',
+  mainnet: 'ethereum',
+  optimism: 'optimism',
+  'op mainnet': 'optimism',
+  op: 'optimism',
+  polygon: 'polygon',
+  'polygon pos': 'polygon',
+  matic: 'polygon',
+  pol: 'polygon',
+  bsc: 'bsc',
+  bnb: 'bsc',
+  'bnb chain': 'bsc',
+  'bnb smart chain': 'bsc',
+  avalanche: 'avalanche',
+  'avalanche c-chain': 'avalanche',
+  'avalanche c chain': 'avalanche',
+  avax: 'avalanche',
+};
+
+function normalizeChainAlias(rawKey: string): ChainKey | null {
+  const normalized = rawKey
+    .trim()
+    .toLowerCase()
+    .replace(/^executor_address_/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
+  return CHAIN_ALIAS_MAP[normalized] ?? null;
+}
+
+export function parseBulkExecutorAddresses(rawText: string): {
+  parsed: ExecutorAddressBook;
+  invalidLines: string[];
+} {
+  const trimmed = rawText.trim();
+  const parsed: ExecutorAddressBook = {};
+  const invalidLines: string[] = [];
+
+  if (!trimmed) {
+    return { parsed, invalidLines };
+  }
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        for (const [k, v] of Object.entries(obj)) {
+          const chainId = normalizeChainAlias(k);
+          const addrStr = typeof v === 'string' ? v.trim() : '';
+          if (!chainId) {
+            invalidLines.push(`Unknown chain "${k}"`);
+            continue;
+          }
+          if (!ethers.isAddress(addrStr) || isZeroOrBurnAddress(addrStr)) {
+            invalidLines.push(`${chainId}: invalid or burn address (${addrStr || 'empty'})`);
+            continue;
+          }
+          parsed[chainId] = ethers.getAddress(addrStr);
+        }
+        return { parsed, invalidLines };
+      }
+    } catch {
+      invalidLines.push('Invalid JSON syntax — check braces and quotes.');
+      return { parsed, invalidLines };
+    }
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+
+    const match = line.match(/^([a-zA-Z0-9_\-\s]+?)\s*[:=,\s]\s*(0x[0-9a-fA-F]+)$/);
+    if (!match) {
+      invalidLines.push(`Unrecognized entry: "${line}"`);
+      continue;
+    }
+
+    const chainId = normalizeChainAlias(match[1]);
+    const addr = match[2].trim();
+    if (!chainId) {
+      invalidLines.push(`Unknown network in "${line}"`);
+      continue;
+    }
+    if (!ethers.isAddress(addr) || isZeroOrBurnAddress(addr)) {
+      invalidLines.push(
+        `${chainId}: invalid address (${addr.length} chars; expected valid 42-char 0x address)`
+      );
+      continue;
+    }
+    parsed[chainId] = ethers.getAddress(addr);
+  }
+
+  return { parsed, invalidLines };
+}
+
+export function buildAllSimulationExecutors(
+  existing: ExecutorAddressBook,
+  deployerAddress?: string | null
+): ExecutorAddressBook {
+  const next: ExecutorAddressBook = {};
+  for (const chainId of EXECUTOR_CHAIN_KEYS) {
+    const current = sanitizeExecutorAddress(existing[chainId]);
+    if (current && !isZeroOrBurnAddress(current)) {
+      next[chainId] = current;
+    } else {
+      next[chainId] = createSimulatedExecutorAddress({
+        chainId,
+        deployerAddress,
+        nonceOffset: 0,
+      }).contractAddress;
+    }
+  }
+  return next;
+}
+

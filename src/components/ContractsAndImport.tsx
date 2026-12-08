@@ -19,13 +19,20 @@ import {
 import type {
   BacktestRequest,
   ChainKey,
+  EnvExecutorAddressWarning,
+  EnvRpcWarning,
   ExecutorBalancesReport,
   ExecutorDeployArtifactResult,
   ExecutorDeploymentVerifyResult,
   ImportedStrategyConfig,
+  MultiChainDeployReadinessItem,
+  MultiChainDeployReadinessReport,
 } from '../types/arbitrage.ts';
 import {
+  EXECUTOR_CHAIN_KEYS,
+  buildAllSimulationExecutors,
   createSimulatedExecutorAddress,
+  parseBulkExecutorAddresses,
   type ExecutorAddressBook,
 } from '../lib/executorAddresses.ts';
 import { DEAD_BURN_ADDRESS, isZeroOrBurnAddress } from '../lib/addressValidation.ts';
@@ -44,9 +51,15 @@ interface ContractsAndImportProps {
   simExecutorAddresses?: ExecutorAddressBook;
   liveExecutorAddresses?: ExecutorAddressBook;
   envExecutorAddresses?: ExecutorAddressBook;
+  envExecutorWarnings?: EnvExecutorAddressWarning[];
+  envRpcWarnings?: EnvRpcWarning[];
   onSetChainExecutorAddress?: (
     chainId: ChainKey,
     addr: string,
+    mode?: 'simulation' | 'live'
+  ) => void;
+  onBulkSetChainExecutorAddresses?: (
+    updates: ExecutorAddressBook,
     mode?: 'simulation' | 'live'
   ) => void;
   onChangeExecutorAddress: (addr: string) => void;
@@ -87,15 +100,23 @@ interface IFlashArbitrageExecutor {
     ) external returns (uint256 netProfit);
 }`;
 
-const DEPLOY_CHAINS: Array<{ id: ChainKey; label: string }> = [
-  { id: 'arbitrum', label: 'Arbitrum One' },
-  { id: 'base', label: 'Base' },
-  { id: 'ethereum', label: 'Ethereum Mainnet' },
-  { id: 'optimism', label: 'Optimism' },
-  { id: 'polygon', label: 'Polygon PoS' },
-  { id: 'bsc', label: 'BNB Chain' },
-  { id: 'avalanche', label: 'Avalanche C-Chain' },
+const DEPLOY_CHAINS: Array<{ id: ChainKey; label: string; chainIdNum: number }> = [
+  { id: 'arbitrum', label: 'Arbitrum One', chainIdNum: 42161 },
+  { id: 'base', label: 'Base', chainIdNum: 8453 },
+  { id: 'ethereum', label: 'Ethereum Mainnet', chainIdNum: 1 },
+  { id: 'optimism', label: 'Optimism', chainIdNum: 10 },
+  { id: 'polygon', label: 'Polygon PoS', chainIdNum: 137 },
+  { id: 'bsc', label: 'BNB Chain', chainIdNum: 56 },
+  { id: 'avalanche', label: 'Avalanche C-Chain', chainIdNum: 43114 },
 ];
+
+type WizardRowStatus =
+  | 'idle'
+  | 'switching_chain'
+  | 'deploying'
+  | 'verifying'
+  | 'deployed'
+  | 'error';
 
 export function ContractsAndImport({
   executorAddress,
@@ -103,7 +124,10 @@ export function ContractsAndImport({
   simExecutorAddresses,
   liveExecutorAddresses,
   envExecutorAddresses,
+  envExecutorWarnings = [],
+  envRpcWarnings = [],
   onSetChainExecutorAddress,
+  onBulkSetChainExecutorAddresses,
   onChangeExecutorAddress,
   onApplyImportedConfig,
   wallet,
@@ -130,6 +154,23 @@ export function ContractsAndImport({
     Partial<Record<ChainKey, ExecutorDeploymentVerifyResult>>
   >({});
   const [bulkVerifyLoading, setBulkVerifyLoading] = useState<boolean>(false);
+
+  const [readinessReport, setReadinessReport] = useState<MultiChainDeployReadinessReport | null>(
+    null
+  );
+  const [readinessLoading, setReadinessLoading] = useState<boolean>(false);
+  const [readinessError, setReadinessError] = useState<string | null>(null);
+  const [wizardSelected, setWizardSelected] = useState<Partial<Record<ChainKey, boolean>>>({});
+  const [wizardStatus, setWizardStatus] = useState<
+    Partial<Record<ChainKey, { state: WizardRowStatus; detail?: string; txHash?: string; explorerUrl?: string }>>
+  >({});
+  const [wizardDeploying, setWizardDeploying] = useState<boolean>(false);
+  const [simBulkNotice, setSimBulkNotice] = useState<string | null>(null);
+
+  const [bulkImportText, setBulkImportText] = useState<string>('');
+  const [bulkImportTarget, setBulkImportTarget] = useState<'live' | 'simulation'>('live');
+  const [bulkImportNotice, setBulkImportNotice] = useState<string | null>(null);
+  const [bulkImportErrors, setBulkImportErrors] = useState<string[]>([]);
 
   const [artifact, setArtifact] = useState<ExecutorDeployArtifactResult | null>(null);
   const [artifactLoading, setArtifactLoading] = useState<boolean>(false);
@@ -273,11 +314,13 @@ export function ContractsAndImport({
     setSweepError(null);
     setSweepReceipt(null);
     try {
+      const fallbackChainIdNum =
+        DEPLOY_CHAINS.find((c) => c.id === verifyChainId)?.chainIdNum ?? 1;
       const chainIdNum =
         balancesReport?.effectiveChainIdNum ??
         balancesReport?.chainIdNum ??
         artifact?.chainIdNum ??
-        1;
+        fallbackChainIdNum;
       const receipt = await sweepExecutorProfit({
         chainId: verifyChainId,
         chainIdNum,
@@ -320,14 +363,24 @@ export function ContractsAndImport({
     }
   };
 
-  const verifyAllExecutors = async () => {
+  const verifyAllExecutors = async (
+    overrideBook?: ExecutorAddressBook,
+    overrideMode?: 'simulation' | 'live'
+  ) => {
     setBulkVerifyLoading(true);
     setVerifyError(null);
+    const checkBook =
+      overrideBook ??
+      (overrideMode === 'live'
+        ? liveExecutorAddresses
+        : overrideMode === 'simulation'
+          ? simExecutorAddresses
+          : activeBook);
     try {
       const entries = await Promise.all(
         DEPLOY_CHAINS.map(async (ch) => {
           const addr = (
-            activeBook?.[ch.id] ||
+            checkBook?.[ch.id] ||
             envExecutorAddresses?.[ch.id] ||
             DEAD_BURN_ADDRESS
           ).trim();
@@ -375,6 +428,188 @@ export function ContractsAndImport({
       }
     } finally {
       setBulkVerifyLoading(false);
+    }
+  };
+
+  const handleSetupAllSimulationExecutors = () => {
+    const nextBook = buildAllSimulationExecutors(
+      simExecutorAddresses ?? {},
+      wallet?.address
+    );
+    if (onBulkSetChainExecutorAddresses) {
+      onBulkSetChainExecutorAddresses(nextBook, 'simulation');
+    } else if (onSetChainExecutorAddress) {
+      for (const chainId of EXECUTOR_CHAIN_KEYS) {
+        const addr = nextBook[chainId];
+        if (addr) onSetChainExecutorAddress(chainId, addr, 'simulation');
+      }
+    }
+    setSimBulkNotice(
+      `Provisioned deterministic Simulation Mode executors for all 7 networks (0 gas spent).`
+    );
+    setVerifyError(null);
+  };
+
+  const scanMultiChainReadiness = useCallback(
+    async (overrideLiveBook?: ExecutorAddressBook) => {
+      setReadinessLoading(true);
+      setReadinessError(null);
+      try {
+        const mergedAddresses: ExecutorAddressBook = {};
+        for (const ch of EXECUTOR_CHAIN_KEYS) {
+          const liveCandidate =
+            overrideLiveBook?.[ch] || liveExecutorAddresses?.[ch] || envExecutorAddresses?.[ch];
+          if (liveCandidate) mergedAddresses[ch] = liveCandidate;
+        }
+        const res = await fetch('/api/executor/readiness', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            walletAddress: wallet?.address ?? null,
+            addresses: mergedAddresses,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'Multi-chain readiness scan failed');
+        const report = json as MultiChainDeployReadinessReport;
+        setReadinessReport(report);
+
+        const defaultChecks: Partial<Record<ChainKey, boolean>> = {};
+        for (const item of report.chains) {
+          defaultChecks[item.chainId] =
+            !item.verified && item.hasEnoughGas !== false;
+        }
+        setWizardSelected(defaultChecks);
+      } catch (err) {
+        setReadinessError(
+          err instanceof Error ? err.message : 'Failed to scan multi-chain deployment readiness'
+        );
+      } finally {
+        setReadinessLoading(false);
+      }
+    },
+    [wallet?.address, liveExecutorAddresses, envExecutorAddresses]
+  );
+
+  const deployWizardChain = async (item: MultiChainDeployReadinessItem): Promise<boolean> => {
+    setWizardStatus((prev) => ({
+      ...prev,
+      [item.chainId]: {
+        state: 'switching_chain',
+        detail: `Switching wallet to ${item.chainName} (#${item.chainIdNum}) & checking ${item.nativeSymbol} gas...`,
+      },
+    }));
+    try {
+      const receipt = await deployExecutorWithWallet({
+        chainId: item.chainId,
+        chainIdNum: item.chainIdNum,
+        deployDataHex: item.deployDataHex,
+      });
+      if (onSetChainExecutorAddress) {
+        onSetChainExecutorAddress(item.chainId, receipt.contractAddress, 'live');
+      } else {
+        onChangeExecutorAddress(receipt.contractAddress);
+      }
+      setWizardStatus((prev) => ({
+        ...prev,
+        [item.chainId]: {
+          state: 'verifying',
+          detail: `Deployed ${receipt.contractAddress.slice(0, 10)}… — verifying bytecode on-chain...`,
+          txHash: receipt.txHash,
+          explorerUrl: receipt.explorerUrl,
+        },
+      }));
+
+      const verifyRes = await fetch(
+        `/api/executor/verify?chainId=${encodeURIComponent(item.chainId)}&address=${encodeURIComponent(
+          receipt.contractAddress
+        )}`
+      );
+      const verifyJson = (await verifyRes.json()) as ExecutorDeploymentVerifyResult;
+      if (verifyRes.ok) {
+        setBulkVerifyResults((prev) => ({ ...prev, [item.chainId]: verifyJson }));
+        if (verifyChainId === item.chainId) {
+          setVerifyResult(verifyJson);
+        }
+      }
+      setWizardSelected((prev) => ({ ...prev, [item.chainId]: false }));
+      setWizardStatus((prev) => ({
+        ...prev,
+        [item.chainId]: {
+          state: 'deployed',
+          detail: `Verified Live at ${receipt.contractAddress}`,
+          txHash: receipt.txHash,
+          explorerUrl: receipt.explorerUrl,
+        },
+      }));
+      return true;
+    } catch (err) {
+      setWizardStatus((prev) => ({
+        ...prev,
+        [item.chainId]: {
+          state: 'error',
+          detail: err instanceof Error ? err.message : 'Deployment failed.',
+        },
+      }));
+      return false;
+    }
+  };
+
+  const handleRunDeployWizard = async () => {
+    if (!readinessReport) return;
+    const queue = readinessReport.chains.filter((c) => wizardSelected[c.chainId]);
+    if (queue.length === 0) return;
+
+    setWizardDeploying(true);
+    setReadinessError(null);
+    try {
+      for (const item of queue) {
+        const ok = await deployWizardChain(item);
+        if (!ok) {
+          // Keep remaining selections unchecked/retryable without wiping progress
+          continue;
+        }
+      }
+    } finally {
+      setWizardDeploying(false);
+    }
+  };
+
+  const handleBulkAddressImport = async () => {
+    const { parsed: importedBook, invalidLines } = parseBulkExecutorAddresses(bulkImportText);
+    setBulkImportErrors(invalidLines);
+    const count = Object.keys(importedBook).length;
+    if (count === 0) {
+      setBulkImportNotice(null);
+      if (invalidLines.length === 0) {
+        setBulkImportErrors(['Paste at least one "chain: 0x..." line or JSON map first.']);
+      }
+      return;
+    }
+
+    if (onBulkSetChainExecutorAddresses) {
+      onBulkSetChainExecutorAddresses(importedBook, bulkImportTarget);
+    } else if (onSetChainExecutorAddress) {
+      for (const [ch, addr] of Object.entries(importedBook) as Array<[ChainKey, string]>) {
+        onSetChainExecutorAddress(ch, addr, bulkImportTarget);
+      }
+    }
+
+    setBulkImportNotice(
+      `Imported ${count} ${bulkImportTarget === 'live' ? 'Live' : 'Simulation'} executor address${count === 1 ? '' : 'es'}.`
+    );
+
+    const mergedBook: ExecutorAddressBook = {
+      ...(bulkImportTarget === 'live' ? liveExecutorAddresses : simExecutorAddresses),
+      ...importedBook,
+    };
+    if (bulkImportTarget === 'live') {
+      await Promise.all([
+        verifyAllExecutors(mergedBook, 'live'),
+        scanMultiChainReadiness(mergedBook),
+      ]);
+    } else {
+      await verifyAllExecutors(mergedBook, 'simulation');
     }
   };
 
@@ -490,6 +725,13 @@ export function ContractsAndImport({
     setAppliedBanner(true);
   };
 
+  const selectedWizardCount = DEPLOY_CHAINS.filter((c) => wizardSelected[c.id]).length;
+  const activeTrimmed = activeAddress.trim();
+  const isMalformedLocalAddress =
+    activeTrimmed.length > 0 &&
+    !isZeroOrBurnAddress(activeTrimmed) &&
+    !/^0x[0-9a-fA-F]{40}$/.test(activeTrimmed);
+
   return (
     <div className="space-y-6">
       <div>
@@ -497,9 +739,34 @@ export function ContractsAndImport({
           Executor Contracts &amp; Strategy Import
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          Verify your deployed FlashArbitrageExecutor.sol contract on-chain, inspect compiled constructor bytecode per network, or import an existing strategy file.
+          Verify your deployed FlashArbitrageExecutor.sol contract on-chain, deploy across all 7 EVM networks, or import an existing strategy file.
         </p>
       </div>
+
+      {(envExecutorWarnings.length > 0 || envRpcWarnings.length > 0) && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 space-y-2 text-xs text-amber-800 dark:text-amber-200"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+            <span>Environment Configuration Diagnostics Detected</span>
+          </div>
+          <ul className="space-y-1 font-mono text-[11px] pl-6 list-disc">
+            {envExecutorWarnings.map((w) => (
+              <li key={`${w.envKey}-${w.rawValue}`}>
+                <span className="font-semibold">{w.envKey}</span> ({w.rawValue.slice(0, 10)}…):{' '}
+                {w.reason} Cleared from Live configuration so Ethereum is not falsely marked deployed.
+              </li>
+            ))}
+            {envRpcWarnings.map((w) => (
+              <li key={`${w.envKey}-${w.ignoredUrlHost}`}>
+                <span className="font-semibold">{w.envKey}</span>: {w.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Upload & Parse Existing Strategy */}
@@ -775,12 +1042,29 @@ export function ContractsAndImport({
                   type="button"
                   disabled={verifyLoading}
                   onClick={() => void verifyExecutorDeployment()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${verifyLoading ? 'animate-spin' : ''}`} />
                   <span>{verifyLoading ? 'Checking...' : 'Verify On-Chain'}</span>
                 </button>
               </div>
+              {isMalformedLocalAddress && (
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-amber-600 dark:text-amber-400">
+                  <span className="font-mono">
+                    Invalid address length ({activeTrimmed.length}/42 chars). Expected valid 42-char 0x hex EVM address.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateActiveExecutor('');
+                      setVerifyResult(null);
+                    }}
+                    className="font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Clear Invalid Address
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1008,20 +1292,45 @@ export function ContractsAndImport({
                           Click a network to edit or deploy
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        disabled={bulkVerifyLoading}
-                        onClick={() => void verifyAllExecutors()}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${bulkVerifyLoading ? 'animate-spin' : ''}`} />
-                        <span>
-                          {bulkVerifyLoading
-                            ? 'Confirming All 7...'
-                            : `Confirm All 7 (${isLiveMode ? 'Live' : 'Sim'})`}
-                        </span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSetupAllSimulationExecutors}
+                          title="Bind deterministic CREATE simulation executor addresses across all 7 networks for dry-runs (0 gas)."
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <FlaskConical className="w-3 h-3" />
+                          <span>Setup All 7 Sim Executors</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkVerifyLoading}
+                          onClick={() => void verifyAllExecutors()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${bulkVerifyLoading ? 'animate-spin' : ''}`} />
+                          <span>
+                            {bulkVerifyLoading
+                              ? 'Confirming All 7...'
+                              : `Confirm All 7 (${isLiveMode ? 'Live' : 'Sim'})`}
+                          </span>
+                        </button>
+                      </div>
                     </div>
+
+                    {simBulkNotice && (
+                      <div className="p-2.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-[11px] text-sky-700 dark:text-sky-300 flex items-center justify-between gap-2">
+                        <span>{simBulkNotice}</span>
+                        <button
+                          type="button"
+                          onClick={() => setSimBulkNotice(null)}
+                          className="underline font-medium shrink-0 cursor-pointer"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                       {DEPLOY_CHAINS.map((ch) => {
                         const envAddr = envExecutorAddresses?.[ch.id];
@@ -1092,6 +1401,309 @@ export function ContractsAndImport({
                 )}
               </div>
             )}
+          </div>
+        </div>
+      </div>
+
+      {/* Multi-Chain Live Deploy Wizard & Bulk Import */}
+      <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Rocket className="w-4 h-4 text-sky-500" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Multi-Chain Live Deploy Wizard &amp; Bulk Address Import
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Scan live RPC endpoints &amp; wallet gas balances across all 7 EVM networks, deploy <span className="font-mono">FlashArbitrageExecutor</span> sequentially with automatic wallet network switching, or bulk-import existing deployed addresses.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isLiveMode && serverLiveAllowed && onChangeExecutionMode && (
+              <button
+                type="button"
+                onClick={() => onChangeExecutionMode('live')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                <span>Switch to Live Mode</span>
+              </button>
+            )}
+            {wallet && !wallet.connected && onConnectWallet && (
+              <button
+                type="button"
+                onClick={() => void onConnectWallet()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Wallet className="w-3.5 h-3.5" />
+                <span>Connect Signer Wallet</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={readinessLoading}
+              onClick={() => void scanMultiChainReadiness()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${readinessLoading ? 'animate-spin' : ''}`} />
+              <span>{readinessLoading ? 'Scanning 7 Chains...' : 'Scan Gas & Readiness (All 7)'}</span>
+            </button>
+            {readinessReport && (
+              <button
+                type="button"
+                disabled={
+                  wizardDeploying ||
+                  selectedWizardCount === 0 ||
+                  !isLiveMode ||
+                  !liveExecutionEnabled ||
+                  !wallet?.connected ||
+                  wallet.connectionMethod === 'watch'
+                }
+                title={
+                  !isLiveMode
+                    ? 'Switch to Live Mode to broadcast contract deployments.'
+                    : !wallet?.connected || wallet.connectionMethod === 'watch'
+                      ? 'Connect a signing wallet (MetaMask/Rabby/WalletConnect) to deploy.'
+                      : `Deploy selected ${selectedWizardCount} network(s) with automatic network switching`
+                }
+                onClick={() => void handleRunDeployWizard()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                <span>
+                  {wizardDeploying
+                    ? 'Deploying Queue...'
+                    : `Deploy Selected (${selectedWizardCount})`}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {readinessError && (
+          <div className="p-2.5 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
+            {readinessError}
+          </div>
+        )}
+
+        {readinessReport ? (
+          <div className="overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-[#0B0F17] text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-3 py-2 font-semibold w-10">Deploy</th>
+                  <th className="px-3 py-2 font-semibold">Network</th>
+                  <th className="px-3 py-2 font-semibold">Mainnet RPC &amp; Block</th>
+                  <th className="px-3 py-2 font-semibold text-right">Est. Deploy Gas</th>
+                  <th className="px-3 py-2 font-semibold text-right">Wallet Balance</th>
+                  <th className="px-3 py-2 font-semibold">Configured Live Address</th>
+                  <th className="px-3 py-2 font-semibold text-right">Status / Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
+                {readinessReport.chains.map((item) => {
+                  const rowState = wizardStatus[item.chainId];
+                  const isChecked = Boolean(wizardSelected[item.chainId]);
+                  const insufficientGas = item.hasEnoughGas === false;
+                  return (
+                    <tr
+                      key={item.chainId}
+                      className="hover:bg-slate-50/70 dark:hover:bg-[#0B0F17]/60 align-top"
+                    >
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={wizardDeploying || item.verified}
+                          aria-label={`Select ${item.chainName} for deployment`}
+                          onChange={(e) =>
+                            setWizardSelected((prev) => ({
+                              ...prev,
+                              [item.chainId]: e.target.checked,
+                            }))
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 text-sky-600 focus:ring-sky-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {item.chainName}
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          Chain #{item.chainIdNum}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-[11px]">
+                        <div className="text-slate-700 dark:text-slate-300">{item.rpcEndpoint}</div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          #{item.blockNumber > 0 ? item.blockNumber.toLocaleString() : '—'} ·{' '}
+                          {item.gasPriceGwei.toFixed(3)} Gwei
+                        </div>
+                        {item.rpcWarning && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
+                            {item.rpcWarning}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-right text-[11px]">
+                        <div className="text-slate-900 dark:text-slate-100">
+                          {item.requiredGasNative.toFixed(5)} {item.nativeSymbol}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          ~${item.estimatedDeployCostUsd.toFixed(2)}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-right text-[11px]">
+                        {item.walletBalanceNative !== null ? (
+                          <span
+                            className={
+                              insufficientGas
+                                ? 'font-semibold text-red-600 dark:text-red-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }
+                          >
+                            {item.walletBalanceNative.toFixed(5)} {item.nativeSymbol}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 dark:text-slate-500">Connect wallet</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-[11px]">
+                        <div className="text-slate-700 dark:text-slate-300">
+                          {item.isBurnOrZero || !item.isValidFormat
+                            ? item.isValidFormat
+                              ? 'Unset'
+                              : `Invalid (${item.address.length}c)`
+                            : `${item.address.slice(0, 8)}…${item.address.slice(-6)}`}
+                        </div>
+                        {rowState?.detail && (
+                          <div
+                            className={`text-[10px] mt-0.5 ${
+                              rowState.state === 'error'
+                                ? 'text-red-600 dark:text-red-400'
+                                : rowState.state === 'deployed'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-sky-600 dark:text-sky-400'
+                            }`}
+                          >
+                            {rowState.detail}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        {item.verified || rowState?.state === 'deployed' ? (
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Verified Live</span>
+                          </span>
+                        ) : rowState?.state === 'error' ? (
+                          <button
+                            type="button"
+                            disabled={wizardDeploying || !isLiveMode}
+                            onClick={() => void deployWizardChain(item)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                        ) : rowState?.state === 'switching_chain' ||
+                          rowState?.state === 'deploying' ||
+                          rowState?.state === 'verifying' ? (
+                          <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                            {rowState.state === 'verifying' ? 'Verifying...' : 'In Wallet...'}
+                          </span>
+                        ) : insufficientGas ? (
+                          <span className="font-mono text-[11px] text-red-600 dark:text-red-400">
+                            Low {item.nativeSymbol} Gas
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+                            Needs Deploy
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="p-3.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] text-xs text-slate-600 dark:text-slate-300">
+            Click <strong>Scan Gas &amp; Readiness (All 7)</strong> to verify Mainnet RPCs, estimate deployment gas, and check your connected wallet&apos;s native gas balances across Arbitrum, Base, Ethereum, Optimism, Polygon, BNB Chain, and Avalanche.
+          </div>
+        )}
+
+        {/* Bulk Live / Simulation Address Import */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Bulk Import Existing Deployed Addresses (All 7 Networks)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                Already deployed via Foundry or another wallet? Paste <span className="font-mono">chain: 0x...</span> lines or a JSON map to bind &amp; verify all 7 networks at once.
+              </div>
+            </div>
+            <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden text-[11px]">
+              <button
+                type="button"
+                onClick={() => setBulkImportTarget('live')}
+                className={`px-2.5 py-1 font-medium cursor-pointer ${
+                  bulkImportTarget === 'live'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Live Book
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkImportTarget('simulation')}
+                className={`px-2.5 py-1 font-medium cursor-pointer ${
+                  bulkImportTarget === 'simulation'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Sim Book
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            rows={4}
+            value={bulkImportText}
+            onChange={(e) => setBulkImportText(e.target.value)}
+            placeholder={`arbitrum: 0x...\nbase: 0x...\nethereum: 0x...\noptimism: 0x...\npolygon: 0x...\nbsc: 0x...\navalanche: 0x...`}
+            className="w-full p-3 text-xs font-mono rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+
+          {bulkImportErrors.length > 0 && (
+            <div className="p-2.5 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400 space-y-0.5">
+              {bulkImportErrors.map((msg, idx) => (
+                <div key={idx}>{msg}</div>
+              ))}
+            </div>
+          )}
+
+          {bulkImportNotice && (
+            <div className="p-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300">
+              {bulkImportNotice}
+            </div>
+          )}
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={!bulkImportText.trim() || bulkVerifyLoading}
+              onClick={() => void handleBulkAddressImport()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{bulkVerifyLoading ? 'Verifying All 7...' : 'Import & Verify All 7'}</span>
+            </button>
           </div>
         </div>
       </div>
@@ -1323,7 +1935,11 @@ export function ContractsAndImport({
                         type="button"
                         disabled={
                           sweepingAssetKey !== null ||
-                          (isLiveMode && (!liveExecutionEnabled || !wallet?.connected || wallet?.connectionMethod === 'watch'))
+                          (isLiveMode &&
+                            (!liveExecutionEnabled ||
+                              !wallet?.connected ||
+                              wallet?.connectionMethod === 'watch' ||
+                              balancesReport?.hasCode === false))
                         }
                         onClick={() =>
                           void handleSweepAsset({
@@ -1392,7 +2008,8 @@ export function ContractsAndImport({
                               (isLiveMode &&
                                 (!liveExecutionEnabled ||
                                   !wallet?.connected ||
-                                  wallet?.connectionMethod === 'watch'))
+                                  wallet?.connectionMethod === 'watch' ||
+                                  balancesReport?.hasCode === false))
                             }
                             onClick={() =>
                               void handleSweepAsset({

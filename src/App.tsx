@@ -30,6 +30,8 @@ import type {
   ChainTelemetry,
   ContractExecutionRecord,
   DryRunLedgerSummary,
+  EnvExecutorAddressWarning,
+  EnvRpcWarning,
   MevProtectionMode,
   ProfitAlertConfig,
   ProfitAlertEvent,
@@ -41,6 +43,7 @@ import { isZeroOrBurnAddress } from './lib/addressValidation.ts';
 import {
   loadExecutorAddressBook,
   resolveChainExecutorAddress,
+  sanitizeAddressBook,
   sanitizeExecutorAddress,
   saveExecutorAddressBook,
   type ExecutorAddressBook,
@@ -130,6 +133,8 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const prefsHydratedRef = useRef<boolean>(false);
   const lastAuditAtRef = useRef<number>(0);
+  const auditSeqRef = useRef<number>(0);
+  const inFlightMarketFetchRef = useRef<boolean>(false);
 
   const [customPrivateRpcUrls, setCustomPrivateRpcUrls] = useState<Partial<Record<ChainKey, string>>>(() => {
     try {
@@ -254,6 +259,8 @@ export default function App() {
     loadExecutorAddressBook('live')
   );
   const [envExecutorAddresses, setEnvExecutorAddresses] = useState<ExecutorAddressBook>({});
+  const [envExecutorWarnings, setEnvExecutorWarnings] = useState<EnvExecutorAddressWarning[]>([]);
+  const [envRpcWarnings, setEnvRpcWarnings] = useState<EnvRpcWarning[]>([]);
   const [executorSetupChainId, setExecutorSetupChainId] = useState<ChainKey>('arbitrum');
 
   useEffect(() => {
@@ -515,6 +522,8 @@ export default function App() {
   }, [darkMode]);
 
   const fetchMarketData = useCallback(async (force = false) => {
+    if (!force && inFlightMarketFetchRef.current) return;
+    inFlightMarketFetchRef.current = true;
     setLoading(true);
     try {
       const res = await fetch(`/api/opportunities${force ? '?force=1' : ''}`);
@@ -539,6 +548,7 @@ export default function App() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error loading market feed');
     } finally {
+      inFlightMarketFetchRef.current = false;
       setLoading(false);
     }
   }, []);
@@ -668,15 +678,16 @@ export default function App() {
 
   const handleAuditScanSummary = useCallback(
     (audit: Omit<ScanAuditLog, 'id'>) => {
-      if (!authUser) return;
+      if (!authUser || !authUser.emailVerified) return;
       const now = Date.now();
       if (now - lastAuditAtRef.current < 60_000 && audit.filteredBlockAgeCount === 0) {
         return;
       }
       lastAuditAtRef.current = now;
+      auditSeqRef.current += 1;
       const record: ScanAuditLog = {
         ...audit,
-        id: `scan_${now}`,
+        id: `scan_${now}_${auditSeqRef.current}`,
       };
       void saveUserScanAudit(authUser.uid, record).catch(() => undefined);
     },
@@ -803,6 +814,8 @@ export default function App() {
           privateRpcChains?: unknown[];
           wsBlockStreamsActive?: number;
           executorAddresses?: ExecutorAddressBook;
+          executorAddressWarnings?: EnvExecutorAddressWarning[];
+          rpcWarnings?: EnvRpcWarning[];
         };
         if (Array.isArray(meta.privateRpcChains)) {
           setPrivateRpcCount(meta.privateRpcChains.length);
@@ -812,6 +825,12 @@ export default function App() {
         }
         if (meta.executorAddresses && typeof meta.executorAddresses === 'object') {
           setEnvExecutorAddresses(meta.executorAddresses);
+        }
+        if (Array.isArray(meta.executorAddressWarnings)) {
+          setEnvExecutorWarnings(meta.executorAddressWarnings);
+        }
+        if (Array.isArray(meta.rpcWarnings)) {
+          setEnvRpcWarnings(meta.rpcWarnings);
         }
       }
     } catch {
@@ -863,6 +882,9 @@ export default function App() {
         } catch {
           // ignore malformed SSE chunk
         }
+      };
+      es.onerror = () => {
+        // EventSource automatically retries; avoid noisy uncaught console state
       };
     }
 
@@ -1022,6 +1044,34 @@ export default function App() {
   const effectiveLiveMode = modeResolution.effectiveLive;
 
   useEffect(() => {
+    console.info('[App] Execution context state updated', {
+      requestedExecutionMode: executionMode,
+      resolvedExecutionMode: modeResolution.mode,
+      effectiveLiveMode,
+      serverLiveAllowed: liveExecutionEnabled,
+      lockedByServer: modeResolution.lockedByServer,
+      walletConnected: wallet.connected,
+      walletConnectionMethod: wallet.connectionMethod,
+      walletChainId: wallet.chainIdNum,
+      authReady,
+      isAuthenticated: Boolean(authUser),
+      selectedOpportunityId,
+    });
+  }, [
+    executionMode,
+    modeResolution.mode,
+    modeResolution.lockedByServer,
+    effectiveLiveMode,
+    liveExecutionEnabled,
+    wallet.connected,
+    wallet.connectionMethod,
+    wallet.chainIdNum,
+    authReady,
+    authUser,
+    selectedOpportunityId,
+  ]);
+
+  useEffect(() => {
     try {
       window.localStorage.setItem('vektor:execution_mode_v1', executionMode);
     } catch {
@@ -1031,6 +1081,13 @@ export default function App() {
 
   const handleChangeExecutionMode = useCallback(
     (nextMode: ExecutionMode) => {
+      console.info('[App] Execution mode switch requested', {
+        nextMode,
+        previousMode: executionMode,
+        serverLiveAllowed: liveExecutionEnabled,
+        walletConnected: wallet.connected,
+        walletConnectionMethod: wallet.connectionMethod,
+      });
       if (nextMode === 'live' && !liveExecutionEnabled) {
         setExecutionMode('simulation');
         setWalletNotice(
@@ -1049,7 +1106,7 @@ export default function App() {
         setWalletNotice(null);
       }
     },
-    [liveExecutionEnabled, wallet.connected, wallet.connectionMethod]
+    [executionMode, liveExecutionEnabled, wallet.connected, wallet.connectionMethod]
   );
 
   const handleWalletClick = async () => {
@@ -1092,6 +1149,23 @@ export default function App() {
         }
         return copy;
       };
+      if (modeToUpdate === 'live') {
+        setLiveExecutorAddresses(updater);
+      } else {
+        setSimExecutorAddresses(updater);
+      }
+    },
+    [effectiveLiveMode]
+  );
+
+  const bulkSetChainExecutorAddresses = useCallback(
+    (updates: ExecutorAddressBook, targetMode?: 'simulation' | 'live') => {
+      const modeToUpdate = targetMode ?? (effectiveLiveMode ? 'live' : 'simulation');
+      const cleaned = sanitizeAddressBook(updates);
+      const updater = (prev: ExecutorAddressBook): ExecutorAddressBook => ({
+        ...prev,
+        ...cleaned,
+      });
       if (modeToUpdate === 'live') {
         setLiveExecutorAddresses(updater);
       } else {
@@ -1237,9 +1311,13 @@ export default function App() {
     : null;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
+    <div className="relative min-h-screen flex flex-col text-slate-900 dark:text-slate-100">
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+        <div className="vektor-aurora-bg" />
+        <div className="vektor-tech-grid" />
+      </div>
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D121D]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+      <header className="sticky top-0 z-30 bg-white/80 dark:bg-[#0B0F17]/80 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
         <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
           {/* Zone 1: Single text element wordmark */}
           <button
@@ -1944,6 +2022,14 @@ export default function App() {
               autoScan={autoScan}
               onConnectWallet={handleWalletClick}
               onSelectOpportunity={setSelectedOpportunityId}
+              onInspectTrades={() => {
+                setActiveTab('opportunities');
+                setOppSubTab('executions');
+              }}
+              onInspectChains={() => {
+                setActiveTab('opportunities');
+                setOppSubTab('telemetry');
+              }}
             />
 
             <OpportunityScanner
@@ -1989,6 +2075,7 @@ export default function App() {
               dailyLossLimitUsd={dailyLossLimitUsd}
               todayLiveLossUsd={todayLiveLossUsd}
               isAuthenticated={Boolean(authUser)}
+              authReady={authReady}
               onRequestAuth={() => setAuthPromptOpen(true)}
             />
           </>
@@ -2073,7 +2160,10 @@ export default function App() {
             simExecutorAddresses={simExecutorAddresses}
             liveExecutorAddresses={liveExecutorAddresses}
             envExecutorAddresses={envExecutorAddresses}
+            envExecutorWarnings={envExecutorWarnings}
+            envRpcWarnings={envRpcWarnings}
             onSetChainExecutorAddress={setChainExecutorAddress}
+            onBulkSetChainExecutorAddresses={bulkSetChainExecutorAddresses}
             onChangeExecutorAddress={(addr) => setChainExecutorAddress(executorSetupChainId, addr)}
             onApplyImportedConfig={handleApplyImportedConfig}
             wallet={wallet}

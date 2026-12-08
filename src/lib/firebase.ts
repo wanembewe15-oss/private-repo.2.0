@@ -112,7 +112,10 @@ export async function getFirebaseIdToken(forceRefresh = false): Promise<string |
   const user = auth.currentUser;
   if (!user) return null;
   try {
-    return await user.getIdToken(forceRefresh);
+    return await Promise.race([
+      user.getIdToken(forceRefresh),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
   } catch {
     return null;
   }

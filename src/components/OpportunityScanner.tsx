@@ -91,6 +91,7 @@ interface OpportunityScannerProps {
   dailyLossLimitUsd?: number | null;
   todayLiveLossUsd?: number;
   isAuthenticated?: boolean;
+  authReady?: boolean;
   onRequestAuth?: () => void;
 }
 
@@ -164,6 +165,7 @@ export function OpportunityScanner({
   dailyLossLimitUsd = null,
   todayLiveLossUsd = 0,
   isAuthenticated = false,
+  authReady = true,
   onRequestAuth,
 }: OpportunityScannerProps) {
   const [chainFilter, setChainFilter] = useState<'all' | ChainKey>('all');
@@ -1474,6 +1476,7 @@ export function OpportunityScanner({
           todayLiveLossUsd={todayLiveLossUsd}
           liveBlockHeight={mergedChainBlocks[selectedOpportunity.chainId] ?? selectedOpportunity.blockNumber}
           isAuthenticated={isAuthenticated}
+          authReady={authReady}
           onRequestAuth={onRequestAuth}
         />
       )}
@@ -1517,6 +1520,7 @@ export function OpportunityScanner({
             mergedChainBlocks[selectedBatchOpps[0].chainId] ?? selectedBatchOpps[0].blockNumber
           }
           isAuthenticated={isAuthenticated}
+          authReady={authReady}
           onRequestAuth={onRequestAuth}
         />
       )}

@@ -45,6 +45,15 @@ function sanitizeSafeDocId(rawId: string): string {
   return cleaned || `id_${Date.now()}`;
 }
 
+function finiteNum(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function nonNegNum(val: unknown, fallback = 0): number {
+  return Math.max(0, finiteNum(val, fallback));
+}
+
 export async function ensureUserDocuments(user: User): Promise<void> {
   const profilePath = `users/${user.uid}`;
   const privatePath = `users/${user.uid}/private/info`;
@@ -181,9 +190,9 @@ export async function saveUserPreferences(
       blockAgeFeatureSeen: Boolean(prefs.blockAgeFeatureSeen),
       dryRunStartingBalanceUsd: Math.min(
         1000000000,
-        Math.max(0, Number(prefs.dryRunStartingBalanceUsd ?? 100000))
+        nonNegNum(prefs.dryRunStartingBalanceUsd, 100000)
       ),
-      dryRunResetAt: Math.max(0, Number(prefs.dryRunResetAt ?? 0)),
+      dryRunResetAt: nonNegNum(prefs.dryRunResetAt, 0),
       updatedAt: serverTimestamp(),
     };
 
@@ -265,49 +274,64 @@ export async function saveUserExecutionRecord(
       ? record.targetContract
       : '0x000000000000000000000000000000000000dEaD';
 
+    const safeChainId = (String(record.chainId || '').trim() || 'ethereum').slice(0, 32);
+    const safeChainName = (String(record.chainName || '').trim() || safeChainId).slice(0, 64);
+    const safePair = (String(record.pair || '').trim() || 'UNKNOWN').slice(0, 48);
+    const safeRoute = (String(record.route || '').trim() || 'DEX -> DEX').slice(0, 120);
+    const safeExpectedNet = finiteNum(record.expectedNetProfitUsd, 0);
+    const safeGasPaid = nonNegNum(record.gasPaidUsd ?? record.feesAndGasUsd, 0);
+
     const basePayload = {
       uid,
       id: safeId,
-      chainId: String(record.chainId).slice(0, 32),
-      chainIdNum: Math.max(1, Number(record.chainIdNum || 1)),
-      chainName: String(record.chainName || record.chainId).slice(0, 64),
-      pair: String(record.pair || 'UNKNOWN').slice(0, 48),
-      route: String(record.route || 'DEX -> DEX').slice(0, 120),
+      chainId: safeChainId,
+      chainIdNum: Math.max(1, Math.round(finiteNum(record.chainIdNum, 1))),
+      chainName: safeChainName,
+      pair: safePair,
+      route: safeRoute,
       flashLoanProvider: ['aave_v3', 'balancer_v2', 'uniswap_v3', 'spark_dai'].includes(
         record.flashLoanProvider
       )
         ? record.flashLoanProvider
         : 'aave_v3',
       targetContract: validTarget,
-      borrowUsd: Math.max(0, Number(record.borrowUsd || 0)),
-      expectedNetProfitUsd: Number(record.expectedNetProfitUsd || 0),
-      grossProfitUsd: Number(record.grossProfitUsd ?? record.expectedNetProfitUsd ?? 0),
-      feesAndGasUsd: Math.max(0, Number(record.feesAndGasUsd ?? 0)),
-      gasPaidUsd: Math.max(0, Number(record.gasPaidUsd ?? record.feesAndGasUsd ?? 0)),
-      netPnlUsd: Number(
-        record.netPnlUsd ??
-          (record.status === 'failed'
-            ? -Math.max(0, Number(record.gasPaidUsd ?? record.feesAndGasUsd ?? 0))
-            : Number(record.expectedNetProfitUsd || 0))
+      borrowUsd: nonNegNum(record.borrowUsd, 0),
+      expectedNetProfitUsd: safeExpectedNet,
+      grossProfitUsd: finiteNum(record.grossProfitUsd ?? safeExpectedNet, 0),
+      feesAndGasUsd: nonNegNum(record.feesAndGasUsd, 0),
+      gasPaidUsd: safeGasPaid,
+      netPnlUsd: finiteNum(
+        record.netPnlUsd ?? (record.status === 'failed' ? -safeGasPaid : safeExpectedNet),
+        0
       ),
       isDryRun: Boolean(record.isDryRun ?? record.mode === 'paper_dry_run'),
-      estimatedGasUnits: Math.max(0, Number(record.estimatedGasUnits || 0)),
-      maxFeePerGasGwei: Math.max(0, Number(record.maxFeePerGasGwei || 0)),
-      maxPriorityFeeGwei: Math.max(0, Number(record.maxPriorityFeeGwei || 0)),
+      estimatedGasUnits: nonNegNum(record.estimatedGasUnits, 0),
+      maxFeePerGasGwei: nonNegNum(record.maxFeePerGasGwei, 0),
+      maxPriorityFeeGwei: nonNegNum(record.maxPriorityFeeGwei, 0),
       status: record.status,
       mode: record.mode,
       txHash: (record.txHash ?? '').slice(0, 128),
-      blockNumber: typeof record.blockNumber === 'number' ? record.blockNumber : null,
+      blockNumber:
+        typeof record.blockNumber === 'number' && Number.isFinite(record.blockNumber)
+          ? record.blockNumber
+          : null,
       liquidityBlockHeight:
-        typeof record.liquidityBlockHeight === 'number' ? record.liquidityBlockHeight : null,
+        typeof record.liquidityBlockHeight === 'number' && Number.isFinite(record.liquidityBlockHeight)
+          ? record.liquidityBlockHeight
+          : null,
       blockAgeAtExecution:
-        typeof record.blockAgeAtExecution === 'number' ? record.blockAgeAtExecution : null,
+        typeof record.blockAgeAtExecution === 'number' && Number.isFinite(record.blockAgeAtExecution)
+          ? record.blockAgeAtExecution
+          : null,
       mevProtection: (record.mevProtection ?? 'public_mempool').slice(0, 32),
       explorerUrl: (record.explorerUrl ?? '').slice(0, 256),
       detail: String(record.detail ?? '').slice(0, 512),
       walletAddress: record.walletAddress ? String(record.walletAddress).slice(0, 64) : null,
-      clientCreatedAt: Math.max(1, Number(record.createdAt || Date.now())),
-      executedAt: typeof record.executedAt === 'number' ? record.executedAt : null,
+      clientCreatedAt: Math.max(1, Math.round(finiteNum(record.createdAt, Date.now()))),
+      executedAt:
+        typeof record.executedAt === 'number' && Number.isFinite(record.executedAt)
+          ? record.executedAt
+          : null,
       updatedAt: serverTimestamp(),
     };
 
@@ -380,22 +404,33 @@ export async function loadUserScanAudits(uid: string): Promise<ScanAuditLog[]> {
   }
 }
 
-export async function saveUserScanAudit(uid: string, audit: ScanAuditLog): Promise<void> {
+export function buildScanAuditPayload(uid: string, audit: ScanAuditLog) {
   const safeId = sanitizeSafeDocId(audit.id);
-  const docPath = `users/${uid}/scanAudits/${safeId}`;
+  const safeTopPair = typeof audit.topPair === 'string' ? audit.topPair.trim().slice(0, 48) : '';
+  const safeTopChainId =
+    typeof audit.topChainId === 'string' ? audit.topChainId.trim().slice(0, 32) : '';
+
+  return {
+    uid,
+    id: safeId,
+    scannedAt: Math.max(1, Math.round(finiteNum(audit.scannedAt, Date.now()))),
+    totalScanned: Math.round(nonNegNum(audit.totalScanned, 0)),
+    eligibleCount: Math.round(nonNegNum(audit.eligibleCount, 0)),
+    filteredBlockAgeCount: Math.round(nonNegNum(audit.filteredBlockAgeCount, 0)),
+    filteredLowProfitCount: Math.round(nonNegNum(audit.filteredLowProfitCount, 0)),
+    topPair: safeTopPair,
+    topChainId: safeTopChainId,
+    topNetProfitUsd: Number(finiteNum(audit.topNetProfitUsd, 0).toFixed(4)),
+    avgRpcLatencyMs: Math.round(nonNegNum(audit.avgRpcLatencyMs, 0)),
+  };
+}
+
+export async function saveUserScanAudit(uid: string, audit: ScanAuditLog): Promise<void> {
+  const payload = buildScanAuditPayload(uid, audit);
+  const docPath = `users/${uid}/scanAudits/${payload.id}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'scanAudits', safeId), {
-      uid,
-      id: safeId,
-      scannedAt: Math.max(1, Number(audit.scannedAt || Date.now())),
-      totalScanned: Math.max(0, Number(audit.totalScanned || 0)),
-      eligibleCount: Math.max(0, Number(audit.eligibleCount || 0)),
-      filteredBlockAgeCount: Math.max(0, Number(audit.filteredBlockAgeCount || 0)),
-      filteredLowProfitCount: Math.max(0, Number(audit.filteredLowProfitCount || 0)),
-      topPair: (audit.topPair ?? '').slice(0, 48),
-      topChainId: (audit.topChainId ?? '').slice(0, 32),
-      topNetProfitUsd: Number(audit.topNetProfitUsd ?? 0),
-      avgRpcLatencyMs: Number(audit.avgRpcLatencyMs ?? 0),
+    await setDoc(doc(db, 'users', uid, 'scanAudits', payload.id), {
+      ...payload,
       createdAt: serverTimestamp(),
     });
   } catch (error) {

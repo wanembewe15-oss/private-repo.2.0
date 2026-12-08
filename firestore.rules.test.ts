@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { buildScanAuditPayload } from './src/lib/firestoreStore.ts';
 
 const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
 const blueprintPath = path.resolve(process.cwd(), 'firebase-blueprint.json');
@@ -37,7 +38,9 @@ test('Firestore Rules: enforces ExecutionAuditLog & ScanAuditLog ownership, boun
   assert.match(rules, /data\.status in \['waiting', 'confirmed', 'dry_run', 'failed'\]/);
   assert.match(rules, /data\.mode in \['onchain', 'paper_dry_run', 'queued'\]/);
   assert.match(rules, /existing\(\)\.status == 'waiting'/);
+  assert.match(rules, /match \/executions\/\{executionId\}[\s\S]*allow get:.*resource == null \|\| existing\(\)\.uid == request\.auth\.uid/);
   assert.match(rules, /match \/executions\/\{executionId\}[\s\S]*allow list: if isValidId\(userId\) && isOwner\(userId\);/);
+  assert.match(rules, /match \/scanAudits\/\{auditId\}[\s\S]*allow get:.*resource == null \|\| existing\(\)\.uid == request\.auth\.uid/);
   assert.match(rules, /match \/scanAudits\/\{auditId\}[\s\S]*allow update: if false;/);
   assert.match(rules, /match \/scanAudits\/\{auditId\}[\s\S]*allow list: if isValidId\(userId\) && isOwner\(userId\);/);
 });
@@ -51,4 +54,31 @@ test('Firestore Blueprint: matches security rules collection structure with no p
   assert.ok(blueprint.firestore['/users/{userId}/settings/{settingId}']);
   assert.ok(blueprint.firestore['/users/{userId}/executions/{executionId}']);
   assert.ok(blueprint.firestore['/users/{userId}/scanAudits/{auditId}']);
+});
+
+test('ScanAuditLog payload sanitizer: clamps non-finite numbers and matches firestore.rules allowlist', () => {
+  const payload = buildScanAuditPayload('MOViewYAXZSR6wFcZG3macyaPqI2', {
+    id: 'scan_1796813929165_1',
+    scannedAt: Number.NaN,
+    totalScanned: -5,
+    eligibleCount: Number.POSITIVE_INFINITY,
+    filteredBlockAgeCount: -1,
+    filteredLowProfitCount: 3.6,
+    topPair: 'WETH/USDC'.repeat(10),
+    topChainId: 'ethereum',
+    topNetProfitUsd: Number.NaN,
+    avgRpcLatencyMs: Number.NaN,
+  });
+
+  assert.equal(payload.uid, 'MOViewYAXZSR6wFcZG3macyaPqI2');
+  assert.match(payload.id, /^[a-zA-Z0-9_-]{1,128}$/);
+  assert.ok(Number.isFinite(payload.scannedAt) && payload.scannedAt > 0);
+  assert.equal(payload.totalScanned, 0);
+  assert.equal(payload.eligibleCount, 0);
+  assert.equal(payload.filteredBlockAgeCount, 0);
+  assert.equal(payload.filteredLowProfitCount, 4);
+  assert.ok(payload.topPair.length <= 48);
+  assert.ok(payload.topChainId.length <= 32);
+  assert.equal(payload.topNetProfitUsd, 0);
+  assert.equal(payload.avgRpcLatencyMs, 0);
 });

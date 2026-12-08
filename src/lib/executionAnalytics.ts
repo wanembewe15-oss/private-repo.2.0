@@ -75,6 +75,30 @@ function round2(n: number): number {
   return Number(n.toFixed(2));
 }
 
+export function getExecutionGasCostUsd(item: ContractExecutionRecord): number {
+  if (typeof item.gasPaidUsd === 'number' && Number.isFinite(item.gasPaidUsd) && item.gasPaidUsd >= 0) {
+    return item.gasPaidUsd;
+  }
+  if (
+    typeof item.feesAndGasUsd === 'number' &&
+    Number.isFinite(item.feesAndGasUsd) &&
+    item.feesAndGasUsd >= 0
+  ) {
+    return item.feesAndGasUsd;
+  }
+  return 0;
+}
+
+export function getExecutionNetPnlUsd(item: ContractExecutionRecord): number {
+  if (typeof item.netPnlUsd === 'number' && Number.isFinite(item.netPnlUsd)) {
+    return item.netPnlUsd;
+  }
+  if (item.status === 'failed') {
+    return -getExecutionGasCostUsd(item);
+  }
+  return Number.isFinite(item.expectedNetProfitUsd) ? item.expectedNetProfitUsd : 0;
+}
+
 export function buildPnlTimeline(params: {
   executions: ContractExecutionRecord[];
   dryRunLedger: DryRunLedgerSummary;
@@ -107,19 +131,21 @@ export function buildPnlTimeline(params: {
   for (const r of executions) {
     const ts = r.executedAt ?? r.createdAt;
     if (!Number.isFinite(ts)) continue;
-    if (r.status === 'dry_run') {
+    const isDryRun = r.status === 'dry_run' || (r.status === 'failed' && Boolean(r.isDryRun));
+    const isReal = r.status === 'confirmed' || (r.status === 'failed' && !r.isDryRun);
+    if (isDryRun) {
       if (ts < resetAt) continue;
       events.push({
         timestamp: ts,
         type: 'dry_run',
-        delta: Number.isFinite(r.expectedNetProfitUsd) ? r.expectedNetProfitUsd : 0,
+        delta: getExecutionNetPnlUsd(r),
         pair: r.pair,
       });
-    } else if (r.status === 'confirmed') {
+    } else if (isReal) {
       events.push({
         timestamp: ts,
         type: 'confirmed',
-        delta: Number.isFinite(r.expectedNetProfitUsd) ? r.expectedNetProfitUsd : 0,
+        delta: getExecutionNetPnlUsd(r),
         pair: r.pair,
       });
     }
@@ -251,10 +277,14 @@ export function buildDailyPnlMap(
     };
 
     existing.tradeCount += 1;
+    const net = getExecutionNetPnlUsd(r);
     if (r.status === 'failed') {
       existing.revertCount += 1;
+      if (isDryRun) existing.dryRunPnlUsd = round2(existing.dryRunPnlUsd + net);
+      if (isReal) existing.realTimePnlUsd = round2(existing.realTimePnlUsd + net);
+      existing.pnlUsd = round2(existing.pnlUsd + net);
+      existing.lossCount += 1;
     } else {
-      const net = Number.isFinite(r.expectedNetProfitUsd) ? r.expectedNetProfitUsd : 0;
       if (r.status === 'dry_run') existing.dryRunPnlUsd = round2(existing.dryRunPnlUsd + net);
       if (r.status === 'confirmed') existing.realTimePnlUsd = round2(existing.realTimePnlUsd + net);
       existing.pnlUsd = round2(existing.pnlUsd + net);
@@ -382,12 +412,20 @@ export function groupExecutionsByDate(
     group.items.push(item);
     if (item.status === 'waiting') {
       group.waitingCount += 1;
-    } else if (item.status === 'dry_run') {
-      group.dayDryRunPnlUsd = round2(group.dayDryRunPnlUsd + item.expectedNetProfitUsd);
-      group.dayVolumeUsd = round2(group.dayVolumeUsd + item.borrowUsd);
-    } else if (item.status === 'confirmed') {
-      group.dayRealTimePnlUsd = round2(group.dayRealTimePnlUsd + item.expectedNetProfitUsd);
-      group.dayVolumeUsd = round2(group.dayVolumeUsd + item.borrowUsd);
+    } else {
+      const net = getExecutionNetPnlUsd(item);
+      const isDryRun =
+        item.status === 'dry_run' || (item.status === 'failed' && Boolean(item.isDryRun));
+      if (isDryRun) {
+        group.dayDryRunPnlUsd = round2(group.dayDryRunPnlUsd + net);
+      } else {
+        group.dayRealTimePnlUsd = round2(group.dayRealTimePnlUsd + net);
+      }
+      if (item.status !== 'failed') {
+        group.dayVolumeUsd = round2(
+          group.dayVolumeUsd + (Number.isFinite(item.borrowUsd) ? item.borrowUsd : 0)
+        );
+      }
     }
   }
 
@@ -473,23 +511,8 @@ export function buildDailyPerformanceSeries(params: {
     if (!Number.isFinite(ts)) continue;
     const dateKey = toLocalDateKey(ts);
 
-    const gasUsd =
-      typeof r.gasPaidUsd === 'number' && Number.isFinite(r.gasPaidUsd) && r.gasPaidUsd >= 0
-        ? r.gasPaidUsd
-        : typeof r.feesAndGasUsd === 'number' &&
-            Number.isFinite(r.feesAndGasUsd) &&
-            r.feesAndGasUsd >= 0
-          ? r.feesAndGasUsd
-          : 0;
-
-    const netUsd =
-      typeof r.netPnlUsd === 'number' && Number.isFinite(r.netPnlUsd)
-        ? r.netPnlUsd
-        : r.status === 'failed'
-          ? -gasUsd
-          : Number.isFinite(r.expectedNetProfitUsd)
-            ? r.expectedNetProfitUsd
-            : 0;
+    const gasUsd = getExecutionGasCostUsd(r);
+    const netUsd = getExecutionNetPnlUsd(r);
 
     const bucket = bucketMap.get(dateKey) ?? {
       dateKey,

@@ -31,9 +31,7 @@ import type {
   SimulationResult,
 } from '../types/arbitrage.ts';
 import {
-  addFlashbotsNetworkToWallet,
   authFetch,
-  executeArbitrageTransaction,
   type ExecutionReceipt,
   type WalletState,
 } from '../utils/wallet.ts';
@@ -43,6 +41,13 @@ import {
   getProviderLabel,
   PairIcons,
 } from './TerminalBadges.tsx';
+import {
+  buildCriticalPreflightKey,
+  buildFullPreflightKey,
+  buildSimulationQuoteKey,
+  buildUserSimulationParamKey,
+} from '../lib/executionReadiness.ts';
+import { executionService } from '../lib/ExecutionService.ts';
 
 interface PreTradeSimulatorProps {
   opportunity: ArbitrageOpportunity;
@@ -68,6 +73,7 @@ interface PreTradeSimulatorProps {
   todayLiveLossUsd?: number;
   liveBlockHeight?: number;
   isAuthenticated?: boolean;
+  authReady?: boolean;
   onRequestAuth?: () => void;
 }
 
@@ -93,6 +99,7 @@ export function PreTradeSimulator({
   todayLiveLossUsd = 0,
   liveBlockHeight,
   isAuthenticated = true,
+  authReady = true,
   onRequestAuth,
 }: PreTradeSimulatorProps) {
   const [borrowUsd, setBorrowUsd] = useState<number>(opportunity.optimalBorrowUsd);
@@ -132,7 +139,22 @@ export function PreTradeSimulator({
   const [addingFlashbotsRpc, setAddingFlashbotsRpc] = useState<boolean>(false);
   const [flashbotsRpcNote, setFlashbotsRpcNote] = useState<string | null>(null);
   const [flashbotsTxStatus, setFlashbotsTxStatus] = useState<FlashbotsTxStatus | null>(null);
+  const [lastSimUserKey, setLastSimUserKey] = useState<string | null>(null);
+  const [lastCriticalPreflightKey, setLastCriticalPreflightKey] = useState<string | null>(null);
+  const [lastFullPreflightKey, setLastFullPreflightKey] = useState<string | null>(null);
   const armedTriggeredRef = useRef<boolean>(false);
+  const opportunityRef = useRef(opportunity);
+  opportunityRef.current = opportunity;
+  const simulationRef = useRef<SimulationResult | null>(simulation);
+  simulationRef.current = simulation;
+  const simLoadingRef = useRef<boolean>(simLoading);
+  simLoadingRef.current = simLoading;
+  const inFlightSimUserKeyRef = useRef<string | null>(null);
+  const lastRequestedTriggerRef = useRef<number>(0);
+  const simReqIdRef = useRef<number>(0);
+  const simAbortRef = useRef<AbortController | null>(null);
+  const preflightReqIdRef = useRef<number>(0);
+  const preflightAbortRef = useRef<AbortController | null>(null);
 
   // Close drawer on Escape key
   useEffect(() => {
@@ -143,114 +165,72 @@ export function PreTradeSimulator({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  // Sync defaults when user selects another opportunity
+  // Sync defaults ONLY when user selects a different opportunity ID (not when live ticker updates optimalBorrowUsd)
   useEffect(() => {
-    setBorrowUsd(opportunity.optimalBorrowUsd);
-    setFlashLoanProvider(opportunity.flashLoanProvider);
-    setMevProtection(opportunity.chainId === 'ethereum' ? mevProtectionDefault : 'mev_blocker');
+    const nextOpp = opportunityRef.current;
+    simAbortRef.current?.abort();
+    preflightAbortRef.current?.abort();
+    simReqIdRef.current += 1;
+    preflightReqIdRef.current += 1;
+    inFlightSimUserKeyRef.current = null;
+    executionService.clearContext('PreTradeSimulator');
+    setBorrowUsd(nextOpp.optimalBorrowUsd);
+    setFlashLoanProvider(nextOpp.flashLoanProvider);
+    setMevProtection(nextOpp.chainId === 'ethereum' ? mevProtectionDefault : 'mev_blocker');
     setManualBuyCalldata('');
     setManualSellCalldata('');
     setSimulation(null);
+    setSimLoading(false);
     setSimError(null);
     setSimAuthRequired(false);
+    setLastSimUserKey(null);
     setPreflight(null);
+    setPreflightLoading(false);
     setPreflightError(null);
+    setLastCriticalPreflightKey(null);
+    setLastFullPreflightKey(null);
     setReceipt(null);
     setFlashbotsTxStatus(null);
     setFlashbotsRpcNote(null);
     setAutoArmSniper(false);
     armedTriggeredRef.current = false;
-  }, [
-    opportunity.id,
-    opportunity.optimalBorrowUsd,
-    opportunity.flashLoanProvider,
-    opportunity.chainId,
-    mevProtectionDefault,
-  ]);
+  }, [opportunity.id, mevProtectionDefault]);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, []);
 
+  // Cleanup any in-flight controllers on unmount
   useEffect(() => {
-    if (!autoRevalidate || execBusy || receipt?.status === 'confirmed') return;
-    const interval = window.setInterval(() => {
-      setSimTrigger((n) => n + 1);
-    }, 3000);
-    return () => window.clearInterval(interval);
-  }, [autoRevalidate, execBusy, receipt?.status]);
+    return () => {
+      simAbortRef.current?.abort();
+      preflightAbortRef.current?.abort();
+      inFlightSimUserKeyRef.current = null;
+      executionService.clearContext('PreTradeSimulator');
+    };
+  }, []);
 
-  const runSimulation = useCallback(
-    async (signal?: { active: boolean }) => {
-      if (!isAuthenticated) {
-        if (!signal || signal.active) {
-          setSimLoading(false);
-          setSimAuthRequired(true);
-          setSimError('Sign in with Google to run server-verified pre-trade simulations and Live Mode pre-flight checks.');
-        }
-        return;
-      }
-      setSimLoading(true);
-      setSimError(null);
-      setSimAuthRequired(false);
-      try {
-        const res = await authFetch('/api/simulate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            opportunityId: opportunity.id,
-            chainId: opportunity.chainId,
-            pair: opportunity.pair,
-            baseAddress: opportunity.baseAddress,
-            quoteAddress: opportunity.quoteAddress,
-            baseDecimals: opportunity.baseDecimals,
-            quoteDecimals: opportunity.quoteDecimals,
-            buyDex: opportunity.buyDex,
-            sellDex: opportunity.sellDex,
-            buyPairAddress: opportunity.buyPairAddress,
-            sellPairAddress: opportunity.sellPairAddress,
-            dataSource: opportunity.dataSource,
-            buyPriceUsd: opportunity.buyPriceUsd,
-            sellPriceUsd: opportunity.sellPriceUsd,
-            buyLiquidityUsd: opportunity.buyLiquidityUsd,
-            sellLiquidityUsd: opportunity.sellLiquidityUsd,
-            borrowUsd,
-            flashLoanProvider,
-            slippageBps,
-            mevProtection,
-            gasMultiplier,
-            executorAddress,
-            executionMode: executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
-            ...(manualBuyCalldata.trim() ? { buyCalldata: manualBuyCalldata.trim() } : {}),
-            ...(manualSellCalldata.trim() ? { sellCalldata: manualSellCalldata.trim() } : {}),
-          }),
-        });
-        if (res.status === 401) {
-          if (!signal || signal.active) {
-            setSimAuthRequired(true);
-            setSimError('Sign in with Google to run server-verified pre-trade simulations and Live Mode pre-flight checks.');
-          }
-          return;
-        }
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Simulation failed');
-        if (!signal || signal.active) {
-          setSimulation(data as SimulationResult);
-        }
-      } catch (err) {
-        if (!signal || signal.active) {
-          setSimError(err instanceof Error ? err.message : 'Simulation failed');
-        }
-      } finally {
-        if (!signal || signal.active) {
-          setSimLoading(false);
-        }
-      }
-    },
+  const currentSimUserKey = useMemo(
+    () =>
+      buildUserSimulationParamKey({
+        opportunity,
+        borrowUsd,
+        flashLoanProvider,
+        slippageBps,
+        mevProtection,
+        gasMultiplier,
+        executorAddress,
+        executionMode,
+        liveExecutionEnabled,
+        manualBuyCalldata,
+        manualSellCalldata,
+      }),
     [
-      isAuthenticated,
-      opportunity,
+      opportunity.id,
+      opportunity.chainId,
+      opportunity.baseAddress,
+      opportunity.quoteAddress,
       borrowUsd,
       flashLoanProvider,
       slippageBps,
@@ -264,99 +244,385 @@ export function PreTradeSimulator({
     ]
   );
 
-  // Auto-run pre-trade simulation whenever parameters change
-  useEffect(() => {
-    const signal = { active: true };
-    const timer = setTimeout(() => {
-      void runSimulation(signal);
-    }, 150);
+  const currentSimQuoteKey = useMemo(
+    () =>
+      buildSimulationQuoteKey({
+        opportunity,
+        borrowUsd,
+        flashLoanProvider,
+        slippageBps,
+        mevProtection,
+        gasMultiplier,
+        executorAddress,
+        executionMode,
+        liveExecutionEnabled,
+        manualBuyCalldata,
+        manualSellCalldata,
+      }),
+    [
+      currentSimUserKey,
+      opportunity.buyPriceUsd,
+      opportunity.sellPriceUsd,
+      opportunity.buyLiquidityUsd,
+      opportunity.sellLiquidityUsd,
+    ]
+  );
 
-    return () => {
-      signal.active = false;
-      clearTimeout(timer);
-    };
-  }, [runSimulation, simTrigger]);
-
-  // Run Live Pre-Flight Safety Verification whenever Live Mode is active with a simulation
-  const runLivePreflight = useCallback(
-    async (signal?: { active: boolean }) => {
-      if (executionMode !== 'live' || !simulation || !isAuthenticated || !wallet.address) {
-        if (!signal || signal.active) {
-          setPreflight(null);
-          setPreflightError(null);
-        }
-        return;
-      }
-      setPreflightLoading(true);
-      setPreflightError(null);
-      try {
-        const res = await authFetch('/api/live-preflight', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chainId: simulation.chainId,
-            executorAddress: simulation.targetContract,
-            callerAddress: wallet.address,
-            calldataHex: simulation.calldataHex,
-            borrowUsd: simulation.borrowUsd,
-            grossSpreadUsd: simulation.grossSpreadUsd,
-            dexFeeUsd: simulation.dexFeeUsd,
-            flashLoanFeeUsd: simulation.flashLoanFeeUsd,
-            slippageBps,
-            mevBribeUsd: simulation.mevBribeUsd,
-            maxGasGwei,
-            dailyLossLimitUsd,
-            todayLiveLossUsd,
-            emergencyPaused,
-            customRpcUrl: customPrivateRpcUrl.trim() || undefined,
-          }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          throw new Error((json as { error?: string }).error || 'Live pre-flight check failed');
-        }
-        if (!signal || signal.active) {
-          setPreflight(json as LivePreflightReport);
-        }
-      } catch (err) {
-        if (!signal || signal.active) {
-          setPreflightError(
-            err instanceof Error ? err.message : 'Unable to complete live pre-flight verification.'
-          );
-          setPreflight(null);
-        }
-      } finally {
-        if (!signal || signal.active) {
-          setPreflightLoading(false);
-        }
-      }
-    },
+  const currentCriticalPreflightKey = useMemo(
+    () =>
+      buildCriticalPreflightKey({
+        executionMode,
+        chainId: simulation?.chainId ?? opportunity.chainId,
+        targetContract: simulation?.targetContract ?? executorAddress,
+        walletAddress: wallet.address,
+        borrowUsd: simulation?.borrowUsd ?? borrowUsd,
+        slippageBps,
+        maxGasGwei,
+        dailyLossLimitUsd,
+        todayLiveLossUsd,
+        emergencyPaused,
+        customPrivateRpcUrl,
+      }),
     [
       executionMode,
-      simulation,
-      isAuthenticated,
+      simulation?.chainId,
+      opportunity.chainId,
+      simulation?.targetContract,
+      executorAddress,
       wallet.address,
+      simulation?.borrowUsd,
+      borrowUsd,
       slippageBps,
       maxGasGwei,
       dailyLossLimitUsd,
       todayLiveLossUsd,
       emergencyPaused,
-      mevProtection,
       customPrivateRpcUrl,
     ]
   );
 
+  const currentFullPreflightKey = useMemo(() => {
+    if (!simulation) return null;
+    return buildFullPreflightKey({
+      executionMode,
+      chainId: simulation.chainId,
+      targetContract: simulation.targetContract,
+      walletAddress: wallet.address,
+      calldataHex: simulation.calldataHex,
+      borrowUsd: simulation.borrowUsd,
+      netProfitUsd: simulation.netProfitUsd,
+      slippageBps,
+      maxGasGwei,
+      dailyLossLimitUsd,
+      todayLiveLossUsd,
+      emergencyPaused,
+      customPrivateRpcUrl,
+    });
+  }, [
+    executionMode,
+    simulation?.chainId,
+    simulation?.targetContract,
+    wallet.address,
+    simulation?.calldataHex,
+    simulation?.borrowUsd,
+    simulation?.netProfitUsd,
+    slippageBps,
+    maxGasGwei,
+    dailyLossLimitUsd,
+    todayLiveLossUsd,
+    emergencyPaused,
+    customPrivateRpcUrl,
+  ]);
+
+  // Schedule background block refresh ONLY after current simulation/preflight completes so in-flight requests are never cancelled every 3s
   useEffect(() => {
-    const signal = { active: true };
-    void runLivePreflight(signal);
+    if (
+      !autoRevalidate ||
+      simLoading ||
+      preflightLoading ||
+      execBusy ||
+      !isAuthenticated ||
+      receipt?.status === 'confirmed' ||
+      receipt?.status === 'simulated'
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSimTrigger((n) => n + 1);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [
+    autoRevalidate,
+    simLoading,
+    preflightLoading,
+    execBusy,
+    isAuthenticated,
+    receipt?.status,
+    simulation?.simulatedAt,
+  ]);
+
+  const runSimulation = useCallback(
+    async (reason: 'params' | 'quote' | 'manual' = 'params') => {
+      if (!authReady) {
+        setSimLoading(true);
+        setSimError(null);
+        setSimAuthRequired(false);
+        return;
+      }
+
+      if (!isAuthenticated) {
+        simAbortRef.current?.abort();
+        inFlightSimUserKeyRef.current = null;
+        setSimLoading(false);
+        setSimAuthRequired(true);
+        setSimError(
+          'Sign in with Google to run server-verified pre-trade simulations and Live Mode pre-flight checks.'
+        );
+        return;
+      }
+
+      // Do not abort an active simulation when only background quote prices ticked for the same user params
+      if (
+        reason === 'quote' &&
+        simLoadingRef.current &&
+        inFlightSimUserKeyRef.current === currentSimUserKey
+      ) {
+        return;
+      }
+
+      const reqId = ++simReqIdRef.current;
+      simAbortRef.current?.abort();
+
+      const opp = opportunityRef.current;
+      const userKeySnapshot = currentSimUserKey;
+      inFlightSimUserKeyRef.current = userKeySnapshot;
+      const controller = new AbortController();
+      simAbortRef.current = controller;
+      let timedOut = false;
+      const timeoutHandle = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 14_000);
+
+      setSimLoading(true);
+      setSimError(null);
+      setSimAuthRequired(false);
+
+      try {
+        const res = await authFetch('/api/simulate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            opportunityId: opp.id,
+            chainId: opp.chainId,
+            pair: opp.pair,
+            baseAddress: opp.baseAddress,
+            quoteAddress: opp.quoteAddress,
+            baseDecimals: opp.baseDecimals,
+            quoteDecimals: opp.quoteDecimals,
+            buyDex: opp.buyDex,
+            sellDex: opp.sellDex,
+            buyPairAddress: opp.buyPairAddress,
+            sellPairAddress: opp.sellPairAddress,
+            dataSource: opp.dataSource,
+            buyPriceUsd: opp.buyPriceUsd,
+            sellPriceUsd: opp.sellPriceUsd,
+            buyLiquidityUsd: opp.buyLiquidityUsd,
+            sellLiquidityUsd: opp.sellLiquidityUsd,
+            borrowUsd,
+            flashLoanProvider,
+            slippageBps,
+            mevProtection,
+            gasMultiplier,
+            executorAddress,
+            executionMode: executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
+            ...(manualBuyCalldata.trim() ? { buyCalldata: manualBuyCalldata.trim() } : {}),
+            ...(manualSellCalldata.trim() ? { sellCalldata: manualSellCalldata.trim() } : {}),
+          }),
+        });
+        if (reqId !== simReqIdRef.current) return;
+        if (res.status === 401) {
+          setSimAuthRequired(true);
+          setSimError(
+            'Sign in with Google to run server-verified pre-trade simulations and Live Mode pre-flight checks.'
+          );
+          return;
+        }
+        const data = await res.json();
+        if (reqId !== simReqIdRef.current) return;
+        if (!res.ok) throw new Error(data.error || 'Simulation failed');
+        setSimulation(data as SimulationResult);
+        setLastSimUserKey(userKeySnapshot);
+      } catch (err) {
+        if (reqId !== simReqIdRef.current) return;
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        if (timedOut) {
+          setSimError('Simulation request timed out after 14s — click Re-Simulate to retry.');
+        } else if (!isAbort) {
+          setSimError(err instanceof Error ? err.message : 'Simulation failed');
+        }
+      } finally {
+        window.clearTimeout(timeoutHandle);
+        if (reqId === simReqIdRef.current) {
+          inFlightSimUserKeyRef.current = null;
+          setSimLoading(false);
+        }
+      }
+    },
+    [
+      authReady,
+      isAuthenticated,
+      currentSimUserKey,
+      borrowUsd,
+      flashLoanProvider,
+      slippageBps,
+      mevProtection,
+      gasMultiplier,
+      executorAddress,
+      executionMode,
+      liveExecutionEnabled,
+      manualBuyCalldata,
+      manualSellCalldata,
+    ]
+  );
+
+  // Auto-run pre-trade simulation on user param change or manual trigger
+  useEffect(() => {
+    const isManual = simTrigger !== lastRequestedTriggerRef.current;
+    lastRequestedTriggerRef.current = simTrigger;
+    const timer = window.setTimeout(() => {
+      void runSimulation(isManual ? 'manual' : 'params');
+    }, isManual ? 10 : 120);
+
     return () => {
-      signal.active = false;
+      window.clearTimeout(timer);
     };
+  }, [runSimulation, simTrigger]);
+
+  // Background quote refresh only when simulation already exists & is idle (never aborts initial blocking run)
+  useEffect(() => {
+    if (!simulationRef.current || simLoadingRef.current || !authReady || !isAuthenticated) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runSimulation('quote');
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [currentSimQuoteKey, authReady, isAuthenticated, runSimulation]);
+
+  const effectiveLiveMode = executionMode === 'live' && liveExecutionEnabled;
+
+  // Run Live Pre-Flight Safety Verification whenever Live Mode is active with changed meaningful inputs
+  const runLivePreflight = useCallback(async () => {
+    if (!effectiveLiveMode || !simulation || !isAuthenticated || !wallet.address) {
+      preflightAbortRef.current?.abort();
+      preflightReqIdRef.current += 1;
+      setPreflightLoading(false);
+      setPreflight(null);
+      setPreflightError(null);
+      setLastCriticalPreflightKey(null);
+      setLastFullPreflightKey(null);
+      return;
+    }
+
+    if (currentFullPreflightKey && currentFullPreflightKey === lastFullPreflightKey && preflight) {
+      setPreflightLoading(false);
+      return;
+    }
+
+    const reqId = ++preflightReqIdRef.current;
+    preflightAbortRef.current?.abort();
+    const controller = new AbortController();
+    preflightAbortRef.current = controller;
+    let timedOut = false;
+    const timeoutHandle = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 14_000);
+
+    const criticalKeySnapshot = currentCriticalPreflightKey;
+    const fullKeySnapshot = currentFullPreflightKey;
+
+    setPreflightLoading(true);
+    setPreflightError(null);
+    try {
+      const res = await authFetch('/api/live-preflight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          chainId: simulation.chainId,
+          executorAddress: simulation.targetContract,
+          callerAddress: wallet.address,
+          calldataHex: simulation.calldataHex,
+          borrowUsd: simulation.borrowUsd,
+          grossSpreadUsd: simulation.grossSpreadUsd,
+          dexFeeUsd: simulation.dexFeeUsd,
+          flashLoanFeeUsd: simulation.flashLoanFeeUsd,
+          slippageBps,
+          mevBribeUsd: simulation.mevBribeUsd,
+          maxGasGwei,
+          dailyLossLimitUsd,
+          todayLiveLossUsd,
+          emergencyPaused,
+          customRpcUrl: customPrivateRpcUrl.trim() || undefined,
+        }),
+      });
+      if (reqId !== preflightReqIdRef.current) return;
+      const json = await res.json().catch(() => ({}));
+      if (reqId !== preflightReqIdRef.current) return;
+      if (!res.ok) {
+        throw new Error((json as { error?: string }).error || 'Live pre-flight check failed');
+      }
+      setPreflight(json as LivePreflightReport);
+      setLastCriticalPreflightKey(criticalKeySnapshot);
+      setLastFullPreflightKey(fullKeySnapshot);
+    } catch (err) {
+      if (reqId !== preflightReqIdRef.current) return;
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      if (timedOut) {
+        setPreflightError('Live pre-flight verification timed out after 14s — click Re-Simulate to retry.');
+        setPreflight(null);
+      } else if (!isAbort) {
+        setPreflightError(
+          err instanceof Error ? err.message : 'Unable to complete live pre-flight verification.'
+        );
+        setPreflight(null);
+      }
+    } finally {
+      window.clearTimeout(timeoutHandle);
+      if (reqId === preflightReqIdRef.current) {
+        setPreflightLoading(false);
+      }
+    }
+  }, [
+    effectiveLiveMode,
+    simulation,
+    isAuthenticated,
+    wallet.address,
+    slippageBps,
+    maxGasGwei,
+    dailyLossLimitUsd,
+    todayLiveLossUsd,
+    emergencyPaused,
+    customPrivateRpcUrl,
+    currentCriticalPreflightKey,
+    currentFullPreflightKey,
+    lastFullPreflightKey,
+    preflight,
+  ]);
+
+  useEffect(() => {
+    void runLivePreflight();
   }, [runLivePreflight]);
 
   const liveBlockers = useMemo(() => {
     const reasons: string[] = [];
-    if (executionMode !== 'live') return reasons;
+    if (!effectiveLiveMode) return reasons;
     if (!isAuthenticated) {
       reasons.push('Sign in with Google to run verified Live Mode pre-flight checks and audit logging.');
     }
@@ -380,7 +646,7 @@ export function PreTradeSimulator({
     }
     return reasons;
   }, [
-    executionMode,
+    effectiveLiveMode,
     isAuthenticated,
     emergencyPaused,
     liveExecutionEnabled,
@@ -390,17 +656,73 @@ export function PreTradeSimulator({
     preflight,
   ]);
 
-  const canBroadcastLive =
-    executionMode === 'live' &&
-    liveExecutionEnabled &&
-    !emergencyPaused &&
-    isAuthenticated !== false &&
-    wallet.connected &&
-    wallet.connectionMethod !== 'watch' &&
-    Boolean(simulation) &&
-    Boolean(preflight?.ready) &&
-    !preflightLoading &&
-    !execBusy;
+  const readiness = useMemo(
+    () =>
+      executionService.evaluateReadiness({
+        executionMode,
+        liveExecutionEnabled,
+        emergencyPaused,
+        isAuthenticated: isAuthenticated !== false,
+        walletConnected: wallet.connected,
+        walletConnectionMethod: wallet.connectionMethod,
+        simulation,
+        simLoading,
+        lastCompletedSimUserKey: lastSimUserKey,
+        currentSimUserKey,
+        preflight,
+        preflightLoading,
+        lastCompletedCriticalPreflightKey: lastCriticalPreflightKey,
+        currentCriticalPreflightKey,
+        execBusy,
+        simError,
+        receiptStatus: receipt?.status ?? null,
+      }),
+    [
+      executionMode,
+      liveExecutionEnabled,
+      emergencyPaused,
+      isAuthenticated,
+      wallet.connected,
+      wallet.connectionMethod,
+      simulation,
+      simLoading,
+      lastSimUserKey,
+      currentSimUserKey,
+      preflight,
+      preflightLoading,
+      lastCriticalPreflightKey,
+      currentCriticalPreflightKey,
+      execBusy,
+      simError,
+      receipt?.status,
+    ]
+  );
+
+  useEffect(() => {
+    executionService.traceTransition('PreTradeSimulator', readiness, {
+      opportunityId: opportunity.id,
+      pair: opportunity.pair,
+      chainId: opportunity.chainId,
+      authReady,
+      isAuthenticated,
+      hasSimulation: Boolean(simulation),
+      simLoading,
+      lastSimUserKeyMatch: lastSimUserKey === currentSimUserKey,
+    });
+  }, [
+    readiness,
+    opportunity.id,
+    opportunity.pair,
+    opportunity.chainId,
+    authReady,
+    isAuthenticated,
+    simulation,
+    simLoading,
+    lastSimUserKey,
+    currentSimUserKey,
+  ]);
+
+  const canBroadcastLive = readiness.canBroadcastLive;
 
   const handleCopyText = async (text: string, which: 'calldata' | 'txhash') => {
     try {
@@ -454,7 +776,7 @@ export function PreTradeSimulator({
         : undefined;
 
     try {
-      const res = await executeArbitrageTransaction({
+      const res = await executionService.executeTrade('PreTradeSimulator', {
         chainId: simulation.chainId,
         chainIdNum: simulation.chainIdNum,
         targetContract: simulation.targetContract,
@@ -586,13 +908,12 @@ export function PreTradeSimulator({
       simLoading ||
       preflightLoading ||
       execBusy ||
-      executionMode !== 'live' ||
+      !readiness.effectiveLiveMode ||
       emergencyPaused ||
       !isAuthenticated ||
       !simulation ||
       !simulation.executable ||
       !preflight?.ready ||
-      !liveExecutionEnabled ||
       !wallet.connected ||
       wallet.connectionMethod === 'watch'
     ) {
@@ -651,24 +972,15 @@ export function PreTradeSimulator({
   const providerLabel = getProviderLabel(flashLoanProvider);
 
   // Live Status Stage Calculation: Waiting -> Simulating -> Executing -> Done / Failed
-  const trackerState = useMemo(() => {
-    if (simError || receipt?.status === 'failed') {
-      return { activeStep: 3, failed: true, done: false };
-    }
-    if (receipt && (receipt.status === 'confirmed' || receipt.status === 'simulated')) {
-      return { activeStep: 3, failed: false, done: true };
-    }
-    if (execBusy) {
-      return { activeStep: 2, failed: false, done: false };
-    }
-    if (simLoading) {
-      return { activeStep: 1, failed: false, done: false };
-    }
-    if (simulation) {
-      return { activeStep: 1, failed: false, done: false, simPassed: true };
-    }
-    return { activeStep: 0, failed: false, done: false };
-  }, [simError, receipt, execBusy, simLoading, simulation]);
+  const trackerState = useMemo(
+    () => ({
+      activeStep: readiness.trackerActiveStep,
+      failed: readiness.trackerStage === 'failed',
+      done: readiness.trackerStage === 'done',
+      simPassed: Boolean(simulation) && !readiness.simPendingBlocking,
+    }),
+    [readiness.trackerActiveStep, readiness.trackerStage, simulation, readiness.simPendingBlocking]
+  );
 
   const validTxHash =
     receipt?.txHash &&
@@ -760,6 +1072,7 @@ export function PreTradeSimulator({
     setAddingFlashbotsRpc(true);
     setFlashbotsRpcNote(null);
     try {
+      const { addFlashbotsNetworkToWallet } = await import('../utils/wallet.ts');
       const targetChain = simulation?.chainIdNum ?? (wallet.chainIdNum === 11155111 ? 11155111 : 1);
       const res = await addFlashbotsNetworkToWallet(
         mevProtection === 'public_mempool' ? 'flashbots_fast' : mevProtection,
@@ -981,12 +1294,22 @@ export function PreTradeSimulator({
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Live Status
               </span>
-              {(simLoading || execBusy) && (
+              {readiness.trackerStage === 'executing' || readiness.trackerStage === 'simulating' ? (
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
                   <Loader2 className="w-3 h-3 animate-spin" />
                   <span>{execBusy ? 'Executing...' : 'Simulating...'}</span>
                 </span>
-              )}
+              ) : readiness.simRefreshingBackground ? (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Ready · Refreshing quote</span>
+                </span>
+              ) : readiness.trackerStage === 'ready' || simulation ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="w-3 h-3" />
+                  <span>Ready to Execute</span>
+                </span>
+              ) : null}
             </div>
 
             <div className="grid grid-cols-4 gap-1.5">
@@ -1001,9 +1324,15 @@ export function PreTradeSimulator({
                 const isDone =
                   (step.idx < trackerState.activeStep && !trackerState.failed) ||
                   (step.idx === 3 && trackerState.done) ||
-                  (step.idx === 1 && trackerState.simPassed && !simLoading && !execBusy && !receipt);
+                  (step.idx === 1 &&
+                    (readiness.trackerStage === 'ready' || trackerState.simPassed) &&
+                    !execBusy &&
+                    !receipt);
                 const isSpinning =
-                  (step.idx === 1 && simLoading) || (step.idx === 2 && execBusy);
+                  (step.idx === 1 &&
+                    readiness.trackerStage === 'simulating' &&
+                    (readiness.simPendingBlocking || (!simulation && simLoading))) ||
+                  (step.idx === 2 && execBusy);
                 const isFailedStep = step.idx === 3 && trackerState.failed;
 
                 return (
@@ -1052,7 +1381,7 @@ export function PreTradeSimulator({
             )}
 
             {/* Live Pre-Flight Safety Gate Banner & Checklist */}
-            {executionMode === 'live' && (
+            {readiness.effectiveLiveMode && (
               <div
                 className={`rounded-lg border p-3 space-y-2 text-[11px] ${
                   liveBlockers.length > 0
@@ -1150,7 +1479,7 @@ export function PreTradeSimulator({
                     onChange={(e) => setAutoRevalidate(e.target.checked)}
                     className="rounded border-slate-300 dark:border-slate-700 accent-sky-500"
                   />
-                  <span>Auto-revalidate fresh block (3s)</span>
+                  <span>Auto-revalidate fresh block (8s)</span>
                 </label>
 
                 <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
@@ -1158,9 +1487,8 @@ export function PreTradeSimulator({
                     type="checkbox"
                     checked={autoArmSniper}
                     disabled={
-                      executionMode !== 'live' ||
+                      !readiness.effectiveLiveMode ||
                       emergencyPaused ||
-                      !liveExecutionEnabled ||
                       !wallet.connected ||
                       wallet.connectionMethod === 'watch'
                     }
@@ -1640,31 +1968,30 @@ export function PreTradeSimulator({
           )}
 
           <div className="flex items-center gap-2">
-            {/* [Simulate] isolated paper dry-run button */}
+            {/* [Re-Simulate] refreshes quote & calldata cleanly without locking Execute */}
             <button
               type="button"
               disabled={simLoading || execBusy}
-              onClick={() => {
-                setSimTrigger((n) => n + 1);
-                if (simulation) {
-                  void handleRunTransaction(true);
-                }
-              }}
+              onClick={() => setSimTrigger((n) => n + 1)}
               className="flex-1 min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
             >
-              <FlaskConical className="w-3.5 h-3.5 text-sky-500" />
-              <span>Simulate</span>
+              {simLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
+              ) : (
+                <FlaskConical className="w-3.5 h-3.5 text-sky-500" />
+              )}
+              <span>{simLoading ? 'Refreshing...' : 'Re-Simulate'}</span>
             </button>
 
-            {/* Primary action: strictly Live broadcast in Live Mode, or isolated Paper Dry-Run in Simulation Mode */}
-            {executionMode === 'live' ? (
+            {/* Primary action: strictly Live broadcast when effectiveLiveMode=true, or isolated Paper Dry-Run in Simulation Mode */}
+            {readiness.effectiveLiveMode ? (
               <button
                 type="button"
                 disabled={!canBroadcastLive}
                 title={
                   liveBlockers.length > 0
                     ? liveBlockers[0]
-                    : 'Sign and broadcast real on-chain transaction'
+                    : readiness.disabledReason ?? 'Sign and broadcast real on-chain transaction'
                 }
                 onClick={() => void handleRunTransaction(false)}
                 className={`flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl text-white shadow-lg transition-all whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
@@ -1678,7 +2005,12 @@ export function PreTradeSimulator({
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>Signing Live Tx...</span>
                   </>
-                ) : preflightLoading ? (
+                ) : readiness.simPendingBlocking || (!simulation && simLoading) ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Simulating Route...</span>
+                  </>
+                ) : readiness.preflightPendingBlocking ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span>Checking Gates...</span>
@@ -1698,19 +2030,25 @@ export function PreTradeSimulator({
             ) : (
               <button
                 type="button"
-                disabled={!simulation || execBusy}
+                disabled={!readiness.canExecuteDryRun}
+                title={readiness.disabledReason ?? 'Execute simulated paper dry-run'}
                 onClick={() => void handleRunTransaction(true)}
-                className="flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-gradient-to-r from-sky-600 via-indigo-600 to-violet-600 hover:from-sky-500 hover:via-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/25 disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+                className="flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-gradient-to-r from-sky-600 via-indigo-600 to-violet-600 hover:from-sky-500 hover:via-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/25 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
               >
                 {execBusy ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Simulating...</span>
+                    <span>Executing Dry-Run...</span>
+                  </>
+                ) : readiness.simPendingBlocking || (!simulation && simLoading) ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Simulating Route...</span>
                   </>
                 ) : (
                   <>
-                    <FlaskConical className="w-3.5 h-3.5" />
-                    <span>Run Paper Dry-Run</span>
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Execute Paper Trade</span>
                   </>
                 )}
               </button>

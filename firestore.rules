@@ -317,7 +317,7 @@ service cloud.firestore {
       }
 
       match /executions/{executionId} {
-        allow get: if isValidId(userId) && isValidId(executionId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(executionId) && isOwner(userId) && (resource == null || existing().uid == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId);
         allow create: if isValidId(userId)
           && isValidId(executionId)
@@ -355,7 +355,7 @@ service cloud.firestore {
       }
 
       match /scanAudits/{auditId} {
-        allow get: if isValidId(userId) && isValidId(auditId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(auditId) && isOwner(userId) && (resource == null || existing().uid == request.auth.uid);
         allow list: if isValidId(userId) && isOwner(userId);
         allow create: if isValidId(userId)
           && isValidId(auditId)

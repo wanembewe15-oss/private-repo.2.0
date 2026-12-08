@@ -31,7 +31,12 @@ import type {
   DryRunLedgerSummary,
   RealtimeWalletBalance,
 } from '../types/arbitrage.ts';
-import { toLocalDateKey, type WalletBalanceSnapshot } from '../lib/executionAnalytics.ts';
+import {
+  getExecutionGasCostUsd,
+  getExecutionNetPnlUsd,
+  toLocalDateKey,
+  type WalletBalanceSnapshot,
+} from '../lib/executionAnalytics.ts';
 import { formatZambiaTime } from '../lib/timezone.ts';
 import type { WalletState } from '../utils/wallet.ts';
 import { ContractExecutionHistory } from './ContractExecutionHistory.tsx';
@@ -139,15 +144,10 @@ export function MyTradesTab({
       (i) => i.status === 'confirmed' || i.status === 'dry_run'
     );
 
-    const totalPnlTodayUsd = settledToday.reduce((acc, item) => {
-      if (item.status === 'confirmed' || item.status === 'dry_run') {
-        return acc + item.expectedNetProfitUsd;
-      }
-      if (item.status === 'failed' && typeof item.feesAndGasUsd === 'number') {
-        return acc - Math.min(item.feesAndGasUsd, 5);
-      }
-      return acc;
-    }, 0);
+    const totalPnlTodayUsd = settledToday.reduce(
+      (acc, item) => acc + getExecutionNetPnlUsd(item),
+      0
+    );
 
     const successRatePct =
       settledToday.length > 0
@@ -174,10 +174,7 @@ export function MyTradesTab({
     ];
     let cumulative = 0;
     for (const item of settled) {
-      const delta =
-        item.status === 'failed'
-          ? -(typeof item.feesAndGasUsd === 'number' ? Math.min(item.feesAndGasUsd, 5) : 0)
-          : item.expectedNetProfitUsd;
+      const delta = getExecutionNetPnlUsd(item);
       cumulative = Number((cumulative + delta).toFixed(2));
       const ts = item.executedAt ?? item.createdAt;
       points.push({
@@ -577,8 +574,9 @@ export function MyTradesTab({
                     const isExpanded = expandedId === item.id;
                     const [baseSym, quoteSym] = parsePairSymbols(item.pair);
                     const ts = item.executedAt ?? item.createdAt;
-                    const pnlPos = item.expectedNetProfitUsd >= 0;
-                    const gasUsd = typeof item.feesAndGasUsd === 'number' ? item.feesAndGasUsd : 0;
+                    const displayNetUsd = getExecutionNetPnlUsd(item);
+                    const pnlPos = displayNetUsd >= 0;
+                    const gasUsd = getExecutionGasCostUsd(item);
                     const hasTxHash =
                       Boolean(item.txHash) &&
                       item.txHash !==
@@ -632,10 +630,10 @@ export function MyTradesTab({
                                 : 'text-red-600 dark:text-red-400'
                             }`}
                           >
-                            {pnlPos ? '+' : '-'}${Math.abs(item.netPnlUsd ?? item.expectedNetProfitUsd).toFixed(2)}
+                            {pnlPos ? '+' : '-'}${Math.abs(displayNetUsd).toFixed(2)}
                           </td>
                           <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            ${(item.gasPaidUsd ?? gasUsd).toFixed(2)}
+                            ${gasUsd.toFixed(2)}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
                             {normStatus === 'success' && (
@@ -738,8 +736,9 @@ export function MyTradesTab({
                 const isExpanded = expandedId === item.id;
                 const [baseSym, quoteSym] = parsePairSymbols(item.pair);
                 const ts = item.executedAt ?? item.createdAt;
-                const pnlPos = item.expectedNetProfitUsd >= 0;
-                const gasUsd = typeof item.feesAndGasUsd === 'number' ? item.feesAndGasUsd : 0;
+                const displayNetUsd = getExecutionNetPnlUsd(item);
+                const pnlPos = displayNetUsd >= 0;
+                const gasUsd = getExecutionGasCostUsd(item);
                 const hasTxHash =
                   Boolean(item.txHash) &&
                   item.txHash !==
@@ -773,7 +772,7 @@ export function MyTradesTab({
                               : 'text-red-600 dark:text-red-400'
                           }`}
                         >
-                          {pnlPos ? '+' : '-'}${Math.abs(item.expectedNetProfitUsd).toFixed(2)}
+                          {pnlPos ? '+' : '-'}${Math.abs(displayNetUsd).toFixed(2)}
                         </div>
                         {normStatus === 'success' && (
                           <span className="text-[10px] font-semibold text-emerald-500">Success</span>
