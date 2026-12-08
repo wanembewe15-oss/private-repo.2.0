@@ -1,0 +1,2252 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertOctagon,
+  AlertTriangle,
+  BellRing,
+  ChevronDown,
+  ChevronUp,
+  FlaskConical,
+  History,
+  LogIn,
+  LogOut,
+  Moon,
+  PauseCircle,
+  PlayCircle,
+  RefreshCw,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import type {
+  ArbitrageOpportunity,
+  BacktestRequest,
+  ChainGasThresholds,
+  ChainKey,
+  ChainTelemetry,
+  ContractExecutionRecord,
+  DryRunLedgerSummary,
+  MevProtectionMode,
+  ProfitAlertConfig,
+  ProfitAlertEvent,
+  RealtimeWalletBalance,
+  ScanAuditLog,
+} from './types/arbitrage.ts';
+import { ethers } from 'ethers';
+import { isZeroOrBurnAddress } from './lib/addressValidation.ts';
+import {
+  loadExecutorAddressBook,
+  resolveChainExecutorAddress,
+  sanitizeExecutorAddress,
+  saveExecutorAddressBook,
+  type ExecutorAddressBook,
+} from './lib/executorAddresses.ts';
+import { OpportunityScanner } from './components/OpportunityScanner.tsx';
+import { TopProfitDashboard } from './components/TopProfitDashboard.tsx';
+import { GasLatencyMonitor } from './components/GasLatencyMonitor.tsx';
+import { MyTradesTab } from './components/MyTradesTab.tsx';
+import { LenderVerifier } from './components/LenderVerifier.tsx';
+import { ForkSimulator } from './components/ForkSimulator.tsx';
+import { StrategyBacktester } from './components/StrategyBacktester.tsx';
+import { ContractsAndImport } from './components/ContractsAndImport.tsx';
+import { ContractTestsAndManual } from './components/ContractTestsAndManual.tsx';
+import { WalletConnectModal } from './components/WalletConnectModal.tsx';
+import {
+  DEFAULT_PROFIT_ALERT_CONFIG,
+  evaluateChainGasAlerts,
+  findMatchingProfitableOpportunities,
+  playAlertChime,
+  reconcileProfitAlertHistory,
+  sanitizeProfitAlertConfig,
+} from './lib/alerts.ts';
+import { toLocalDateKey, type WalletBalanceSnapshot } from './lib/executionAnalytics.ts';
+import { resolveEffectiveExecutionMode, type ExecutionMode } from './lib/executionPolicy.ts';
+import { formatZambiaTime } from './lib/timezone.ts';
+import {
+  auth,
+  signInWithGooglePopup,
+  signOutFirebaseUser,
+  testFirestoreConnection,
+} from './lib/firebase.ts';
+import {
+  deleteUserExecutionRecord,
+  ensureUserDocuments,
+  loadUserExecutions,
+  loadUserPreferences,
+  saveUserExecutionRecord,
+  saveUserPreferences,
+  saveUserScanAudit,
+} from './lib/firestoreStore.ts';
+import {
+  authFetch,
+  connectInjectedWallet,
+  disconnectActiveWallet,
+  fetchExecutionPolicy,
+  getActiveEthereumProvider,
+  getInjectedEthereum,
+  refreshConnectedWalletState,
+  restoreInjectedWalletSession,
+  restoreWalletConnectSession,
+  type WalletState,
+} from './utils/wallet.ts';
+
+type NavTab = 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('opportunities');
+  const [oppSubTab, setOppSubTab] = useState<'feed' | 'telemetry' | 'executions'>('feed');
+  const [btSubTab, setBtSubTab] = useState<'backtest' | 'import'>('backtest');
+  const [darkMode, setDarkMode] = useState<boolean>(true);
+
+  const [opportunities, setOpportunities] = useState<ArbitrageOpportunity[]>([]);
+  const [chains, setChains] = useState<ChainTelemetry[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [autoScan, setAutoScan] = useState<boolean>(true);
+  const [liveExecutionEnabled, setLiveExecutionEnabled] = useState<boolean>(false);
+  const [executionMode, setExecutionMode] = useState<ExecutionMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:execution_mode_v1');
+      if (saved === 'live' || saved === 'simulation') return saved;
+    } catch {
+      // ignore storage error
+    }
+    return 'simulation';
+  });
+  const [privateRpcCount, setPrivateRpcCount] = useState<number>(0);
+  const [wsStreamsActive, setWsStreamsActive] = useState<number>(0);
+  const [liveChainBlocks, setLiveChainBlocks] = useState<Partial<Record<ChainKey, number>>>({});
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [authPromptOpen, setAuthPromptOpen] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const prefsHydratedRef = useRef<boolean>(false);
+  const lastAuditAtRef = useRef<number>(0);
+
+  const [customPrivateRpcUrls, setCustomPrivateRpcUrls] = useState<Partial<Record<ChainKey, string>>>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:custom_private_rpc_v1');
+      if (saved) return JSON.parse(saved) as Partial<Record<ChainKey, string>>;
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+  const [mevProtectionDefault, setMevProtectionDefault] = useState<MevProtectionMode>('flashbots_fast');
+  const [emergencyPaused, setEmergencyPaused] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('vektor:emergency_paused_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [maxGasGwei, setMaxGasGwei] = useState<number | null>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:max_gas_gwei_v1');
+      if (saved) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const [dailyLossLimitUsd, setDailyLossLimitUsd] = useState<number | null>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:daily_loss_limit_v1');
+      if (saved) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const [blockAgeFeatureSeen, setBlockAgeFeatureSeen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('vektor:block_age_seen_v1') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:custom_private_rpc_v1', JSON.stringify(customPrivateRpcUrls));
+    } catch {
+      // ignore
+    }
+  }, [customPrivateRpcUrls]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:emergency_paused_v1', String(emergencyPaused));
+    } catch {
+      // ignore
+    }
+  }, [emergencyPaused]);
+
+  useEffect(() => {
+    try {
+      if (maxGasGwei !== null) {
+        window.localStorage.setItem('vektor:max_gas_gwei_v1', String(maxGasGwei));
+      } else {
+        window.localStorage.removeItem('vektor:max_gas_gwei_v1');
+      }
+    } catch {
+      // ignore
+    }
+  }, [maxGasGwei]);
+
+  useEffect(() => {
+    try {
+      if (dailyLossLimitUsd !== null) {
+        window.localStorage.setItem('vektor:daily_loss_limit_v1', String(dailyLossLimitUsd));
+      } else {
+        window.localStorage.removeItem('vektor:daily_loss_limit_v1');
+      }
+    } catch {
+      // ignore
+    }
+  }, [dailyLossLimitUsd]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:block_age_seen_v1', String(blockAgeFeatureSeen));
+    } catch {
+      // ignore
+    }
+  }, [blockAgeFeatureSeen]);
+
+  const [executions, setExecutions] = useState<ContractExecutionRecord[]>([]);
+  const [executionsLoading, setExecutionsLoading] = useState<boolean>(false);
+  const [dryRunLedger, setDryRunLedger] = useState<DryRunLedgerSummary>({
+    startingBalanceUsd: 100_000,
+    currentBalanceUsd: 100_000,
+    netPnlUsd: 0,
+    roiPct: 0,
+    totalProfitUsd: 0,
+    totalLossUsd: 0,
+    totalFeesAndGasUsd: 0,
+    totalVolumeUsd: 0,
+    dryRunCount: 0,
+    winningCount: 0,
+    losingCount: 0,
+    revertedCount: 0,
+    winRatePct: 0,
+    resetAt: 0,
+  });
+
+  const [simExecutorAddresses, setSimExecutorAddresses] = useState<ExecutorAddressBook>(() =>
+    loadExecutorAddressBook('simulation')
+  );
+  const [liveExecutorAddresses, setLiveExecutorAddresses] = useState<ExecutorAddressBook>(() =>
+    loadExecutorAddressBook('live')
+  );
+  const [envExecutorAddresses, setEnvExecutorAddresses] = useState<ExecutorAddressBook>({});
+  const [executorSetupChainId, setExecutorSetupChainId] = useState<ChainKey>('arbitrum');
+
+  useEffect(() => {
+    saveExecutorAddressBook('simulation', simExecutorAddresses);
+  }, [simExecutorAddresses]);
+
+  useEffect(() => {
+    saveExecutorAddressBook('live', liveExecutorAddresses);
+  }, [liveExecutorAddresses]);
+
+  const openExecutorSetup = useCallback((chainId?: ChainKey) => {
+    if (chainId) setExecutorSetupChainId(chainId);
+    setActiveTab('backtester');
+    setBtSubTab('import');
+  }, []);
+
+  const openExecutorWithdraw = useCallback((chainId?: ChainKey) => {
+    if (chainId) setExecutorSetupChainId(chainId);
+    setActiveTab('backtester');
+    setBtSubTab('import');
+    window.setTimeout(() => {
+      document.getElementById('executor-profit-vault')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 80);
+  }, []);
+
+  const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
+  const [gasUnits, setGasUnits] = useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:gas_units_v1');
+      const parsed = saved ? Number(saved) : NaN;
+      if (parsed === 220000 || parsed === 340000 || parsed === 520000) return parsed;
+    } catch {
+      // ignore
+    }
+    return 340000;
+  });
+
+  const [gasThresholds, setGasThresholds] = useState<ChainGasThresholds>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:gas_thresholds_v1');
+      if (saved) return JSON.parse(saved) as ChainGasThresholds;
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  const [profitAlertConfig, setProfitAlertConfig] = useState<ProfitAlertConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:profit_alert_config_v1');
+      if (saved) return sanitizeProfitAlertConfig(JSON.parse(saved));
+    } catch {
+      // ignore
+    }
+    return DEFAULT_PROFIT_ALERT_CONFIG;
+  });
+
+  const [alertEvents, setAlertEvents] = useState<ProfitAlertEvent[]>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:profit_alert_history_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed as ProfitAlertEvent[];
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const alertEventsRef = useRef<ProfitAlertEvent[]>(alertEvents);
+  useEffect(() => {
+    alertEventsRef.current = alertEvents;
+    try {
+      window.localStorage.setItem('vektor:profit_alert_history_v1', JSON.stringify(alertEvents));
+    } catch {
+      // ignore
+    }
+  }, [alertEvents]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:gas_units_v1', String(gasUnits));
+    } catch {
+      // ignore
+    }
+  }, [gasUnits]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:gas_thresholds_v1', JSON.stringify(gasThresholds));
+    } catch {
+      // ignore
+    }
+  }, [gasThresholds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'vektor:profit_alert_config_v1',
+        JSON.stringify(profitAlertConfig)
+      );
+    } catch {
+      // ignore
+    }
+  }, [profitAlertConfig]);
+
+  const gasBreaches = useMemo(
+    () => evaluateChainGasAlerts(chains, gasThresholds, gasUnits),
+    [chains, gasThresholds, gasUnits]
+  );
+
+  const matchedOpportunities = useMemo(
+    () => findMatchingProfitableOpportunities(opportunities, profitAlertConfig),
+    [opportunities, profitAlertConfig]
+  );
+
+  const matchedOpportunityIds = useMemo(
+    () => new Set(matchedOpportunities.map((o) => o.id)),
+    [matchedOpportunities]
+  );
+
+  useEffect(() => {
+    if (!profitAlertConfig.enabled || matchedOpportunities.length === 0) return;
+    const { nextHistory, newlyTriggered } = reconcileProfitAlertHistory({
+      matches: matchedOpportunities,
+      existingHistory: alertEventsRef.current,
+    });
+    if (newlyTriggered.length === 0) return;
+
+    alertEventsRef.current = nextHistory;
+    setAlertEvents(nextHistory);
+
+    if (profitAlertConfig.soundEnabled) {
+      playAlertChime('profit');
+    }
+    if (
+      profitAlertConfig.browserNotifications &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      const top = newlyTriggered[0];
+      try {
+        new Notification(`Vektor Profit Alert: ${top.pair} (${top.chainName})`, {
+          body: `+$${top.netProfitUsd.toFixed(2)} est. net (${top.grossSpreadBps.toFixed(1)} bps) · ${top.buyDex} -> ${top.sellDex}`,
+        });
+      } catch {
+        // ignore desktop notification restriction
+      }
+    }
+  }, [matchedOpportunities, profitAlertConfig]);
+
+  const handleAcknowledgeAlert = useCallback((alertId: string) => {
+    setAlertEvents((prev) =>
+      prev.map((e) => (e.id === alertId ? { ...e, acknowledged: true } : e))
+    );
+  }, []);
+
+  const handleAcknowledgeAllAlerts = useCallback(() => {
+    setAlertEvents((prev) => prev.map((e) => ({ ...e, acknowledged: true })));
+  }, []);
+
+  const handleClearAlertHistory = useCallback(() => {
+    setAlertEvents([]);
+  }, []);
+
+  const handleTestProfitAlert = useCallback(() => {
+    const sample = matchedOpportunities[0] ?? opportunities[0];
+    const now = Date.now();
+    const testEvt: ProfitAlertEvent = sample
+      ? {
+          id: `test:${sample.id}:${now}`,
+          opportunityId: sample.id,
+          chainId: sample.chainId,
+          chainName: sample.chainName,
+          pair: sample.pair,
+          buyDex: sample.buyDex,
+          sellDex: sample.sellDex,
+          netProfitUsd: Math.max(sample.netProfitUsd, profitAlertConfig.minNetProfitUsd),
+          grossSpreadBps: Math.max(sample.grossSpreadBps, profitAlertConfig.minSpreadBps),
+          optimalBorrowUsd: sample.optimalBorrowUsd,
+          dataSource: sample.dataSource,
+          triggeredAt: now,
+          acknowledged: false,
+        }
+      : {
+          id: `test:sample:${now}`,
+          opportunityId: 'test-sample',
+          chainId: 'arbitrum',
+          chainName: 'Arbitrum One',
+          pair: 'WETH/USDC',
+          buyDex: 'Camelot V3',
+          sellDex: 'Uniswap V3',
+          netProfitUsd: Math.max(12.5, profitAlertConfig.minNetProfitUsd),
+          grossSpreadBps: Math.max(28.4, profitAlertConfig.minSpreadBps),
+          optimalBorrowUsd: 25000,
+          dataSource: 'live_dex',
+          triggeredAt: now,
+          acknowledged: false,
+        };
+
+    setAlertEvents((prev) => [testEvt, ...prev].slice(0, 40));
+    playAlertChime('profit');
+    if (
+      profitAlertConfig.browserNotifications &&
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        new Notification(`Vektor Profit Alert Test: ${testEvt.pair}`, {
+          body: `+$${testEvt.netProfitUsd.toFixed(2)} est. net (${testEvt.grossSpreadBps.toFixed(1)} bps) on ${testEvt.chainName}`,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }, [matchedOpportunities, opportunities, profitAlertConfig]);
+
+  const [importedBacktestConfig, setImportedBacktestConfig] =
+    useState<Partial<BacktestRequest> | null>(null);
+
+  const [wallet, setWallet] = useState<WalletState>(() => ({
+    connected: false,
+    address: null,
+    chainIdNum: null,
+    walletName: null,
+    balanceNative: null,
+    hasInjectedProvider: Boolean(getInjectedEthereum()),
+    connectionMethod: null,
+  }));
+  const [walletNotice, setWalletNotice] = useState<string | null>(null);
+  const [walletModalOpen, setWalletModalOpen] = useState<boolean>(false);
+  const [liveBalance, setLiveBalance] = useState<RealtimeWalletBalance | null>(null);
+  const [walletBalanceHistory, setWalletBalanceHistory] = useState<WalletBalanceSnapshot[]>([]);
+  const [balanceLoading, setBalanceLoading] = useState<boolean>(false);
+  const [showMultiChainBalances, setShowMultiChainBalances] = useState<boolean>(false);
+  const walletMethodRef = useRef<WalletState['connectionMethod']>(wallet.connectionMethod);
+
+  useEffect(() => {
+    walletMethodRef.current = wallet.connectionMethod;
+  }, [wallet.connectionMethod]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+  }, [darkMode]);
+
+  const fetchMarketData = useCallback(async (force = false) => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/opportunities${force ? '?force=1' : ''}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to load arbitrage feed');
+      const nextChains = (json.chains ?? []) as ChainTelemetry[];
+      setOpportunities(json.opportunities ?? []);
+      setChains(nextChains);
+      if (nextChains.length > 0) {
+        setLiveChainBlocks((prev) => {
+          const updated = { ...prev };
+          for (const ch of nextChains) {
+            if (typeof ch.blockNumber === 'number' && ch.blockNumber > 0) {
+              updated[ch.chainId] = Math.max(updated[ch.chainId] ?? 0, ch.blockNumber);
+            }
+          }
+          return updated;
+        });
+      }
+      setLastUpdated(json.timestamp ?? Date.now());
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Network error loading market feed');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const fetchExecutions = useCallback(async () => {
+    if (!auth.currentUser) {
+      setExecutions([]);
+      return;
+    }
+    setExecutionsLoading(true);
+    try {
+      const res = await authFetch('/api/executions');
+      if (!res.ok) return;
+      const json = await res.json();
+      const serverList = Array.isArray(json.executions)
+        ? (json.executions as ContractExecutionRecord[])
+        : [];
+      setExecutions((prev) => {
+        if (serverList.length === 0 && prev.length > 0) return prev;
+        const byId = new Map<string, ContractExecutionRecord>();
+        for (const r of prev) byId.set(r.id, r);
+        for (const r of serverList) byId.set(r.id, r);
+        return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
+      });
+      if (json.dryRunLedger) {
+        setDryRunLedger(json.dryRunLedger as DryRunLedgerSummary);
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setExecutionsLoading(false);
+    }
+  }, []);
+
+  const handleUpdateDryRunLedger = useCallback(
+    async (opts: { startingBalanceUsd?: number; resetBaseline?: boolean }) => {
+      if (!auth.currentUser) {
+        setAuthPromptOpen(true);
+        throw new Error('Sign in with Google to persist ledger settings.');
+      }
+      const res = await authFetch('/api/executions/dry-run-ledger', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(opts),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to update dry-run balance');
+      if (json.dryRunLedger) {
+        setDryRunLedger(json.dryRunLedger as DryRunLedgerSummary);
+      }
+    },
+    []
+  );
+
+  const handleCreateExecution = useCallback(
+    async (
+      payload: Omit<ContractExecutionRecord, 'id' | 'chainIdNum' | 'chainName' | 'createdAt' | 'executedAt'>
+    ) => {
+      if (!auth.currentUser) {
+        setAuthPromptOpen(true);
+        throw new Error('Sign in with Google to save trade & simulation audit history.');
+      }
+      const res = await authFetch('/api/executions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to record contract execution');
+      const created = json as ContractExecutionRecord;
+      setExecutions((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
+      await saveUserExecutionRecord(auth.currentUser.uid, created).catch(() => undefined);
+      void fetchExecutions();
+    },
+    [fetchExecutions]
+  );
+
+  const handleUpdateExecution = useCallback(
+    async (id: string, patch: Partial<ContractExecutionRecord>) => {
+      if (!auth.currentUser) {
+        setAuthPromptOpen(true);
+        throw new Error('Sign in with Google to update execution records.');
+      }
+      const res = await authFetch(`/api/executions/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to update execution record');
+      const updated = json as ContractExecutionRecord;
+      setExecutions((prev) => prev.map((r) => (r.id === id ? updated : r)));
+      await saveUserExecutionRecord(auth.currentUser.uid, updated).catch(() => undefined);
+      void fetchExecutions();
+    },
+    [fetchExecutions]
+  );
+
+  const handleDeleteExecution = useCallback(
+    async (id: string) => {
+      if (!auth.currentUser) return;
+      const res = await authFetch(`/api/executions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) return;
+      setExecutions((prev) => prev.filter((r) => r.id !== id));
+      await deleteUserExecutionRecord(auth.currentUser.uid, id).catch(() => undefined);
+      void fetchExecutions();
+    },
+    [fetchExecutions]
+  );
+
+  const handleClearExecutions = useCallback(async () => {
+    if (!auth.currentUser) return;
+    const uid = auth.currentUser.uid;
+    const currentIds = executions.map((e) => e.id);
+    const res = await authFetch('/api/executions', {
+      method: 'DELETE',
+    });
+    if (!res.ok) return;
+    setExecutions([]);
+    await Promise.all(
+      currentIds.map((id) => deleteUserExecutionRecord(uid, id).catch(() => undefined))
+    );
+    void fetchExecutions();
+  }, [executions, fetchExecutions]);
+
+  const handleAuditScanSummary = useCallback(
+    (audit: Omit<ScanAuditLog, 'id'>) => {
+      if (!authUser) return;
+      const now = Date.now();
+      if (now - lastAuditAtRef.current < 60_000 && audit.filteredBlockAgeCount === 0) {
+        return;
+      }
+      lastAuditAtRef.current = now;
+      const record: ScanAuditLog = {
+        ...audit,
+        id: `scan_${now}`,
+      };
+      void saveUserScanAudit(authUser.uid, record).catch(() => undefined);
+    },
+    [authUser]
+  );
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGooglePopup();
+      setAuthPromptOpen(false);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      prefsHydratedRef.current = false;
+      await signOutFirebaseUser();
+      setExecutions([]);
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  // Firebase Auth listener + initial Firestore connection probe & per-user hydration
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (!user) {
+        prefsHydratedRef.current = false;
+        setExecutions([]);
+        return;
+      }
+      try {
+        await ensureUserDocuments(user);
+        const prefs = await loadUserPreferences(user.uid);
+        if (prefs) {
+          setExecutionMode(prefs.executionMode);
+          if (Object.keys(prefs.simExecutorAddresses).length > 0) {
+            setSimExecutorAddresses(prefs.simExecutorAddresses);
+          }
+          if (Object.keys(prefs.liveExecutorAddresses).length > 0) {
+            setLiveExecutorAddresses(prefs.liveExecutorAddresses);
+          }
+          setCustomPrivateRpcUrls(prefs.customPrivateRpcUrls ?? {});
+          setMevProtectionDefault(prefs.mevProtectionDefault ?? 'flashbots_fast');
+          setEmergencyPaused(Boolean(prefs.emergencyPaused));
+          setMaxGasGwei(prefs.maxGasGwei ?? null);
+          setDailyLossLimitUsd(prefs.dailyLossLimitUsd ?? null);
+          setGasUnits(prefs.gasUnits ?? 340000);
+          setGasThresholds(prefs.gasThresholds ?? {});
+          setProfitAlertConfig(sanitizeProfitAlertConfig(prefs.profitAlertConfig));
+          setBlockAgeFeatureSeen(Boolean(prefs.blockAgeFeatureSeen));
+        }
+        prefsHydratedRef.current = true;
+        const storedExecs = await loadUserExecutions(user.uid);
+        if (storedExecs.length > 0) {
+          setExecutions(storedExecs);
+        }
+        await fetchExecutions();
+      } catch (err) {
+        console.error('Auth hydration error:', err);
+        prefsHydratedRef.current = true;
+      }
+    });
+    return () => unsub();
+  }, [fetchExecutions]);
+
+  // Debounced sync of user preferences & safety settings to Firestore (never storing raw keys)
+  useEffect(() => {
+    if (!authUser || !prefsHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void saveUserPreferences(authUser.uid, {
+        executionMode,
+        simExecutorAddresses,
+        liveExecutorAddresses,
+        customPrivateRpcUrls,
+        mevProtectionDefault,
+        emergencyPaused,
+        maxGasGwei,
+        dailyLossLimitUsd,
+        gasUnits,
+        gasThresholds,
+        profitAlertConfig,
+        blockAgeFeatureSeen,
+        dryRunStartingBalanceUsd: dryRunLedger.startingBalanceUsd,
+        dryRunResetAt: dryRunLedger.resetAt,
+      }).catch(() => undefined);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUser,
+    executionMode,
+    simExecutorAddresses,
+    liveExecutorAddresses,
+    customPrivateRpcUrls,
+    mevProtectionDefault,
+    emergencyPaused,
+    maxGasGwei,
+    dailyLossLimitUsd,
+    gasUnits,
+    gasThresholds,
+    profitAlertConfig,
+    blockAgeFeatureSeen,
+    dryRunLedger.startingBalanceUsd,
+    dryRunLedger.resetAt,
+  ]);
+
+  const refreshExecutionPolicy = useCallback(async () => {
+    const policy = await fetchExecutionPolicy();
+    setLiveExecutionEnabled(policy.liveExecutionEnabled);
+    try {
+      const res = await fetch('/api/execution-policy');
+      if (res.ok) {
+        const meta = (await res.json()) as {
+          privateRpcChains?: unknown[];
+          wsBlockStreamsActive?: number;
+          executorAddresses?: ExecutorAddressBook;
+        };
+        if (Array.isArray(meta.privateRpcChains)) {
+          setPrivateRpcCount(meta.privateRpcChains.length);
+        }
+        if (typeof meta.wsBlockStreamsActive === 'number') {
+          setWsStreamsActive(meta.wsBlockStreamsActive);
+        }
+        if (meta.executorAddresses && typeof meta.executorAddresses === 'object') {
+          setEnvExecutorAddresses(meta.executorAddresses);
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchMarketData(false);
+    void refreshExecutionPolicy();
+  }, [fetchMarketData, refreshExecutionPolicy]);
+
+  useEffect(() => {
+    if (!autoScan) return;
+    const id = setInterval(() => {
+      fetchMarketData(false);
+    }, 10_000);
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      es = new EventSource('/api/scanner/stream');
+      es.onmessage = (evt) => {
+        try {
+          const data = JSON.parse(evt.data) as {
+            type?: string;
+            wsBlockStreamsActive?: number;
+            privateRpcCount?: number;
+            chainId?: ChainKey;
+            blockNumber?: number;
+            latestWsBlocks?: Partial<Record<ChainKey, number>>;
+          };
+          if (typeof data.wsBlockStreamsActive === 'number') {
+            setWsStreamsActive(data.wsBlockStreamsActive);
+          }
+          if (typeof data.privateRpcCount === 'number') {
+            setPrivateRpcCount(data.privateRpcCount);
+          }
+          if (data.latestWsBlocks && typeof data.latestWsBlocks === 'object') {
+            setLiveChainBlocks((prev) => ({ ...prev, ...data.latestWsBlocks }));
+          }
+          if (data.type === 'block' && data.chainId && typeof data.blockNumber === 'number') {
+            const chainKey = data.chainId;
+            const blk = data.blockNumber;
+            setLiveChainBlocks((prev) => ({ ...prev, [chainKey]: blk }));
+          }
+          if (data.type === 'scan') {
+            void fetchMarketData(false);
+          }
+        } catch {
+          // ignore malformed SSE chunk
+        }
+      };
+    }
+
+    return () => {
+      clearInterval(id);
+      es?.close();
+    };
+  }, [autoScan, fetchMarketData]);
+
+  useEffect(() => {
+    const eth = getActiveEthereumProvider() ?? getInjectedEthereum();
+    if (!eth?.on || !eth?.removeListener) return;
+
+    const handleAccountsChanged = (accounts: unknown) => {
+      if (walletMethodRef.current !== 'injected') return;
+      const list = Array.isArray(accounts) ? accounts : [];
+      if (list.length === 0) {
+        setWallet((prev) => ({
+          ...prev,
+          connected: false,
+          address: null,
+          balanceNative: null,
+          connectionMethod: null,
+        }));
+      } else {
+        connectInjectedWallet(getActiveEthereumProvider())
+          .then(setWallet)
+          .catch(() => {});
+      }
+    };
+
+    const handleChainChanged = () => {
+      if (walletMethodRef.current !== 'injected') return;
+      refreshConnectedWalletState()
+        .then((next) => {
+          if (next) setWallet(next);
+        })
+        .catch(() => {});
+    };
+
+    try {
+      eth.on('accountsChanged', handleAccountsChanged);
+      eth.on('chainChanged', handleChainChanged);
+    } catch {
+      return;
+    }
+    return () => {
+      try {
+        eth.removeListener?.('accountsChanged', handleAccountsChanged);
+        eth.removeListener?.('chainChanged', handleChainChanged);
+      } catch {
+        // ignore listener cleanup errors
+      }
+    };
+  }, [wallet.connected, wallet.connectionMethod]);
+
+  const handleWalletDisconnected = useCallback(() => {
+    setLiveBalance(null);
+    setWalletBalanceHistory([]);
+    setShowMultiChainBalances(false);
+    setWallet({
+      connected: false,
+      address: null,
+      chainIdNum: null,
+      walletName: null,
+      balanceNative: null,
+      hasInjectedProvider: Boolean(getInjectedEthereum()),
+      connectionMethod: null,
+    });
+  }, []);
+
+  const handleRefreshWalletState = useCallback(() => {
+    refreshConnectedWalletState()
+      .then((next) => {
+        if (next) setWallet(next);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const wcRestored = await restoreWalletConnectSession({
+        onDisconnected: handleWalletDisconnected,
+        onUpdated: handleRefreshWalletState,
+      }).catch(() => null);
+      if (cancelled) return;
+      if (wcRestored) {
+        setWallet(wcRestored);
+        return;
+      }
+      const injectedRestored = await restoreInjectedWalletSession().catch(() => null);
+      if (!cancelled && injectedRestored) {
+        setWallet(injectedRestored);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [handleWalletDisconnected, handleRefreshWalletState]);
+
+  const fetchLiveBalance = useCallback(async () => {
+    if (!wallet.connected || !wallet.address) {
+      setLiveBalance(null);
+      return;
+    }
+    setBalanceLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        address: wallet.address,
+        chainIdNum: String(wallet.chainIdNum ?? 1),
+      });
+      const res = await fetch(`/api/wallet/balance?${qs.toString()}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as RealtimeWalletBalance;
+      setLiveBalance(data);
+      setWalletBalanceHistory((prev) => {
+        const ts = data.updatedAt || Date.now();
+        const totalUsd = Number(data.totalPortfolioUsd.toFixed(2));
+        const last = prev[prev.length - 1];
+        if (last && Math.abs(last.totalUsd - totalUsd) < 0.01 && ts - last.timestamp < 60_000) {
+          return prev;
+        }
+        return [...prev, { timestamp: ts, totalUsd }].slice(-120);
+      });
+      if (data.activeChain) {
+        setWallet((prev) =>
+          prev.connected && prev.address === data.address
+            ? { ...prev, balanceNative: data.activeChain!.nativeBalance.toFixed(4) }
+            : prev
+        );
+      }
+    } catch {
+      // keep previous balance snapshot on transient RPC error
+    } finally {
+      setBalanceLoading(false);
+    }
+  }, [wallet.connected, wallet.address, wallet.chainIdNum]);
+
+  useEffect(() => {
+    if (!wallet.connected || !wallet.address) {
+      setLiveBalance(null);
+      setWalletBalanceHistory([]);
+      return;
+    }
+    void fetchLiveBalance();
+    const id = setInterval(() => {
+      void fetchLiveBalance();
+    }, 8_000);
+    return () => clearInterval(id);
+  }, [wallet.connected, wallet.address, wallet.chainIdNum, fetchLiveBalance]);
+
+  const modeResolution = useMemo(
+    () => resolveEffectiveExecutionMode(liveExecutionEnabled, executionMode),
+    [liveExecutionEnabled, executionMode]
+  );
+  const effectiveLiveMode = modeResolution.effectiveLive;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:execution_mode_v1', executionMode);
+    } catch {
+      // ignore storage error
+    }
+  }, [executionMode]);
+
+  const handleChangeExecutionMode = useCallback(
+    (nextMode: ExecutionMode) => {
+      if (nextMode === 'live' && !liveExecutionEnabled) {
+        setExecutionMode('simulation');
+        setWalletNotice(
+          'Server policy is currently Simulation-Only (LIVE_EXECUTION_ENABLED=false). Unlock LIVE_EXECUTION_ENABLED="true" on the server to switch to Live Wallet Mode.'
+        );
+        return;
+      }
+      setExecutionMode(nextMode);
+      if (nextMode === 'simulation') {
+        setWalletNotice(null);
+      } else if (!wallet.connected || wallet.connectionMethod === 'watch') {
+        setWalletNotice(
+          'Live Wallet Mode active — connect MetaMask, Rabby, or WalletConnect (non-watch) to deploy contracts or sign real transactions.'
+        );
+      } else {
+        setWalletNotice(null);
+      }
+    },
+    [liveExecutionEnabled, wallet.connected, wallet.connectionMethod]
+  );
+
+  const handleWalletClick = async () => {
+    setWalletNotice(null);
+    if (wallet.connected) {
+      await disconnectActiveWallet();
+      setLiveBalance(null);
+      setShowMultiChainBalances(false);
+      handleWalletDisconnected();
+      return;
+    }
+    setWalletModalOpen(true);
+  };
+
+  const getExecutorAddress = useCallback(
+    (chainId: ChainKey) =>
+      resolveChainExecutorAddress({
+        chainId,
+        executionMode: effectiveLiveMode ? 'live' : 'simulation',
+        simAddresses: simExecutorAddresses,
+        liveAddresses: liveExecutorAddresses,
+        envAddresses: envExecutorAddresses,
+      }),
+    [effectiveLiveMode, simExecutorAddresses, liveExecutorAddresses, envExecutorAddresses]
+  );
+
+  const setChainExecutorAddress = useCallback(
+    (chainId: ChainKey, nextAddr: string, targetMode?: 'simulation' | 'live') => {
+      const modeToUpdate = targetMode ?? (effectiveLiveMode ? 'live' : 'simulation');
+      const cleaned = nextAddr.trim();
+      const valid = sanitizeExecutorAddress(cleaned);
+      const updater = (prev: ExecutorAddressBook): ExecutorAddressBook => {
+        const copy = { ...prev };
+        if (!cleaned) {
+          delete copy[chainId];
+        } else if (valid) {
+          copy[chainId] = valid;
+        } else {
+          copy[chainId] = cleaned;
+        }
+        return copy;
+      };
+      if (modeToUpdate === 'live') {
+        setLiveExecutorAddresses(updater);
+      } else {
+        setSimExecutorAddresses(updater);
+      }
+    },
+    [effectiveLiveMode]
+  );
+
+  const defaultExecutorAddress = getExecutorAddress(executorSetupChainId);
+
+  const executorStatus = useMemo(() => {
+    const chainShortNames: Partial<Record<ChainKey, string>> = {
+      ethereum: 'ETH',
+      arbitrum: 'ARB',
+      base: 'BASE',
+      optimism: 'OP',
+      polygon: 'MATIC',
+      bsc: 'BSC',
+      avalanche: 'AVAX',
+    };
+    const isConfiguredNonBurn = (addr?: string | null): addr is string => {
+      if (!addr) return false;
+      const trimmed = addr.trim();
+      if (!trimmed) return false;
+      if (ethers.isAddress(trimmed)) {
+        return !isZeroOrBurnAddress(trimmed);
+      }
+      return !/^0x0+$/i.test(trimmed);
+    };
+
+    const activeBook = effectiveLiveMode ? liveExecutorAddresses : simExecutorAddresses;
+    const selectedOpp = selectedOpportunityId
+      ? opportunities.find((o) => o.id === selectedOpportunityId) ?? null
+      : null;
+
+    const findConfiguredForChain = (chainId: ChainKey): string | null => {
+      const localAddr = activeBook[chainId];
+      if (isConfiguredNonBurn(localAddr)) return localAddr.trim();
+      const envAddr = envExecutorAddresses[chainId];
+      if (isConfiguredNonBurn(envAddr)) return envAddr.trim();
+      return null;
+    };
+
+    const preferredChains: ChainKey[] = [];
+    if (selectedOpp) preferredChains.push(selectedOpp.chainId);
+    if (activeTab === 'backtester' && btSubTab === 'import') {
+      preferredChains.push(executorSetupChainId);
+    }
+    preferredChains.push(
+      'ethereum',
+      'arbitrum',
+      'base',
+      'optimism',
+      'polygon',
+      'bsc',
+      'avalanche'
+    );
+
+    const seen = new Set<ChainKey>();
+    for (const ch of preferredChains) {
+      if (seen.has(ch)) continue;
+      seen.add(ch);
+      const addr = findConfiguredForChain(ch);
+      if (addr) {
+        return {
+          connected: true as const,
+          chainId: ch,
+          chainShortName: chainShortNames[ch] ?? ch.toUpperCase(),
+          address: addr,
+          isValidEvmAddress: ethers.isAddress(addr),
+        };
+      }
+    }
+
+    const fallbackChain = selectedOpp?.chainId ?? executorSetupChainId;
+    return {
+      connected: false as const,
+      chainId: fallbackChain,
+      chainShortName: chainShortNames[fallbackChain] ?? fallbackChain.toUpperCase(),
+      address: null,
+      isValidEvmAddress: false,
+    };
+  }, [
+    effectiveLiveMode,
+    liveExecutorAddresses,
+    simExecutorAddresses,
+    envExecutorAddresses,
+    selectedOpportunityId,
+    opportunities,
+    activeTab,
+    btSubTab,
+    executorSetupChainId,
+  ]);
+
+  const handleApplyImportedConfig = (
+    config: Partial<BacktestRequest>,
+    newExecutor?: string
+  ) => {
+    setImportedBacktestConfig(config);
+    if (newExecutor) {
+      const targetChains = config.chains && config.chains.length > 0 ? config.chains : [executorSetupChainId];
+      for (const ch of targetChains) {
+        setChainExecutorAddress(ch, newExecutor);
+      }
+    }
+    setActiveTab('backtester');
+    setBtSubTab('backtest');
+  };
+
+  const todayLiveLossUsd = useMemo(() => {
+    const todayKey = toLocalDateKey(Date.now());
+    let loss = 0;
+    for (const item of executions) {
+      if (item.mode !== 'onchain') continue;
+      const ts = item.executedAt ?? item.createdAt;
+      if (toLocalDateKey(ts) !== todayKey) continue;
+      const pnl =
+        typeof item.netPnlUsd === 'number'
+          ? item.netPnlUsd
+          : item.status === 'failed'
+            ? -(item.gasPaidUsd ?? item.feesAndGasUsd ?? 0)
+            : item.expectedNetProfitUsd;
+      if (pnl < 0) loss += Math.abs(pnl);
+    }
+    return Number(loss.toFixed(2));
+  }, [executions]);
+
+  const handleChangeCustomPrivateRpcUrl = useCallback((chainId: ChainKey, url: string) => {
+    setCustomPrivateRpcUrls((prev) => {
+      const next = { ...prev };
+      if (!url.trim()) {
+        delete next[chainId];
+      } else {
+        next[chainId] = url.trim();
+      }
+      return next;
+    });
+  }, []);
+
+  const truncatedAddress = wallet.address
+    ? `${wallet.address.slice(0, 6)}...${wallet.address.slice(-4)}`
+    : null;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0B0F17] dark:text-slate-100">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0D121D]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
+          {/* Zone 1: Single text element wordmark */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('opportunities');
+              setOppSubTab('feed');
+            }}
+            className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Vektor
+          </button>
+
+          {/* Zone 2: 5 concise single-line text nav links */}
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('opportunities');
+                setOppSubTab('feed');
+              }}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'opportunities' && oppSubTab === 'feed'
+                  ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Arbitrage Feed
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('opportunities');
+                setOppSubTab('executions');
+              }}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'opportunities' && oppSubTab === 'executions'
+                  ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                  : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              My Trades
+            </button>
+            {(
+              [
+                ['lenders', 'Live Lenders'],
+                ['fork_sim', 'Fork Sim'],
+                ['backtester', 'Backtester'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveTab(key)}
+                className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeTab === key
+                    ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Zone 3: Auth + Wallet Primary Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            {authReady && (
+              authUser ? (
+                <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111724] text-xs">
+                  {authUser.photoURL && (
+                    <img
+                      src={authUser.photoURL}
+                      alt={authUser.displayName ?? 'Trader'}
+                      className="w-5 h-5 rounded-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  )}
+                  <span className="hidden sm:inline font-medium text-slate-700 dark:text-slate-200 max-w-[110px] truncate">
+                    {authUser.displayName || authUser.email || 'Trader'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => void handleSignOut()}
+                    title="Sign out"
+                    className="text-slate-400 hover:text-red-500 cursor-pointer"
+                    aria-label="Sign out"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => setAuthPromptOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111724] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-sky-500" />
+                  <span>Sign In</span>
+                </button>
+              )
+            )}
+
+            <button
+              type="button"
+              onClick={handleWalletClick}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                wallet.connected
+                  ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/25'
+                  : 'bg-sky-600 text-white hover:bg-sky-500'
+              }`}
+            >
+              <Wallet className="w-3.5 h-3.5" />
+              <span className="font-mono tabular-nums">
+                {wallet.connected
+                  ? liveBalance?.activeChain
+                    ? `${truncatedAddress} · ${liveBalance.activeChain.nativeBalance.toFixed(4)} ${liveBalance.activeChain.nativeSymbol}`
+                    : truncatedAddress
+                  : 'Connect Wallet'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Container */}
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-24 md:pb-8 space-y-5">
+        {/* Workspace Utility Row */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-slate-800/80">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-md mr-2 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('opportunities');
+                  setOppSubTab('feed');
+                }}
+                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'opportunities' && oppSubTab === 'feed'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Arbitrage Feed
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('opportunities');
+                  setOppSubTab('executions');
+                }}
+                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'opportunities' && oppSubTab === 'executions'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {(() => {
+                  const waiting = executions.filter((e) => e.status === 'waiting').length;
+                  return waiting > 0 ? `My Trades (${waiting})` : 'My Trades';
+                })()}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('opportunities');
+                  setOppSubTab('telemetry');
+                }}
+                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'opportunities' && oppSubTab === 'telemetry'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {gasBreaches.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 text-red-600 dark:text-red-400 font-semibold">
+                    <span>Gas &amp; Latency ({gasBreaches.length})</span>
+                  </span>
+                ) : (
+                  <span>Gas &amp; Latency</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('tests_manual')}
+                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'tests_manual'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Tests &amp; Manual
+              </button>
+            </div>
+
+            {activeTab === 'backtester' && (
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-md mr-2">
+                <button
+                  type="button"
+                  onClick={() => setBtSubTab('backtest')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    btSubTab === 'backtest'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Strategy Backtester
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBtSubTab('import')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                    btSubTab === 'import'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Contracts &amp; Import
+                </button>
+              </div>
+            )}
+
+            <span>
+              {wallet.connected
+                ? `${wallet.walletName} · Chain ID ${wallet.chainIdNum} · ${wallet.balanceNative} native`
+                : 'Live lender verification & fork simulation active'}
+            </span>
+            {(privateRpcCount > 0 || wsStreamsActive > 0) && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                  {privateRpcCount > 0 ? `${privateRpcCount} Private RPC` : ''}
+                  {privateRpcCount > 0 && wsStreamsActive > 0 ? ' · ' : ''}
+                  {wsStreamsActive > 0 ? `${wsStreamsActive} WS Feed` : ''}
+                </span>
+              </>
+            )}
+            {lastUpdated && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  Updated {formatZambiaTime(lastUpdated)}
+                </span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+              {formatZambiaTime(nowMs, { includeSeconds: false })} (Zambia)
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEmergencyPaused((p) => !p)}
+              title="Emergency Kill Switch — immediately blocks all Live Mode broadcasts across the terminal"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                emergencyPaused
+                  ? 'border-red-500 bg-red-600 text-white shadow-sm'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-600 dark:text-slate-300 hover:border-red-500/50 hover:text-red-500'
+              }`}
+            >
+              {emergencyPaused ? (
+                <PlayCircle className="w-3.5 h-3.5" />
+              ) : (
+                <PauseCircle className="w-3.5 h-3.5" />
+              )}
+              <span>{emergencyPaused ? 'PAUSED · Resume Live' : 'Kill Switch'}</span>
+            </button>
+
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-[11px]">
+              <span className="text-slate-500 dark:text-slate-400">Max Gas:</span>
+              <input
+                type="number"
+                min={0}
+                step={5}
+                placeholder="Any"
+                aria-label="Max Gas Gwei"
+                value={maxGasGwei ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  if (!val) setMaxGasGwei(null);
+                  else {
+                    const num = Number(val);
+                    if (Number.isFinite(num) && num >= 0) setMaxGasGwei(num);
+                  }
+                }}
+                className="w-12 bg-transparent font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none"
+              />
+              <span className="text-slate-400 font-mono">Gwei</span>
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-[11px]">
+              <span className="text-slate-500 dark:text-slate-400">Loss Cap:</span>
+              <span className="text-slate-400 font-mono">$</span>
+              <input
+                type="number"
+                min={0}
+                step={25}
+                placeholder="None"
+                aria-label="Daily Loss Limit USD"
+                value={dailyLossLimitUsd ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  if (!val) setDailyLossLimitUsd(null);
+                  else {
+                    const num = Number(val);
+                    if (Number.isFinite(num) && num >= 0) setDailyLossLimitUsd(num);
+                  }
+                }}
+                className="w-12 bg-transparent font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none"
+              />
+              {todayLiveLossUsd > 0 && (
+                <span className="font-mono text-red-500">(-${todayLiveLossUsd.toFixed(0)})</span>
+              )}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Execution Mode"
+              className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#111724]"
+            >
+              <button
+                type="button"
+                aria-pressed={modeResolution.mode === 'simulation'}
+                onClick={() => handleChangeExecutionMode('simulation')}
+                title="Simulation Mode: paper dry-runs and read-only eth_call only (no real funds spent)"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  modeResolution.mode === 'simulation'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                <span>Simulation Mode</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={modeResolution.mode === 'live'}
+                onClick={() => handleChangeExecutionMode('live')}
+                title={
+                  liveExecutionEnabled
+                    ? 'Live Wallet Mode: unlock wallet-signed contract deployment and on-chain execution'
+                    : 'Locked by server policy (LIVE_EXECUTION_ENABLED=false)'
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  modeResolution.mode === 'live'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : liveExecutionEnabled
+                      ? 'text-slate-600 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400'
+                      : 'text-slate-400 dark:text-slate-600 opacity-75'
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>{liveExecutionEnabled ? 'Live Wallet Mode' : 'Live Mode (Locked)'}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setDarkMode((prev) => !prev)}
+              aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition-colors cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{darkMode ? 'Light' : 'Dark'}</span>
+            </button>
+          </div>
+        </div>
+
+        {emergencyPaused && (
+          <div
+            role="alert"
+            className="px-4 py-2.5 rounded-md border border-red-500/60 bg-red-500/15 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertOctagon className="w-4 h-4 text-red-500 shrink-0" />
+              <span>
+                EMERGENCY KILL SWITCH ACTIVE — Live Mode transaction signing and broadcasting are paused. Simulation dry-runs remain isolated.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEmergencyPaused(false)}
+              className="px-2.5 py-1 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-500 cursor-pointer"
+            >
+              Resume Live Execution
+            </button>
+          </div>
+        )}
+
+        <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] px-4 py-3 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+              {wallet.connected && (
+                <>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400">Active Chain: </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {liveBalance?.activeChain?.chainName ?? `Chain ${wallet.chainIdNum ?? 1}`}
+                    </span>
+                    {liveBalance?.activeChain?.blockNumber ? (
+                      <span className="ml-1.5 font-mono tabular-nums text-[11px] text-slate-400">
+                        #{liveBalance.activeChain.blockNumber.toLocaleString()}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="font-mono tabular-nums">
+                    <span className="text-slate-500 dark:text-slate-400 font-sans">Native: </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {liveBalance?.activeChain
+                        ? `${liveBalance.activeChain.nativeBalance.toFixed(4)} ${liveBalance.activeChain.nativeSymbol}`
+                        : `${wallet.balanceNative ?? '0.0000'}`}
+                    </span>
+                    {liveBalance?.activeChain ? (
+                      <span className="ml-1 text-slate-500 dark:text-slate-400">
+                        (${liveBalance.activeChain.nativeUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="font-mono tabular-nums">
+                    <span className="text-slate-500 dark:text-slate-400 font-sans">USDC: </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {liveBalance?.activeChain
+                        ? `${liveBalance.activeChain.usdcBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`
+                        : '—'}
+                    </span>
+                  </div>
+
+                  <div className="font-mono tabular-nums">
+                    <span className="text-slate-500 dark:text-slate-400 font-sans">Multi-Chain Liquid: </span>
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      {liveBalance
+                        ? `$${liveBalance.totalPortfolioUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                        : 'Loading...'}
+                    </span>
+                  </div>
+                </>
+              )}
+
+              <div className="font-mono tabular-nums">
+                <span className="text-slate-500 dark:text-slate-400 font-sans">Dry-Run Balance: </span>
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  ${dryRunLedger.currentBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+
+              <div className="font-mono tabular-nums">
+                <span className="text-slate-500 dark:text-slate-400 font-sans">Dry-Run P&amp;L: </span>
+                <span
+                  className={`font-semibold ${
+                    dryRunLedger.netPnlUsd >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {dryRunLedger.netPnlUsd >= 0 ? '+' : '-'}$
+                  {Math.abs(dryRunLedger.netPnlUsd).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
+                  ({dryRunLedger.roiPct >= 0 ? '+' : ''}
+                  {dryRunLedger.roiPct.toFixed(2)}%)
+                </span>
+                <span className="ml-1.5 text-slate-400">
+                  · {dryRunLedger.winningCount}W/{dryRunLedger.losingCount}L
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('opportunities');
+                  setOppSubTab('executions');
+                }}
+                className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Dry-Run Ledger
+              </button>
+              {wallet.connected && (
+                <>
+                  {liveBalance && (
+                    <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                      {formatZambiaTime(liveBalance.updatedAt)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void fetchLiveBalance()}
+                    disabled={balanceLoading}
+                    title="Refresh live balances"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${balanceLoading ? 'animate-spin' : ''}`} />
+                    <span>Sync</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMultiChainBalances((prev) => !prev)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span>All Chains</span>
+                    {showMultiChainBalances ? (
+                      <ChevronUp className="w-3 h-3" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3" />
+                    )}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-medium text-slate-500 dark:text-slate-400">
+                Executor Status:
+              </span>
+              {executorStatus.connected ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                    <span>Executor Connected</span>
+                  </span>
+                  <span className="font-mono text-slate-800 dark:text-slate-200 break-all">
+                    {executorStatus.chainShortName}: {executorStatus.address}
+                  </span>
+                  {!executorStatus.isValidEvmAddress && (
+                    <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                      (Check EVM address format — expected 42 chars with 0x prefix)
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-400">
+                  <span>No Executor</span>
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              {executorStatus.connected && (
+                <button
+                  type="button"
+                  onClick={() => openExecutorWithdraw(executorStatus.chainId)}
+                  className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  Withdraw Profits
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openExecutorSetup(executorStatus.chainId)}
+                className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+              >
+                Manage Executors
+              </button>
+            </div>
+          </div>
+
+          {wallet.connected && showMultiChainBalances && liveBalance && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+              {liveBalance.chains.map((c) => {
+                const isActive = c.chainIdNum === liveBalance.activeChainIdNum;
+                return (
+                  <div
+                    key={c.chainId}
+                    className={`rounded-md border px-3 py-2 text-xs ${
+                      isActive
+                        ? 'border-sky-500/50 bg-sky-500/5'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {c.chainName}
+                      </span>
+                      <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                        ${c.totalUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <span>
+                        {c.nativeBalance.toFixed(4)} {c.nativeSymbol}
+                      </span>
+                      <span>
+                        {c.usdcBalance.toLocaleString(undefined, { maximumFractionDigits: 2 })} USDC
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {walletNotice && (
+          <div className="px-4 py-3 rounded-md border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300 flex items-center justify-between gap-4">
+            <span>{walletNotice}</span>
+            <button
+              type="button"
+              onClick={() => setWalletNotice(null)}
+              className="font-medium underline shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {gasBreaches.length > 0 && !(activeTab === 'opportunities' && oppSubTab === 'telemetry') && (
+          <div
+            role="alert"
+            className="px-4 py-2.5 rounded-md border border-red-500/40 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
+              <span className="truncate">
+                <strong>Gas Threshold Alert:</strong>{' '}
+                {gasBreaches
+                  .map((b) => `${b.shortName} (${b.totalGasGwei.toFixed(3)} Gwei / $${b.estTxCostUsd.toFixed(4)})`)
+                  .join(' · ')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('opportunities');
+                setOppSubTab('telemetry');
+              }}
+              className="font-semibold underline shrink-0 cursor-pointer"
+            >
+              Inspect Gas Monitor
+            </button>
+          </div>
+        )}
+
+        {(() => {
+          const unreadProfitAlerts = alertEvents.filter((e) => !e.acknowledged);
+          if (!profitAlertConfig.enabled || unreadProfitAlerts.length === 0) return null;
+          const top = unreadProfitAlerts[0];
+          const topIsLive = opportunities.some((o) => o.id === top.opportunityId);
+          return (
+            <div
+              role="status"
+              className="px-4 py-2.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <BellRing className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span className="truncate">
+                  <strong>Profitable Alert ({unreadProfitAlerts.length}):</strong> {top.pair} on{' '}
+                  {top.chainName} ({top.buyDex} → {top.sellDex}) ·{' '}
+                  <span className="font-mono font-semibold">
+                    +${top.netProfitUsd.toFixed(2)} net ({top.grossSpreadBps.toFixed(1)} bps)
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                {topIsLive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAcknowledgeAlert(top.id);
+                      setActiveTab('opportunities');
+                      setOppSubTab('feed');
+                      setSelectedOpportunityId(top.opportunityId);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
+                  >
+                    Simulate Route
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleAcknowledgeAllAlerts}
+                  className="font-medium underline cursor-pointer"
+                >
+                  Acknowledge
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {error && (
+          <div className="px-4 py-3 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
+            {error}
+          </div>
+        )}
+
+        {activeTab === 'opportunities' && oppSubTab === 'feed' && (
+          <>
+            <TopProfitDashboard
+              opportunities={opportunities}
+              chains={chains}
+              executions={executions}
+              dryRunLedger={dryRunLedger}
+              wallet={wallet}
+              liveBalance={liveBalance}
+              lastUpdated={lastUpdated}
+              autoScan={autoScan}
+              onConnectWallet={handleWalletClick}
+              onSelectOpportunity={setSelectedOpportunityId}
+            />
+
+            <OpportunityScanner
+              opportunities={opportunities}
+              chains={chains}
+              loading={loading}
+              autoScan={autoScan}
+              onToggleAutoScan={() => setAutoScan((prev) => !prev)}
+              onRefresh={() => fetchMarketData(true)}
+              executorAddress={defaultExecutorAddress}
+              getExecutorAddress={getExecutorAddress}
+              wallet={wallet}
+              onConnectWallet={handleWalletClick}
+              onWalletExecuted={() => {
+                void fetchLiveBalance();
+              }}
+              onRecordExecution={handleCreateExecution}
+              onOpenExecutorSetup={openExecutorSetup}
+              selectedOpportunityId={selectedOpportunityId}
+              onSelectOpportunity={setSelectedOpportunityId}
+              profitAlertConfig={profitAlertConfig}
+              onChangeProfitAlertConfig={setProfitAlertConfig}
+              alertEvents={alertEvents}
+              matchedOpportunityIds={matchedOpportunityIds}
+              onAcknowledgeAlert={handleAcknowledgeAlert}
+              onAcknowledgeAllAlerts={handleAcknowledgeAllAlerts}
+              onClearAlertHistory={handleClearAlertHistory}
+              onTestProfitAlert={handleTestProfitAlert}
+              liveExecutionEnabled={effectiveLiveMode}
+              serverLiveAllowed={liveExecutionEnabled}
+              executionMode={modeResolution.mode}
+              onChangeExecutionMode={handleChangeExecutionMode}
+              liveChainBlocks={liveChainBlocks}
+              wsStreamsActive={wsStreamsActive}
+              blockAgeFeatureSeen={blockAgeFeatureSeen}
+              onMarkBlockAgeFeatureSeen={() => setBlockAgeFeatureSeen(true)}
+              onAuditScanSummary={handleAuditScanSummary}
+              customPrivateRpcUrls={customPrivateRpcUrls}
+              onChangeCustomPrivateRpcUrl={handleChangeCustomPrivateRpcUrl}
+              mevProtectionDefault={mevProtectionDefault}
+              emergencyPaused={emergencyPaused}
+              maxGasGwei={maxGasGwei}
+              dailyLossLimitUsd={dailyLossLimitUsd}
+              todayLiveLossUsd={todayLiveLossUsd}
+              isAuthenticated={Boolean(authUser)}
+              onRequestAuth={() => setAuthPromptOpen(true)}
+            />
+          </>
+        )}
+
+        {activeTab === 'opportunities' && oppSubTab === 'telemetry' && (
+          <GasLatencyMonitor
+            chains={chains}
+            loading={loading}
+            onRefresh={() => fetchMarketData(true)}
+            gasUnits={gasUnits}
+            onChangeGasUnits={setGasUnits}
+            thresholds={gasThresholds}
+            onChangeThresholds={setGasThresholds}
+          />
+        )}
+
+        {activeTab === 'opportunities' && oppSubTab === 'executions' && (
+          <MyTradesTab
+            executions={executions}
+            dryRunLedger={dryRunLedger}
+            loading={executionsLoading}
+            wallet={wallet}
+            liveBalance={liveBalance}
+            walletBalanceHistory={walletBalanceHistory}
+            executorAddress={defaultExecutorAddress}
+            getExecutorAddress={getExecutorAddress}
+            liveExecutionEnabled={effectiveLiveMode}
+            serverLiveAllowed={liveExecutionEnabled}
+            executionMode={modeResolution.mode}
+            onChangeExecutionMode={handleChangeExecutionMode}
+            onConnectWallet={handleWalletClick}
+            onRefresh={fetchExecutions}
+            onCreateExecution={handleCreateExecution}
+            onUpdateExecution={handleUpdateExecution}
+            onDeleteExecution={handleDeleteExecution}
+            onClearHistory={handleClearExecutions}
+            onUpdateDryRunLedger={handleUpdateDryRunLedger}
+            onWalletExecuted={() => {
+              void fetchLiveBalance();
+            }}
+            onGoToFeed={() => {
+              setActiveTab('opportunities');
+              setOppSubTab('feed');
+            }}
+            customPrivateRpcUrls={customPrivateRpcUrls}
+            emergencyPaused={emergencyPaused}
+            maxGasGwei={maxGasGwei}
+            dailyLossLimitUsd={dailyLossLimitUsd}
+            todayLiveLossUsd={todayLiveLossUsd}
+          />
+        )}
+
+        {activeTab === 'lenders' && <LenderVerifier />}
+
+        {activeTab === 'fork_sim' && (
+          <ForkSimulator
+            executorAddress={defaultExecutorAddress}
+            getExecutorAddress={getExecutorAddress}
+            onSetChainExecutorAddress={(ch, addr) => setChainExecutorAddress(ch, addr)}
+            onOpenExecutorSetup={openExecutorSetup}
+            onQueueExecution={handleCreateExecution}
+            liveExecutionEnabled={effectiveLiveMode}
+            executionMode={modeResolution.mode}
+            isAuthenticated={Boolean(authUser)}
+            onRequestAuth={() => setAuthPromptOpen(true)}
+          />
+        )}
+
+        {activeTab === 'backtester' && btSubTab === 'backtest' && (
+          <StrategyBacktester
+            initialConfig={importedBacktestConfig}
+            isAuthenticated={Boolean(authUser)}
+            onRequestAuth={() => setAuthPromptOpen(true)}
+          />
+        )}
+
+        {activeTab === 'backtester' && btSubTab === 'import' && (
+          <ContractsAndImport
+            executorAddress={defaultExecutorAddress}
+            initialChainId={executorSetupChainId}
+            simExecutorAddresses={simExecutorAddresses}
+            liveExecutorAddresses={liveExecutorAddresses}
+            envExecutorAddresses={envExecutorAddresses}
+            onSetChainExecutorAddress={setChainExecutorAddress}
+            onChangeExecutorAddress={(addr) => setChainExecutorAddress(executorSetupChainId, addr)}
+            onApplyImportedConfig={handleApplyImportedConfig}
+            wallet={wallet}
+            onConnectWallet={handleWalletClick}
+            liveExecutionEnabled={effectiveLiveMode}
+            serverLiveAllowed={liveExecutionEnabled}
+            executionMode={modeResolution.mode}
+            onChangeExecutionMode={handleChangeExecutionMode}
+            onWalletExecuted={() => {
+              void fetchLiveBalance();
+            }}
+            onRequestAuth={() => setAuthPromptOpen(true)}
+          />
+        )}
+
+        {activeTab === 'tests_manual' && (
+          <ContractTestsAndManual onRequestAuth={() => setAuthPromptOpen(true)} />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Bar (< md) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 dark:bg-[#0D121D]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('opportunities');
+            setOppSubTab('feed');
+          }}
+          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
+            activeTab === 'opportunities' && oppSubTab === 'feed'
+              ? 'text-sky-600 dark:text-sky-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Zap className="w-4 h-4 mb-0.5" />
+          <span>Arbitrage</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('opportunities');
+            setOppSubTab('executions');
+          }}
+          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
+            activeTab === 'opportunities' && oppSubTab === 'executions'
+              ? 'text-sky-600 dark:text-sky-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <History className="w-4 h-4 mb-0.5" />
+          <span>My Trades</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('opportunities');
+            setOppSubTab('telemetry');
+          }}
+          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
+            activeTab === 'opportunities' && oppSubTab === 'telemetry'
+              ? 'text-sky-600 dark:text-sky-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Activity className="w-4 h-4 mb-0.5" />
+          <span>Chains</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!wallet.connected) {
+              setWalletModalOpen(true);
+            } else {
+              setShowMultiChainBalances((prev) => !prev);
+            }
+          }}
+          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
+            wallet.connected
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Wallet className="w-4 h-4 mb-0.5" />
+          <span>Wallet</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openExecutorSetup(executorStatus.chainId)}
+          className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
+            activeTab === 'backtester' && btSubTab === 'import'
+              ? 'text-sky-600 dark:text-sky-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Settings className="w-4 h-4 mb-0.5" />
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <WalletConnectModal
+        open={walletModalOpen}
+        onClose={() => setWalletModalOpen(false)}
+        onConnected={(next) => {
+          setWalletNotice(null);
+          setWallet(next);
+        }}
+        onDisconnected={handleWalletDisconnected}
+        onRefreshState={handleRefreshWalletState}
+      />
+
+      {authPromptOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sign in to Vektor"
+          onClick={() => setAuthPromptOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D121D] p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <ShieldCheck className="w-5 h-5 text-sky-500 shrink-0" />
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    Sign In to Vektor
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Sync executor settings, safety limits, and isolated execution audit logs.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuthPromptOpen(false)}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 cursor-pointer"
+                aria-label="Close sign in dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Your wallet private keys never leave your connected browser wallet or hardware signer. Vektor only syncs public contract addresses, RPC endpoints, safety caps, and execution logs under your verified account.
+            </div>
+
+            {authError && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-2.5 text-xs text-red-600 dark:text-red-400">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void handleGoogleSignIn()}
+              className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{authBusy ? 'Signing in...' : 'Continue with Google'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

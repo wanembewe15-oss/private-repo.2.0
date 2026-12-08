@@ -1,0 +1,404 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  type Timestamp,
+} from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import { db, handleFirestoreError, OperationType } from './firebase.ts';
+import type {
+  ChainGasThresholds,
+  ChainKey,
+  ContractExecutionRecord,
+  MevProtectionMode,
+  ProfitAlertConfig,
+  ScanAuditLog,
+  UserPreferences,
+} from '../types/arbitrage.ts';
+import { sanitizeAddressBook, type ExecutorAddressBook } from './executorAddresses.ts';
+import { sanitizeProfitAlertConfig } from './alerts.ts';
+
+function sanitizeRpcUrlMap(raw: unknown): Partial<Record<ChainKey, string>> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const next: Partial<Record<ChainKey, string>> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== 'string') continue;
+    const trimmed = v.trim();
+    if (!trimmed) continue;
+    if (/^https?:\/\//i.test(trimmed) || /^wss?:\/\//i.test(trimmed)) {
+      next[k as ChainKey] = trimmed.slice(0, 256);
+    }
+  }
+  return next;
+}
+
+function sanitizeSafeDocId(rawId: string): string {
+  const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return cleaned || `id_${Date.now()}`;
+}
+
+export async function ensureUserDocuments(user: User): Promise<void> {
+  const profilePath = `users/${user.uid}`;
+  const privatePath = `users/${user.uid}/private/info`;
+
+  try {
+    const profileRef = doc(db, 'users', user.uid);
+    const snap = await getDoc(profileRef);
+    const displayName = (user.displayName ?? '').slice(0, 120);
+    const photoURL = (user.photoURL ?? '').slice(0, 512);
+
+    if (!snap.exists()) {
+      await setDoc(profileRef, {
+        uid: user.uid,
+        displayName,
+        photoURL,
+        role: 'trader',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(profileRef, {
+        displayName,
+        photoURL,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, profilePath);
+  }
+
+  if (user.email) {
+    try {
+      const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+      const snap = await getDoc(privateRef);
+      const safeEmail = user.email.slice(0, 254);
+      if (!snap.exists()) {
+        await setDoc(privateRef, {
+          uid: user.uid,
+          email: safeEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(privateRef, {
+          email: safeEmail,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, privatePath);
+    }
+  }
+}
+
+export async function loadUserPreferences(uid: string): Promise<UserPreferences | null> {
+  const prefPath = `users/${uid}/settings/preferences`;
+  try {
+    const prefRef = doc(db, 'users', uid, 'settings', 'preferences');
+    const snap = await getDoc(prefRef);
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      executionMode: data.executionMode === 'live' ? 'live' : 'simulation',
+      simExecutorAddresses: sanitizeAddressBook(data.simExecutorAddresses),
+      liveExecutorAddresses: sanitizeAddressBook(data.liveExecutorAddresses),
+      customPrivateRpcUrls: sanitizeRpcUrlMap(data.customPrivateRpcUrls),
+      mevProtectionDefault: (['flashbots_fast', 'flashbots', 'mev_blocker', 'public_mempool'].includes(
+        String(data.mevProtectionDefault)
+      )
+        ? data.mevProtectionDefault
+        : 'flashbots_fast') as MevProtectionMode,
+      emergencyPaused: Boolean(data.emergencyPaused),
+      maxGasGwei:
+        typeof data.maxGasGwei === 'number' && Number.isFinite(data.maxGasGwei) && data.maxGasGwei >= 0
+          ? data.maxGasGwei
+          : null,
+      dailyLossLimitUsd:
+        typeof data.dailyLossLimitUsd === 'number' &&
+        Number.isFinite(data.dailyLossLimitUsd) &&
+        data.dailyLossLimitUsd >= 0
+          ? data.dailyLossLimitUsd
+          : null,
+      gasUnits:
+        typeof data.gasUnits === 'number' && data.gasUnits >= 21000 && data.gasUnits <= 5000000
+          ? data.gasUnits
+          : 340000,
+      gasThresholds: (data.gasThresholds && typeof data.gasThresholds === 'object'
+        ? data.gasThresholds
+        : {}) as ChainGasThresholds,
+      profitAlertConfig: sanitizeProfitAlertConfig(data.profitAlertConfig) as ProfitAlertConfig,
+      blockAgeFeatureSeen: Boolean(data.blockAgeFeatureSeen),
+      dryRunStartingBalanceUsd:
+        typeof data.dryRunStartingBalanceUsd === 'number' && data.dryRunStartingBalanceUsd >= 0
+          ? data.dryRunStartingBalanceUsd
+          : 100000,
+      dryRunResetAt: typeof data.dryRunResetAt === 'number' && data.dryRunResetAt >= 0 ? data.dryRunResetAt : 0,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, prefPath);
+  }
+}
+
+export async function saveUserPreferences(
+  uid: string,
+  prefs: UserPreferences
+): Promise<void> {
+  const prefPath = `users/${uid}/settings/preferences`;
+  try {
+    const prefRef = doc(db, 'users', uid, 'settings', 'preferences');
+    const existing = await getDoc(prefRef);
+
+    // Strip any accidental secret-like keys and strictly allowlist schema fields
+    const payload = {
+      uid,
+      executionMode: prefs.executionMode === 'live' ? 'live' : 'simulation',
+      simExecutorAddresses: sanitizeAddressBook(prefs.simExecutorAddresses ?? ({} as ExecutorAddressBook)),
+      liveExecutorAddresses: sanitizeAddressBook(prefs.liveExecutorAddresses ?? ({} as ExecutorAddressBook)),
+      customPrivateRpcUrls: sanitizeRpcUrlMap(prefs.customPrivateRpcUrls ?? {}),
+      mevProtectionDefault: prefs.mevProtectionDefault ?? 'flashbots_fast',
+      emergencyPaused: Boolean(prefs.emergencyPaused),
+      maxGasGwei:
+        typeof prefs.maxGasGwei === 'number' && Number.isFinite(prefs.maxGasGwei) && prefs.maxGasGwei >= 0
+          ? Math.min(10000, prefs.maxGasGwei)
+          : null,
+      dailyLossLimitUsd:
+        typeof prefs.dailyLossLimitUsd === 'number' &&
+        Number.isFinite(prefs.dailyLossLimitUsd) &&
+        prefs.dailyLossLimitUsd >= 0
+          ? Math.min(10000000, prefs.dailyLossLimitUsd)
+          : null,
+      gasUnits: Math.min(5000000, Math.max(21000, Math.round(prefs.gasUnits ?? 340000))),
+      gasThresholds: prefs.gasThresholds ?? {},
+      profitAlertConfig: sanitizeProfitAlertConfig(prefs.profitAlertConfig),
+      blockAgeFeatureSeen: Boolean(prefs.blockAgeFeatureSeen),
+      dryRunStartingBalanceUsd: Math.min(
+        1000000000,
+        Math.max(0, Number(prefs.dryRunStartingBalanceUsd ?? 100000))
+      ),
+      dryRunResetAt: Math.max(0, Number(prefs.dryRunResetAt ?? 0)),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (!existing.exists()) {
+      await setDoc(prefRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(prefRef, payload);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, prefPath);
+  }
+}
+
+export async function loadUserExecutions(uid: string): Promise<ContractExecutionRecord[]> {
+  const execPath = `users/${uid}/executions`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'executions'),
+      orderBy('clientCreatedAt', 'desc'),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id ?? d.id),
+        chainId: data.chainId as ChainKey,
+        chainIdNum: Number(data.chainIdNum ?? 1),
+        chainName: String(data.chainName ?? ''),
+        pair: String(data.pair ?? ''),
+        route: String(data.route ?? ''),
+        flashLoanProvider: data.flashLoanProvider,
+        targetContract: String(data.targetContract ?? ''),
+        calldataHex: '0x',
+        borrowUsd: Number(data.borrowUsd ?? 0),
+        expectedNetProfitUsd: Number(data.expectedNetProfitUsd ?? 0),
+        grossProfitUsd: typeof data.grossProfitUsd === 'number' ? data.grossProfitUsd : undefined,
+        feesAndGasUsd: typeof data.feesAndGasUsd === 'number' ? data.feesAndGasUsd : undefined,
+        gasPaidUsd: typeof data.gasPaidUsd === 'number' ? data.gasPaidUsd : undefined,
+        netPnlUsd: typeof data.netPnlUsd === 'number' ? data.netPnlUsd : undefined,
+        isDryRun: Boolean(data.isDryRun),
+        estimatedGasUnits: Number(data.estimatedGasUnits ?? 0),
+        maxFeePerGasGwei: Number(data.maxFeePerGasGwei ?? 0),
+        maxPriorityFeeGwei: Number(data.maxPriorityFeeGwei ?? 0),
+        status: data.status,
+        mode: data.mode,
+        txHash: typeof data.txHash === 'string' ? data.txHash : undefined,
+        blockNumber: typeof data.blockNumber === 'number' ? data.blockNumber : null,
+        liquidityBlockHeight:
+          typeof data.liquidityBlockHeight === 'number' ? data.liquidityBlockHeight : null,
+        blockAgeAtExecution:
+          typeof data.blockAgeAtExecution === 'number' ? data.blockAgeAtExecution : null,
+        mevProtection: data.mevProtection as MevProtectionMode | undefined,
+        explorerUrl: typeof data.explorerUrl === 'string' ? data.explorerUrl : undefined,
+        detail: String(data.detail ?? ''),
+        walletAddress: typeof data.walletAddress === 'string' ? data.walletAddress : null,
+        createdAt: Number(data.clientCreatedAt ?? Date.now()),
+        executedAt: typeof data.executedAt === 'number' ? data.executedAt : null,
+      } satisfies ContractExecutionRecord;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, execPath);
+  }
+}
+
+export async function saveUserExecutionRecord(
+  uid: string,
+  record: ContractExecutionRecord
+): Promise<void> {
+  const safeId = sanitizeSafeDocId(record.id);
+  const docPath = `users/${uid}/executions/${safeId}`;
+  try {
+    const ref = doc(db, 'users', uid, 'executions', safeId);
+    const existing = await getDoc(ref);
+    const validTarget = /^0x[0-9a-fA-F]{40}$/.test(record.targetContract)
+      ? record.targetContract
+      : '0x000000000000000000000000000000000000dEaD';
+
+    const basePayload = {
+      uid,
+      id: safeId,
+      chainId: String(record.chainId).slice(0, 32),
+      chainIdNum: Math.max(1, Number(record.chainIdNum || 1)),
+      chainName: String(record.chainName || record.chainId).slice(0, 64),
+      pair: String(record.pair || 'UNKNOWN').slice(0, 48),
+      route: String(record.route || 'DEX -> DEX').slice(0, 120),
+      flashLoanProvider: ['aave_v3', 'balancer_v2', 'uniswap_v3', 'spark_dai'].includes(
+        record.flashLoanProvider
+      )
+        ? record.flashLoanProvider
+        : 'aave_v3',
+      targetContract: validTarget,
+      borrowUsd: Math.max(0, Number(record.borrowUsd || 0)),
+      expectedNetProfitUsd: Number(record.expectedNetProfitUsd || 0),
+      grossProfitUsd: Number(record.grossProfitUsd ?? record.expectedNetProfitUsd ?? 0),
+      feesAndGasUsd: Math.max(0, Number(record.feesAndGasUsd ?? 0)),
+      gasPaidUsd: Math.max(0, Number(record.gasPaidUsd ?? record.feesAndGasUsd ?? 0)),
+      netPnlUsd: Number(
+        record.netPnlUsd ??
+          (record.status === 'failed'
+            ? -Math.max(0, Number(record.gasPaidUsd ?? record.feesAndGasUsd ?? 0))
+            : Number(record.expectedNetProfitUsd || 0))
+      ),
+      isDryRun: Boolean(record.isDryRun ?? record.mode === 'paper_dry_run'),
+      estimatedGasUnits: Math.max(0, Number(record.estimatedGasUnits || 0)),
+      maxFeePerGasGwei: Math.max(0, Number(record.maxFeePerGasGwei || 0)),
+      maxPriorityFeeGwei: Math.max(0, Number(record.maxPriorityFeeGwei || 0)),
+      status: record.status,
+      mode: record.mode,
+      txHash: (record.txHash ?? '').slice(0, 128),
+      blockNumber: typeof record.blockNumber === 'number' ? record.blockNumber : null,
+      liquidityBlockHeight:
+        typeof record.liquidityBlockHeight === 'number' ? record.liquidityBlockHeight : null,
+      blockAgeAtExecution:
+        typeof record.blockAgeAtExecution === 'number' ? record.blockAgeAtExecution : null,
+      mevProtection: (record.mevProtection ?? 'public_mempool').slice(0, 32),
+      explorerUrl: (record.explorerUrl ?? '').slice(0, 256),
+      detail: String(record.detail ?? '').slice(0, 512),
+      walletAddress: record.walletAddress ? String(record.walletAddress).slice(0, 64) : null,
+      clientCreatedAt: Math.max(1, Number(record.createdAt || Date.now())),
+      executedAt: typeof record.executedAt === 'number' ? record.executedAt : null,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (!existing.exists()) {
+      await setDoc(ref, {
+        ...basePayload,
+        createdAt: serverTimestamp(),
+      });
+    } else if (existing.data().status === 'waiting') {
+      await updateDoc(ref, {
+        status: basePayload.status,
+        mode: basePayload.mode,
+        isDryRun: basePayload.isDryRun,
+        txHash: basePayload.txHash,
+        blockNumber: basePayload.blockNumber,
+        liquidityBlockHeight: basePayload.liquidityBlockHeight,
+        blockAgeAtExecution: basePayload.blockAgeAtExecution,
+        gasPaidUsd: basePayload.gasPaidUsd,
+        netPnlUsd: basePayload.netPnlUsd,
+        explorerUrl: basePayload.explorerUrl,
+        detail: basePayload.detail,
+        walletAddress: basePayload.walletAddress,
+        executedAt: basePayload.executedAt,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function deleteUserExecutionRecord(uid: string, id: string): Promise<void> {
+  const safeId = sanitizeSafeDocId(id);
+  const docPath = `users/${uid}/executions/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'executions', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function loadUserScanAudits(uid: string): Promise<ScanAuditLog[]> {
+  const path = `users/${uid}/scanAudits`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'scanAudits'),
+      orderBy('scannedAt', 'desc'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data() as Record<string, unknown> & { createdAt?: Timestamp };
+      return {
+        id: String(data.id ?? d.id),
+        scannedAt: Number(data.scannedAt ?? Date.now()),
+        totalScanned: Number(data.totalScanned ?? 0),
+        eligibleCount: Number(data.eligibleCount ?? 0),
+        filteredBlockAgeCount: Number(data.filteredBlockAgeCount ?? 0),
+        filteredLowProfitCount: Number(data.filteredLowProfitCount ?? 0),
+        topPair: typeof data.topPair === 'string' ? data.topPair : undefined,
+        topChainId: typeof data.topChainId === 'string' ? (data.topChainId as ChainKey) : undefined,
+        topNetProfitUsd:
+          typeof data.topNetProfitUsd === 'number' ? data.topNetProfitUsd : undefined,
+        avgRpcLatencyMs:
+          typeof data.avgRpcLatencyMs === 'number' ? data.avgRpcLatencyMs : undefined,
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveUserScanAudit(uid: string, audit: ScanAuditLog): Promise<void> {
+  const safeId = sanitizeSafeDocId(audit.id);
+  const docPath = `users/${uid}/scanAudits/${safeId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'scanAudits', safeId), {
+      uid,
+      id: safeId,
+      scannedAt: Math.max(1, Number(audit.scannedAt || Date.now())),
+      totalScanned: Math.max(0, Number(audit.totalScanned || 0)),
+      eligibleCount: Math.max(0, Number(audit.eligibleCount || 0)),
+      filteredBlockAgeCount: Math.max(0, Number(audit.filteredBlockAgeCount || 0)),
+      filteredLowProfitCount: Math.max(0, Number(audit.filteredLowProfitCount || 0)),
+      topPair: (audit.topPair ?? '').slice(0, 48),
+      topChainId: (audit.topChainId ?? '').slice(0, 32),
+      topNetProfitUsd: Number(audit.topNetProfitUsd ?? 0),
+      avgRpcLatencyMs: Number(audit.avgRpcLatencyMs ?? 0),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, docPath);
+  }
+}

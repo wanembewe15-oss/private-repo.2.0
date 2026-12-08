@@ -1,0 +1,1882 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ethers } from 'ethers';
+import { compileFlashArbitrageExecutor } from '../scripts/compile-contracts.ts';
+import { FLASH_EXECUTOR_ARTIFACT } from '../src/generated/FlashArbitrageExecutor.artifact.ts';
+import {
+  FLASH_EXECUTOR_ABI,
+  FLASH_EXECUTOR_BYTECODE,
+  encodeExecuteBatchFlashArbitrage,
+  encodeExecuteFlashArbitrage,
+  encodeSweepETH,
+  encodeSweepToken,
+  flashExecutorInterface,
+  isSupportedExecutorLender,
+} from '../src/lib/executorAbi.ts';
+import {
+  detectBatchOpportunityConflict,
+  selectNonConflictingBatch,
+  validateNonConflictingBatch,
+} from '../src/lib/batchExecution.ts';
+import {
+  AddressValidationError,
+  DEAD_BURN_ADDRESS,
+  validateOptionalAddress,
+  validateRequiredAddress,
+} from '../src/lib/addressValidation.ts';
+import {
+  TokenDecimalError,
+  parseUsdToTokenUnits,
+  resolveTokenDecimals,
+  scaleBigIntByRatio,
+  validateTokenDecimals,
+} from '../src/lib/tokenDecimals.ts';
+import {
+  ExecutionDisabledError,
+  assertSimulationOnlyExecutionRequest,
+  getServerExecutionPolicy,
+  isLiveExecutionEnabled,
+  resolveEffectiveExecutionMode,
+} from '../src/lib/executionPolicy.ts';
+import {
+  buildValidationStageSummary,
+  extractPoolAddress,
+  resolveVerifiedDexRouter,
+} from '../src/lib/routeValidation.ts';
+import {
+  SWAP_ROUTER_INTERFACES,
+  encodeDexLegSwapCalldata,
+} from '../src/lib/swapCalldata.ts';
+import {
+  applySlippageFloor,
+  quoteDexLegOnChain,
+  scaleTokenUnitsAcrossDecimals,
+} from '../src/lib/dexQuoter.ts';
+import { evaluateOpportunityEconomics, formatDexName } from '../src/lib/economics.ts';
+import {
+  createSimulatedExecutorAddress,
+  readEnvExecutorAddresses,
+  resolveChainExecutorAddress,
+  sanitizeAddressBook,
+} from '../src/lib/executorAddresses.ts';
+import {
+  decodeEvmRevertData,
+  encodeErrorString,
+  encodeExecutorError,
+  encodePanic,
+} from '../src/lib/revertDecoder.ts';
+import {
+  formatMevProtectionLabel,
+  getFlashbotsProtectTxUrl,
+  isFlashbotsMode,
+  isValidSignedRawTxHex,
+  isValidTxHash,
+  resolveFlashbotsRpcTarget,
+} from '../src/lib/flashbots.ts';
+import {
+  MAX_OPPORTUNITY_BLOCK_AGE,
+  evaluateLiveProfitGate,
+  evaluateOpportunityBlockAge,
+} from '../src/lib/blockAge.ts';
+import {
+  balancerFeeWeiToBps,
+  decodeAaveReserveData,
+  uniswapFeeTierToBps,
+} from '../src/lib/lenderChecks.ts';
+import {
+  cancelPendingWalletConnect,
+  deployExecutorWithWallet,
+  disconnectActiveWallet,
+  executeArbitrageTransaction,
+  sanitizeWalletConnectProjectId,
+} from '../src/utils/wallet.ts';
+import {
+  DEFAULT_PROFIT_ALERT_CONFIG,
+  evaluateChainGasAlerts,
+  findMatchingProfitableOpportunities,
+  reconcileProfitAlertHistory,
+} from '../src/lib/alerts.ts';
+import {
+  formatZambiaTime,
+  getZambiaDateParts,
+  toZambiaDateKey,
+} from '../src/lib/timezone.ts';
+import {
+  buildCalendarMonthGrid,
+  buildDailyPerformanceSeries,
+  buildDailyPnlMap,
+  buildPnlTimeline,
+  groupExecutionsByDate,
+  toLocalDateKey,
+} from '../src/lib/executionAnalytics.ts';
+import type {
+  ArbitrageOpportunity,
+  ChainTelemetry,
+  ContractExecutionRecord,
+  DryRunLedgerSummary,
+} from '../src/types/arbitrage.ts';
+
+test('Solidity Compilation: FlashArbitrageExecutor compiles cleanly and matches generated artifact', () => {
+  const compiled = compileFlashArbitrageExecutor();
+  assert.equal(compiled.contractName, 'FlashArbitrageExecutor');
+  assert.ok(compiled.abi.length >= 10);
+  assert.ok(compiled.bytecode.startsWith('0x') && compiled.bytecode.length > 200);
+  assert.deepEqual(compiled.abi, FLASH_EXECUTOR_ARTIFACT.abi);
+  assert.equal(compiled.bytecode, FLASH_EXECUTOR_ARTIFACT.bytecode);
+  assert.equal(FLASH_EXECUTOR_BYTECODE, compiled.bytecode);
+});
+
+test('Contract ABI: canonical flash-loan callback selectors and authoritative executeFlashArbitrage match Solidity artifact', () => {
+  const fn = flashExecutorInterface.getFunction('executeFlashArbitrage');
+  assert.ok(fn);
+  assert.equal(fn.inputs.length, 4);
+  assert.equal(
+    fn.selector,
+    ethers
+      .id(
+        'executeFlashArbitrage(uint8,address,uint256,(uint8,address,address,address,address,bytes,bytes,uint256,address))'
+      )
+      .slice(0, 10)
+  );
+
+  // Ensure legacy 7-param signature is not present in authoritative ABI
+  const legacySelector = ethers
+    .id('executeFlashArbitrage(address,address,uint256,address,address,bytes,uint256)')
+    .slice(0, 10);
+  assert.notEqual(fn.selector, legacySelector);
+  assert.ok(Array.isArray(FLASH_EXECUTOR_ABI));
+
+  assert.equal(
+    flashExecutorInterface.getFunction('executeOperation')?.selector,
+    ethers.id('executeOperation(address,uint256,uint256,address,bytes)').slice(0, 10)
+  );
+  assert.equal(
+    flashExecutorInterface.getFunction('receiveFlashLoan')?.selector,
+    ethers.id('receiveFlashLoan(address[],uint256[],uint256[],bytes)').slice(0, 10)
+  );
+  assert.equal(
+    flashExecutorInterface.getFunction('uniswapV3FlashCallback')?.selector,
+    ethers.id('uniswapV3FlashCallback(uint256,uint256,bytes)').slice(0, 10)
+  );
+  assert.equal(ethers.id('getProtocolFeesCollector()').slice(0, 10), '0xd2946c2b');
+  assert.equal(ethers.id('getFlashLoanFeePercentage()').slice(0, 10), '0xd877845c');
+  assert.equal(ethers.id('FLASHLOAN_PREMIUM_TOTAL()').slice(0, 10), '0x074b2e43');
+  assert.equal(ethers.id('getReserveData(address)').slice(0, 10), '0x35ea6a75');
+});
+
+test('Contract ABI: encodeExecuteFlashArbitrage round-trips ArbParams calldata cleanly', () => {
+  const asset = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
+  const quoteAsset = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+  const buyRouter = '0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506';
+  const sellRouter = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
+  const pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
+  const amount = ethers.parseEther('25');
+  const minProfit = ethers.parseEther('0.05');
+
+  const calldata = encodeExecuteFlashArbitrage({
+    lender: 'aave_v3',
+    asset,
+    quoteAsset,
+    amount,
+    buyRouter,
+    sellRouter,
+    buyCalldata: '0x1234',
+    sellCalldata: '0x5678',
+    minProfit,
+    expectedPool: pool,
+  });
+
+  const decoded = flashExecutorInterface.decodeFunctionData('executeFlashArbitrage', calldata);
+  assert.equal(Number(decoded[0]), 0);
+  assert.equal(decoded[1], asset);
+  assert.equal(decoded[2], amount);
+  assert.equal(decoded[3].quoteAsset, quoteAsset);
+  assert.equal(decoded[3].buyRouter, buyRouter);
+  assert.equal(decoded[3].sellRouter, sellRouter);
+  assert.equal(decoded[3].minProfit, minProfit);
+  assert.equal(decoded[3].expectedPool, pool);
+
+  assert.equal(isSupportedExecutorLender('aave_v3'), true);
+  assert.equal(isSupportedExecutorLender('balancer_v2'), true);
+  assert.equal(isSupportedExecutorLender('uniswap_v3'), true);
+  assert.equal(isSupportedExecutorLender('spark_dai'), false);
+});
+
+test('Token Decimals: resolves 6, 8, 18, and 0 decimals accurately and converts borrow & minProfit in asset units', async () => {
+  // 6-decimal USDC on Arbitrum
+  const usdcMeta = await resolveTokenDecimals({
+    chainId: 'arbitrum',
+    address: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+  });
+  assert.equal(usdcMeta.decimals, 6);
+  assert.equal(usdcMeta.source, 'registry');
+
+  // 8-decimal WBTC on Arbitrum
+  const wbtcMeta = await resolveTokenDecimals({
+    chainId: 'arbitrum',
+    address: '0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f',
+  });
+  assert.equal(wbtcMeta.decimals, 8);
+
+  // 18-decimal USDC on BSC (canonical BSC Bridged USDC)
+  const bscUsdcMeta = await resolveTokenDecimals({
+    chainId: 'bsc',
+    address: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d',
+  });
+  assert.equal(bscUsdcMeta.decimals, 18);
+
+  // 0-decimal token explicit support (must not fall back to 18)
+  const zeroDec = await resolveTokenDecimals({
+    chainId: 'ethereum',
+    address: '0x1111111111111111111111111111111111111111',
+    providedDecimals: 0,
+  });
+  assert.equal(zeroDec.decimals, 0);
+  assert.equal(zeroDec.source, 'explicit');
+
+  // Fractional borrow & minProfit denomination in asset units
+  const usdcBorrow = parseUsdToTokenUnits({ usdAmount: 25_000, tokenPriceUsd: 1, decimals: 6 });
+  assert.equal(usdcBorrow.rawUnits, 25_000_000_000n);
+
+  const wbtcBorrow = parseUsdToTokenUnits({ usdAmount: 30_000, tokenPriceUsd: 60_000, decimals: 8 });
+  assert.equal(wbtcBorrow.rawUnits, 50_000_000n); // 0.5 WBTC
+
+  const ethMinProfit = parseUsdToTokenUnits({ usdAmount: 32, tokenPriceUsd: 3200, decimals: 18 });
+  assert.equal(ethMinProfit.rawUnits, 10_000_000_000_000_000n); // 0.01 WETH
+
+  // BigInt precision-preserving scaling for 18-decimal assets
+  const scaled = scaleBigIntByRatio(ethers.parseEther('10'), 1.005);
+  assert.equal(scaled, ethers.parseEther('10.05'));
+});
+
+test('Token Decimals: rejects unknown token decimals and out-of-range decimal specifications', async () => {
+  await assert.rejects(
+    () =>
+      resolveTokenDecimals({
+        chainId: 'arbitrum',
+        address: '0x1111111111111111111111111111111111111111',
+      }),
+    TokenDecimalError
+  );
+
+  assert.throws(() => validateTokenDecimals(-1, 'asset'), TokenDecimalError);
+  assert.throws(() => validateTokenDecimals(37, 'asset'), TokenDecimalError);
+  assert.throws(() => validateTokenDecimals(18.5, 'asset'), TokenDecimalError);
+  assert.throws(() => validateTokenDecimals(Number.NaN, 'asset'), TokenDecimalError);
+});
+
+test('Address Validation: rejects invalid and zero addresses without falling back to lending pools', () => {
+  assert.throws(
+    () => validateRequiredAddress('not-an-address', 'baseAddress'),
+    AddressValidationError
+  );
+  assert.throws(
+    () => validateRequiredAddress(ethers.ZeroAddress, 'baseAddress'),
+    AddressValidationError
+  );
+  assert.throws(
+    () => validateRequiredAddress(DEAD_BURN_ADDRESS, 'executorAddress', { disallowBurn: true }),
+    AddressValidationError
+  );
+  assert.throws(
+    () => validateOptionalAddress('0x123', 'assetAddress', '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1'),
+    AddressValidationError
+  );
+
+  // Valid optional omission resolves fallback checksum
+  const fallback = validateOptionalAddress(
+    '',
+    'assetAddress',
+    '0x82af49447d8a07e3bd95bd0d56f35241523fbab1'
+  );
+  assert.equal(fallback, '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1');
+
+  // Verify server.ts no longer substitutes aavePoolAddress for invalid baseAddress
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.doesNotMatch(serverSrc, /baseAddress\s*:\s*cfg\.aavePoolAddress/);
+});
+
+test('Security & Simulation-Only Policy: enforces LIVE_EXECUTION_ENABLED=false and blocks live broadcasts', async () => {
+  const prevEnv = process.env.LIVE_EXECUTION_ENABLED;
+  process.env.LIVE_EXECUTION_ENABLED = 'false';
+  try {
+    const policy = getServerExecutionPolicy();
+    assert.equal(policy.liveExecutionEnabled, false);
+    assert.equal(policy.simulationOnly, true);
+    assert.equal(isLiveExecutionEnabled(), false);
+
+    assert.throws(
+      () => assertSimulationOnlyExecutionRequest({ mode: 'onchain' }),
+      ExecutionDisabledError
+    );
+    assert.throws(
+      () => assertSimulationOnlyExecutionRequest({ status: 'confirmed' }),
+      ExecutionDisabledError
+    );
+    assert.throws(
+      () => assertSimulationOnlyExecutionRequest({ dryRunOnly: false }),
+      ExecutionDisabledError
+    );
+    assert.throws(
+      () => assertSimulationOnlyExecutionRequest({ liveExecute: true }),
+      ExecutionDisabledError
+    );
+    assert.throws(
+      () => assertSimulationOnlyExecutionRequest({ broadcast: true }),
+      ExecutionDisabledError
+    );
+
+    assert.doesNotThrow(() =>
+      assertSimulationOnlyExecutionRequest({ mode: 'paper_dry_run', status: 'dry_run', dryRunOnly: true })
+    );
+
+    await assert.rejects(
+      () =>
+        executeArbitrageTransaction({
+          chainId: 'arbitrum',
+          chainIdNum: 42161,
+          targetContract: '0x1111111111111111111111111111111111111111',
+          calldataHex: '0x1234',
+          maxFeePerGasGwei: 0.1,
+          maxPriorityFeeGwei: 0.01,
+          estimatedGasUnits: 340000,
+          dryRunOnly: false,
+        }),
+      /Live transaction execution is disabled/
+    );
+
+    // Audit source code: wallet signing must be gated behind server policy & no server-side private keys exist
+    const walletSrc = fs.readFileSync(path.resolve(process.cwd(), 'src', 'utils', 'wallet.ts'), 'utf8');
+    assert.match(walletSrc, /if\s*\(!params\.dryRunOnly\s*&&\s*!policy\.liveExecutionEnabled\)/);
+    assert.match(walletSrc, /if\s*\(!policy\.liveExecutionEnabled\)/);
+    const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+    assert.doesNotMatch(serverSrc, /new\s+ethers\.Wallet\s*\(/);
+    assert.doesNotMatch(serverSrc, /PRIVATE_KEY\s*=\s*["']0x[0-9a-fA-F]{64}["']/);
+  } finally {
+    if (prevEnv === undefined) delete process.env.LIVE_EXECUTION_ENABLED;
+    else process.env.LIVE_EXECUTION_ENABLED = prevEnv;
+  }
+});
+
+test('Route & Validation Stages: distinguishes observed, estimated_profitable, simulated_route, and verified_deployment', () => {
+  // Reference quote must remain 'observed', never 'executable'
+  const refEval = evaluateOpportunityEconomics({
+    buyPriceUsd: 3100,
+    sellPriceUsd: 3150,
+    buyDex: 'Uniswap V3',
+    sellDex: 'SushiSwap',
+    buyLiquidityUsd: 5_000_000,
+    sellLiquidityUsd: 5_000_000,
+    estGasUsd: 0.5,
+    flashProvider: 'balancer_v2',
+    dataSource: 'reference_feed',
+    baseAddress: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+    quoteAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+  });
+  assert.equal(refEval.status, 'observed');
+  assert.equal(refEval.validationStage, 'observed');
+
+  // Unsimulated live quote must be 'estimated_profitable', not 'executable'
+  const liveEval = evaluateOpportunityEconomics({
+    buyPriceUsd: 3100,
+    sellPriceUsd: 3150,
+    buyDex: 'Uniswap V3',
+    sellDex: 'SushiSwap',
+    buyLiquidityUsd: 5_000_000,
+    sellLiquidityUsd: 5_000_000,
+    estGasUsd: 0.5,
+    flashProvider: 'balancer_v2',
+    dataSource: 'live_dex',
+    baseAddress: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+    quoteAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+  });
+  assert.equal(liveEval.status, 'estimated_profitable');
+  assert.equal(liveEval.validationStage, 'estimated_profitable');
+
+  // Router validation & multi-stage summary
+  const verifiedRouter = resolveVerifiedDexRouter('arbitrum', 'Camelot V3');
+  assert.equal(verifiedRouter.verified, true);
+  assert.ok(verifiedRouter.routerAddress);
+
+  const missingRouter = resolveVerifiedDexRouter('arbitrum', 'UnknownUnverifiedDex');
+  assert.equal(missingRouter.verified, false);
+
+  const estOnlySummary = buildValidationStageSummary({
+    quoteDataSource: 'live_dex',
+    quoteValid: true,
+    tokensValid: true,
+    lenderValid: true,
+    routersValid: true,
+    economicProfitable: true,
+    slippageWithinCap: true,
+    poolDepthSafe: true,
+    calldataEncoded: true,
+    hasSwapCalldata: false,
+    executorAddressValid: false,
+    executorHasCode: false,
+    ethCallPassed: false,
+  });
+  assert.equal(estOnlySummary.stage, 'estimated_profitable');
+  assert.equal(estOnlySummary.verifiedContractAndDeployment, false);
+
+  const verifiedSummary = buildValidationStageSummary({
+    quoteDataSource: 'live_dex',
+    quoteValid: true,
+    tokensValid: true,
+    lenderValid: true,
+    routersValid: true,
+    economicProfitable: true,
+    slippageWithinCap: true,
+    poolDepthSafe: true,
+    calldataEncoded: true,
+    hasSwapCalldata: true,
+    executorAddressValid: true,
+    executorHasCode: true,
+    ethCallPassed: true,
+  });
+  assert.equal(verifiedSummary.stage, 'verified_deployment');
+  assert.equal(verifiedSummary.verifiedContractAndDeployment, true);
+});
+
+test('Lender checks: decodeAaveReserveData parses active, frozen, paused, flashloan bits and aToken address', () => {
+  const expectedAToken = '0xe50fA9b3c56FfB159cB0FCA61F5c9D750e8128c8';
+  const buildWord = (bits: bigint) => bits.toString(16).padStart(64, '0');
+
+  // Active (56) + Borrowing (58) + FlashloanEnabled (63)
+  const activeMask = (1n << 56n) | (1n << 58n) | (1n << 63n);
+  const wordsActive =
+    '0x' +
+    buildWord(activeMask) +
+    Array(7).fill(buildWord(0n)).join('') +
+    expectedAToken.toLowerCase().replace('0x', '').padStart(64, '0');
+
+  const activeDecoded = decodeAaveReserveData(wordsActive);
+  assert.equal(activeDecoded.isActive, true);
+  assert.equal(activeDecoded.isFrozen, false);
+  assert.equal(activeDecoded.isPaused, false);
+  assert.equal(activeDecoded.flashLoanEnabled, true);
+  assert.equal(activeDecoded.aTokenAddress, expectedAToken);
+
+  // Paused (60)
+  const pausedMask = activeMask | (1n << 60n);
+  const wordsPaused =
+    '0x' +
+    buildWord(pausedMask) +
+    Array(7).fill(buildWord(0n)).join('') +
+    expectedAToken.toLowerCase().replace('0x', '').padStart(64, '0');
+  const pausedDecoded = decodeAaveReserveData(wordsPaused);
+  assert.equal(pausedDecoded.isPaused, true);
+  assert.equal(pausedDecoded.flashLoanEnabled, false);
+});
+
+test('Lender checks: Balancer 18-decimal fee scaling and Uniswap V3 fee tier conversion', () => {
+  assert.equal(balancerFeeWeiToBps(0n), 0);
+  assert.equal(balancerFeeWeiToBps(500_000_000_000_000n), 5); // 0.05%
+  assert.equal(uniswapFeeTierToBps(100), 1); // 0.01%
+  assert.equal(uniswapFeeTierToBps(500), 5); // 0.05%
+  assert.equal(uniswapFeeTierToBps(3000), 30); // 0.30%
+});
+
+test('Revert decoder: decodes Executor custom errors (InsufficientArbitrageProfit & UnauthorizedCallback)', () => {
+  const profitHex = encodeExecutorError('InsufficientArbitrageProfit', [995_000n, 1_015_000n]);
+  const decodedProfit = decodeEvmRevertData(profitHex);
+  assert.equal(decodedProfit.errorType, 'ExecutorCustomError');
+  assert.equal(decodedProfit.name, 'InsufficientArbitrageProfit');
+  assert.match(decodedProfit.reason, /995000/);
+
+  const authHex = encodeExecutorError('UnauthorizedCallback', [
+    '0x0000000000000000000000000000000000001234',
+    '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+  ]);
+  const decodedAuth = decodeEvmRevertData(authHex);
+  assert.equal(decodedAuth.name, 'UnauthorizedCallback');
+  assert.match(decodedAuth.reason, /did not match expected lender/);
+});
+
+test('Revert decoder: decodes Aave V3, Balancer BAL#, Uniswap V3, and Solidity Panic revert codes', () => {
+  const aavePaused = decodeEvmRevertData(encodeErrorString('29'));
+  assert.equal(aavePaused.errorType, 'AaveV3Error');
+  assert.match(aavePaused.reason, /RESERVE_PAUSED/);
+
+  const bal507 = decodeEvmRevertData(encodeErrorString('BAL#507'));
+  assert.equal(bal507.errorType, 'BalancerVaultError');
+  assert.match(bal507.reason, /INSUFFICIENT_FLASH_LOAN_BALANCE/);
+
+  const uniF0 = decodeEvmRevertData(encodeErrorString('F0'));
+  assert.equal(uniF0.errorType, 'UniswapV3Error');
+  assert.match(uniF0.reason, /token0 balance/);
+
+  const panicDivZero = decodeEvmRevertData(encodePanic(0x12));
+  assert.equal(panicDivZero.errorType, 'SolidityPanic');
+  assert.match(panicDivZero.reason, /Division or modulo by zero/);
+});
+
+test('Solidity contract audit: FlashArbitrageExecutor enforces access control, active flash hash, SafeERC20, and isolated accounting', () => {
+  const solPath = path.resolve(process.cwd(), 'contracts', 'FlashArbitrageExecutor.sol');
+  const source = fs.readFileSync(solPath, 'utf8');
+  assert.match(source, /modifier onlyOwner\(\)/);
+  assert.match(source, /modifier nonReentrant\(\)/);
+  assert.match(source, /if \(msg\.sender != aavePool\) revert UnauthorizedCallback/);
+  assert.match(source, /if \(msg\.sender != balancerVault\) revert UnauthorizedCallback/);
+  assert.match(source, /if \(msg\.sender != p\.expectedPool\) revert UnauthorizedCallback/);
+  assert.match(source, /revert InactiveFlashLoan/);
+  assert.match(source, /revert InvalidArbParams/);
+  assert.match(source, /revert InvalidPoolAsset/);
+  assert.match(source, /revert InsufficientArbitrageProfit/);
+  assert.match(source, /_activeFlashHash/);
+  assert.match(source, /_pendingBeforeBalance/);
+  assert.match(source, /_safeApprove/);
+  assert.match(source, /_safeTransfer/);
+  assert.match(source, /_safeClearAllowance/);
+  assert.match(source, /_patchSwapAmountIn/);
+  assert.match(source, /function sweepETH/);
+  // Must repay borrowedAmount + feePaid on UniV3, never currentBal + feePaid
+  assert.doesNotMatch(source, /currentBal\s*\+\s*feePaid/);
+
+  const inactiveHex = encodeExecutorError('InactiveFlashLoan', []);
+  assert.equal(decodeEvmRevertData(inactiveHex).name, 'InactiveFlashLoan');
+  const invalidParamsHex = encodeExecutorError('InvalidArbParams', []);
+  assert.equal(decodeEvmRevertData(invalidParamsHex).name, 'InvalidArbParams');
+  const invalidPoolHex = encodeExecutorError('InvalidPoolAsset', [
+    '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443',
+    '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+  ]);
+  assert.equal(decodeEvmRevertData(invalidPoolHex).name, 'InvalidPoolAsset');
+});
+
+test('Route & WalletConnect Guards: version-strict router matching and project ID sanitization', async () => {
+  // Uniswap V2 must not cross-match Uniswap V3
+  const uniV2 = resolveVerifiedDexRouter('ethereum', 'Uniswap V2');
+  assert.equal(uniV2.verified, false);
+
+  const uniV3Underscore = resolveVerifiedDexRouter('arbitrum', 'uniswap_v3');
+  assert.equal(uniV3Underscore.verified, true);
+  assert.equal(uniV3Underscore.matchedDex, 'Uniswap V3');
+
+  // Project ID sanitization
+  assert.equal(sanitizeWalletConnectProjectId('MY_WALLETCONNECT_PROJECT_ID'), '');
+  assert.equal(sanitizeWalletConnectProjectId('short123'), '');
+  assert.equal(sanitizeWalletConnectProjectId('placeholder_1234567890abcdef'), '');
+  assert.equal(sanitizeWalletConnectProjectId('bad id with spaces 12345'), '');
+  assert.equal(
+    sanitizeWalletConnectProjectId('  "a1b2c3d4e5f60718293a4b5c6d7e8f90"  '),
+    'a1b2c3d4e5f60718293a4b5c6d7e8f90'
+  );
+
+  cancelPendingWalletConnect();
+  await disconnectActiveWallet();
+});
+
+test('Quote Data & Pool Parsing: extracts Curve/Balancer compound pool IDs and scales cross-decimal leg quotes', async () => {
+  const curveCompound =
+    '0xD51a44d3FaE010294C616388b506AcdA1bfAAE46-0xdAC17F958D2ee523a2206206994597C13D831ec7-0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2';
+  assert.equal(extractPoolAddress(curveCompound), '0xD51a44d3FaE010294C616388b506AcdA1bfAAE46');
+
+  const balancerPoolId =
+    '0x0297e37f1873D2DAb4487Aa67cD56B58E2F27875000100000000000000000012-0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270';
+  assert.equal(extractPoolAddress(balancerPoolId), '0x0297e37f1873D2DAb4487Aa67cD56B58E2F27875');
+
+  assert.equal(extractPoolAddress(ethers.ZeroAddress), null);
+  assert.equal(extractPoolAddress('invalid-pool'), null);
+
+  // PancakeSwap V3 across Ethereum, Arbitrum, Base + Camelot Algebra kind
+  assert.equal(resolveVerifiedDexRouter('ethereum', 'pancakeswap').verified, true);
+  assert.equal(resolveVerifiedDexRouter('arbitrum', 'PancakeSwap V3').verified, true);
+  assert.equal(resolveVerifiedDexRouter('base', 'PancakeSwap V3').kind, 'uniswap_v3_v1_router');
+  assert.equal(resolveVerifiedDexRouter('arbitrum', 'Camelot V3').kind, 'algebra_v3_router');
+
+  // 2 WETH (18 dec) at $3200 -> 6400 USDC (6 dec)
+  const usdcOut = scaleTokenUnitsAcrossDecimals({
+    amountRaw: ethers.parseEther('2'),
+    fromDecimals: 18,
+    toDecimals: 6,
+    priceRatio: 3200,
+  });
+  assert.equal(usdcOut, 6_400_000_000n);
+  assert.equal(applySlippageFloor(usdcOut, 25), 6_384_000_000n);
+
+  // Mocked on-chain V3 QuoterV2 ethCall verification
+  const quoterV2Iface = new ethers.Interface([
+    'function quoteExactInputSingle(tuple(address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)',
+  ]);
+  const poolFeeIface = new ethers.Interface(['function fee() external view returns (uint24)']);
+  const quoted = await quoteDexLegOnChain({
+    chainId: 'arbitrum',
+    dexName: 'Uniswap V3',
+    routerKind: 'uniswap_v3_router',
+    routerAddress: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45',
+    tokenIn: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+    tokenOut: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+    amountInRaw: ethers.parseEther('1'),
+    poolAddress: '0xC6962004f452bE9203591991D15f6b388e09E8D0',
+    ethCall: async (_to, data) => {
+      if (data.startsWith('0xddca3f43')) {
+        return poolFeeIface.encodeFunctionResult('fee', [500]);
+      }
+      return quoterV2Iface.encodeFunctionResult('quoteExactInputSingle', [3210_500_000n, 0n, 1, 80_000n]);
+    },
+  });
+  assert.ok(quoted);
+  assert.equal(quoted.amountOutRaw, 3210_500_000n);
+  assert.equal(quoted.feePpm, 500);
+});
+
+test('Swap Calldata: encodes valid calldata for SwapRouter02, V3 V1, Algebra, V2, and Solidly routers', () => {
+  const weth = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
+  const usdc = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+  const executor = '0x1111111111111111111111111111111111111111';
+
+  const v3 = encodeDexLegSwapCalldata({
+    chainId: 'arbitrum',
+    routerKind: 'uniswap_v3_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 3_150_000_000n,
+    feePpm: 500,
+  });
+  assert.equal(v3.ok, true);
+  assert.equal(v3.calldata.slice(0, 10), '0x04e45aaf');
+  const v3Dec = SWAP_ROUTER_INTERFACES.swapRouter02Iface.decodeFunctionData('exactInputSingle', v3.calldata);
+  assert.equal(v3Dec[0].recipient, executor);
+
+  const alg = encodeDexLegSwapCalldata({
+    chainId: 'arbitrum',
+    routerKind: 'algebra_v3_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 3_150_000_000n,
+  });
+  assert.equal(alg.ok, true);
+  assert.equal(alg.calldata.slice(0, 10), '0xbc651188');
+
+  const v2 = encodeDexLegSwapCalldata({
+    chainId: 'arbitrum',
+    routerKind: 'uniswap_v2_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 3_150_000_000n,
+  });
+  assert.equal(v2.ok, true);
+  assert.equal(v2.calldata.slice(0, 10), '0x38ed1739');
+
+  const aero = encodeDexLegSwapCalldata({
+    chainId: 'base',
+    routerKind: 'solidly_router',
+    tokenIn: '0x4200000000000000000000000000000000000006',
+    tokenOut: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 3_150_000_000n,
+    stable: false,
+  });
+  assert.equal(aero.ok, true);
+  assert.equal(aero.calldata.slice(0, 10), '0xcac88ea9');
+
+  const v3V1 = encodeDexLegSwapCalldata({
+    chainId: 'base',
+    routerKind: 'uniswap_v3_v1_router',
+    tokenIn: '0x4200000000000000000000000000000000000006',
+    tokenOut: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 3_150_000_000n,
+    feePpm: 500,
+  });
+  assert.equal(v3V1.ok, true);
+  assert.equal(v3V1.calldata.slice(0, 10), '0x414bf389');
+
+  // Executor deployment bytecode + constructor arg encoding check
+  const deployTxData = ethers.concat([
+    FLASH_EXECUTOR_BYTECODE,
+    flashExecutorInterface.encodeDeploy([
+      '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+      '0xBA12222222228d8Ba445958a75a0704d566BF2C8',
+    ]),
+  ]);
+  assert.ok(deployTxData.startsWith(FLASH_EXECUTOR_BYTECODE));
+  assert.equal(deployTxData.length, FLASH_EXECUTOR_BYTECODE.length + 128);
+
+  // Verify exact byte offsets patched by FlashArbitrageExecutor._patchSwapAmountIn
+  const patchOffset = (calldata: string, byteOffset: number, newAmount: bigint): string => {
+    const wordHex = newAmount.toString(16).padStart(64, '0');
+    const hexPos = 2 + byteOffset * 2;
+    return calldata.slice(0, hexPos) + wordHex + calldata.slice(hexPos + 64);
+  };
+  const newAmount = 4_987_654_321n;
+
+  const v3Patched = SWAP_ROUTER_INTERFACES.swapRouter02Iface.decodeFunctionData(
+    'exactInputSingle',
+    patchOffset(v3.calldata, 132, newAmount)
+  );
+  assert.equal(v3Patched[0].amountIn, newAmount);
+  assert.equal(v3Patched[0].amountOutMinimum, 3_150_000_000n);
+  assert.equal(v3Patched[0].recipient, executor);
+
+  const algPatched = SWAP_ROUTER_INTERFACES.algebraRouterIface.decodeFunctionData(
+    'exactInputSingle',
+    patchOffset(alg.calldata, 132, newAmount)
+  );
+  assert.equal(algPatched[0].amountIn, newAmount);
+  assert.equal(algPatched[0].amountOutMinimum, 3_150_000_000n);
+
+  const v3V1Patched = SWAP_ROUTER_INTERFACES.swapRouterV1Iface.decodeFunctionData(
+    'exactInputSingle',
+    patchOffset(v3V1.calldata, 164, newAmount)
+  );
+  assert.equal(v3V1Patched[0].amountIn, newAmount);
+  assert.equal(v3V1Patched[0].amountOutMinimum, 3_150_000_000n);
+
+  const v2Patched = SWAP_ROUTER_INTERFACES.v2RouterIface.decodeFunctionData(
+    'swapExactTokensForTokens',
+    patchOffset(v2.calldata, 4, newAmount)
+  );
+  assert.equal(v2Patched[0], newAmount);
+  assert.equal(v2Patched[1], 3_150_000_000n);
+
+  const aeroPatched = SWAP_ROUTER_INTERFACES.solidlyRouterIface.decodeFunctionData(
+    'swapExactTokensForTokens',
+    patchOffset(aero.calldata, 4, newAmount)
+  );
+  assert.equal(aeroPatched[0], newAmount);
+  assert.equal(aeroPatched[1], 3_150_000_000n);
+});
+
+test('Alerts: evaluates per-chain gas fee thresholds and profitable opportunity alert rules', () => {
+  const sampleChains: ChainTelemetry[] = [
+    {
+      chainId: 'ethereum',
+      chainIdNum: 1,
+      name: 'Ethereum Mainnet',
+      shortName: 'ETH',
+      nativeSymbol: 'ETH',
+      isL2: false,
+      blockNumber: 21000000,
+      baseFeeGwei: 18,
+      priorityFeeGwei: 2,
+      totalGasGwei: 20,
+      nativePriceUsd: 3000,
+      l1DataFeeUsd: 0,
+      estFlashSwapGasUsd: 20.4,
+      rpcLatencyMs: 95,
+      rpcStatus: 'healthy',
+      rpcEndpoint: 'eth.llamarpc.com',
+      updatedAt: Date.now(),
+      history: [],
+    },
+    {
+      chainId: 'arbitrum',
+      chainIdNum: 42161,
+      name: 'Arbitrum One',
+      shortName: 'ARB',
+      nativeSymbol: 'ETH',
+      isL2: true,
+      blockNumber: 280000000,
+      baseFeeGwei: 0.02,
+      priorityFeeGwei: 0,
+      totalGasGwei: 0.02,
+      nativePriceUsd: 3000,
+      l1DataFeeUsd: 0.03,
+      estFlashSwapGasUsd: 0.0504,
+      rpcLatencyMs: 70,
+      rpcStatus: 'healthy',
+      rpcEndpoint: 'arbitrum-one-rpc.publicnode.com',
+      updatedAt: Date.now(),
+      history: [],
+    },
+  ];
+
+  // Ethereum: 20 Gwei * 340k * $3000 = $20.40 -> breaches 15 Gwei & $18 USD limits
+  // Arbitrum: 0.02 Gwei & $0.0504 total w/ L1 fee -> within 0.05 Gwei limit, disabled check ignored
+  const breaches = evaluateChainGasAlerts(
+    sampleChains,
+    {
+      ethereum: { enabled: true, maxGwei: 15, maxTxCostUsd: 18 },
+      arbitrum: { enabled: true, maxGwei: 0.05, maxTxCostUsd: 0.08 },
+    },
+    340000
+  );
+  assert.equal(breaches.length, 1);
+  assert.equal(breaches[0].chainId, 'ethereum');
+  assert.equal(breaches[0].exceededGwei, true);
+  assert.equal(breaches[0].exceededUsd, true);
+
+  // Disabled rule must not breach
+  const mutedBreaches = evaluateChainGasAlerts(
+    sampleChains,
+    {
+      ethereum: { enabled: false, maxGwei: 1, maxTxCostUsd: 1 },
+    },
+    340000
+  );
+  assert.equal(mutedBreaches.length, 0);
+
+  // Profitable opportunity alerts matching + cooldown deduplication + >25% jump re-trigger
+  const baseOpp: ArbitrageOpportunity = {
+    id: 'arb-weth-usdc-1',
+    chainId: 'arbitrum',
+    chainIdNum: 42161,
+    chainName: 'Arbitrum One',
+    pair: 'WETH/USDC',
+    baseSymbol: 'WETH',
+    quoteSymbol: 'USDC',
+    baseAddress: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+    quoteAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+    buyDex: 'Camelot V3',
+    sellDex: 'Uniswap V3',
+    buyPairAddress: '0x1111111111111111111111111111111111111111',
+    sellPairAddress: '0x2222222222222222222222222222222222222222',
+    buyPriceUsd: 3000,
+    sellPriceUsd: 3020,
+    grossSpreadBps: 45,
+    optimalBorrowUsd: 25000,
+    flashLoanProvider: 'balancer_v2',
+    flashLoanFeeBps: 0,
+    flashLoanFeeUsd: 0,
+    dexFeesUsd: 12,
+    slippageImpactUsd: 4,
+    estGasUsd: 0.05,
+    netProfitUsd: 24.5,
+    netRoiBps: 9.8,
+    buyLiquidityUsd: 200000,
+    sellLiquidityUsd: 300000,
+    volume24hUsd: 5000000,
+    status: 'estimated_profitable',
+    blockNumber: 280000000,
+    liquidityBlockHeight: 280000000,
+    detectedAt: 1_700_000_000_000,
+    dataSource: 'live_dex',
+    safetyNotes: [],
+  };
+
+  const refOpp: ArbitrageOpportunity = {
+    ...baseOpp,
+    id: 'ref-only',
+    dataSource: 'reference_feed',
+    status: 'observed',
+    netProfitUsd: 99,
+  };
+
+  const lowLiqOpp: ArbitrageOpportunity = {
+    ...baseOpp,
+    id: 'low-liq',
+    buyLiquidityUsd: 1000,
+  };
+
+  const matches = findMatchingProfitableOpportunities(
+    [refOpp, lowLiqOpp, baseOpp],
+    DEFAULT_PROFIT_ALERT_CONFIG
+  );
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].id, 'arb-weth-usdc-1');
+
+  const t0 = 1_700_000_000_000;
+  const firstRun = reconcileProfitAlertHistory({
+    matches,
+    existingHistory: [],
+    now: t0,
+  });
+  assert.equal(firstRun.newlyTriggered.length, 1);
+
+  // Within cooldown + same profit -> deduplicated (no duplicate alert)
+  const secondRun = reconcileProfitAlertHistory({
+    matches,
+    existingHistory: firstRun.nextHistory,
+    now: t0 + 10_000,
+  });
+  assert.equal(secondRun.newlyTriggered.length, 0);
+
+  // Profit spikes >25% -> re-triggers even during cooldown
+  const spikedRun = reconcileProfitAlertHistory({
+    matches: [{ ...baseOpp, netProfitUsd: 35 }],
+    existingHistory: firstRun.nextHistory,
+    now: t0 + 20_000,
+  });
+  assert.equal(spikedRun.newlyTriggered.length, 1);
+  assert.equal(spikedRun.newlyTriggered[0].netProfitUsd, 35);
+});
+
+test('Execution Analytics: builds cumulative Dry-Run & Real-Time P&L curve, calendar heatmap, and date groups in Zambia CAT', () => {
+  const day1 = Date.parse('2026-12-04T10:15:00+02:00');
+  const day2Morning = Date.parse('2026-12-05T09:30:00+02:00');
+  const day2Evening = Date.parse('2026-12-05T18:45:12+02:00');
+  const day3 = Date.parse('2026-12-06T08:05:00+02:00');
+
+  // Verify Zambia CAT (UTC+2) conversion regardless of host OS timezone
+  const utcCrossingTs = Date.parse('2026-12-05T22:30:00Z'); // 00:30 CAT on Dec 6
+  assert.equal(toZambiaDateKey(utcCrossingTs), '2026-12-06');
+  assert.equal(getZambiaDateParts(utcCrossingTs).hour, 0);
+  const zambiaMorningTs = Date.parse('2026-12-06T05:44:00Z'); // 07:44 AM CAT
+  assert.match(formatZambiaTime(zambiaMorningTs, { includeSeconds: false }), /^7:44 AM CAT$/);
+
+  const records: ContractExecutionRecord[] = [
+    {
+      id: 'exec-1',
+      chainId: 'arbitrum',
+      chainIdNum: 42161,
+      chainName: 'Arbitrum One',
+      pair: 'WETH/USDC',
+      route: 'Camelot V3 -> Uniswap V3',
+      flashLoanProvider: 'balancer_v2',
+      targetContract: '0x1111111111111111111111111111111111111111',
+      calldataHex: '0x1234',
+      borrowUsd: 20000,
+      expectedNetProfitUsd: 25,
+      isDryRun: true,
+      estimatedGasUnits: 340000,
+      maxFeePerGasGwei: 0.1,
+      maxPriorityFeeGwei: 0.01,
+      status: 'dry_run',
+      mode: 'paper_dry_run',
+      detail: 'Sim ok',
+      createdAt: day1,
+      executedAt: day1,
+    },
+    {
+      id: 'exec-2',
+      chainId: 'base',
+      chainIdNum: 8453,
+      chainName: 'Base',
+      pair: 'cbETH/USDC',
+      route: 'Aerodrome -> Uniswap V3',
+      flashLoanProvider: 'balancer_v2',
+      targetContract: '0x1111111111111111111111111111111111111111',
+      calldataHex: '0x1234',
+      borrowUsd: 15000,
+      expectedNetProfitUsd: -10,
+      isDryRun: true,
+      estimatedGasUnits: 340000,
+      maxFeePerGasGwei: 0.05,
+      maxPriorityFeeGwei: 0.01,
+      status: 'dry_run',
+      mode: 'paper_dry_run',
+      detail: 'Sim loss',
+      createdAt: day2Morning,
+      executedAt: day2Morning,
+    },
+    {
+      id: 'exec-3',
+      chainId: 'ethereum',
+      chainIdNum: 1,
+      chainName: 'Ethereum Mainnet',
+      pair: 'WBTC/WETH',
+      route: 'Curve -> Uniswap V3',
+      flashLoanProvider: 'aave_v3',
+      targetContract: '0x1111111111111111111111111111111111111111',
+      calldataHex: '0x1234',
+      borrowUsd: 40000,
+      expectedNetProfitUsd: 120,
+      isDryRun: false,
+      estimatedGasUnits: 340000,
+      maxFeePerGasGwei: 18,
+      maxPriorityFeeGwei: 1,
+      status: 'confirmed',
+      mode: 'onchain',
+      detail: 'Real tx',
+      createdAt: day2Evening,
+      executedAt: day2Evening,
+    },
+    {
+      id: 'exec-4',
+      chainId: 'arbitrum',
+      chainIdNum: 42161,
+      chainName: 'Arbitrum One',
+      pair: 'ARB/USDC',
+      route: 'Uniswap V3 -> SushiSwap',
+      flashLoanProvider: 'balancer_v2',
+      targetContract: '0x1111111111111111111111111111111111111111',
+      calldataHex: '0x1234',
+      borrowUsd: 10000,
+      expectedNetProfitUsd: 100,
+      isDryRun: true,
+      estimatedGasUnits: 340000,
+      maxFeePerGasGwei: 0.1,
+      maxPriorityFeeGwei: 0.01,
+      status: 'dry_run',
+      mode: 'paper_dry_run',
+      detail: 'Sim ok',
+      createdAt: day3,
+      executedAt: day3,
+    },
+  ];
+
+  const ledger: DryRunLedgerSummary = {
+    startingBalanceUsd: 10_000,
+    currentBalanceUsd: 10_115,
+    netPnlUsd: 115,
+    roiPct: 1.15,
+    totalProfitUsd: 125,
+    totalLossUsd: 10,
+    totalFeesAndGasUsd: 3,
+    totalVolumeUsd: 45_000,
+    dryRunCount: 3,
+    winningCount: 2,
+    losingCount: 1,
+    revertedCount: 0,
+    winRatePct: 66.7,
+    resetAt: day1 - 10_000,
+  };
+
+  const timeline = buildPnlTimeline({
+    executions: records,
+    dryRunLedger: ledger,
+    walletBalanceHistory: [
+      { timestamp: day1 + 1000, totalUsd: 5000 },
+      { timestamp: day3 + 1000, totalUsd: 5040 },
+    ],
+  });
+
+  // Baseline + 4 execution events + 2 wallet snapshots = 7 points
+  assert.equal(timeline.length, 7);
+  const last = timeline[timeline.length - 1];
+  assert.equal(last.dryRunPnlUsd, 115); // 25 - 10 + 100
+  assert.equal(last.dryRunBalanceUsd, 10_115);
+  assert.equal(last.realTimePnlUsd, 160); // 120 confirmed + (5040 - 5000) wallet delta
+  assert.equal(last.realTimeBalanceUsd, 5160);
+
+  // Calendar heatmap intensity ranking (day 2: -10 + 120 = +110 peak, day 3: +100, day 1: +25)
+  const dailyMap = buildDailyPnlMap(records, 'combined');
+  const grid = buildCalendarMonthGrid(2026, 11, dailyMap, day3);
+  assert.equal(grid.cells.length, 42);
+  assert.equal(grid.maxProfitUsd, 110);
+  assert.equal(grid.monthNetPnlUsd, 235);
+  assert.equal(grid.activeDays, 3);
+
+  const day2Cell = grid.cells.find((c) => c.dateKey === toLocalDateKey(day2Evening));
+  const day1Cell = grid.cells.find((c) => c.dateKey === toLocalDateKey(day1));
+  assert.equal(day2Cell?.intensityLevel, 4); // highest profit day -> max color intensity
+  assert.equal(day1Cell?.intensityLevel, 1);
+
+  // Chronological grouping by date (3 distinct dates, newest first)
+  const groups = groupExecutionsByDate(records, day3);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].dateKey, toLocalDateKey(day3));
+  assert.equal(groups[1].items.length, 2);
+  assert.equal(groups[1].dayDryRunPnlUsd, -10);
+  assert.equal(groups[1].dayRealTimePnlUsd, 120);
+});
+
+test('Live Wallet Readiness: LIVE_EXECUTION_ENABLED=true unlocks policy and wallet deploy/exec require connected signer', async () => {
+  const prevEnv = process.env.LIVE_EXECUTION_ENABLED;
+  try {
+    process.env.LIVE_EXECUTION_ENABLED = 'true';
+    const unlocked = getServerExecutionPolicy();
+    assert.equal(unlocked.liveExecutionEnabled, true);
+    assert.equal(unlocked.simulationOnly, false);
+    assert.equal(isLiveExecutionEnabled(), true);
+    assert.doesNotThrow(() =>
+      assertSimulationOnlyExecutionRequest({ mode: 'onchain', status: 'confirmed', dryRunOnly: false })
+    );
+
+    // Without a browser wallet connected, deployment rejects cleanly even when unlocked
+    await assert.rejects(
+      () =>
+        deployExecutorWithWallet({
+          chainId: 'arbitrum',
+          chainIdNum: 42161,
+          deployDataHex: FLASH_EXECUTOR_BYTECODE,
+        }),
+      /Connect MetaMask/i
+    );
+
+    // Paper dry-runs must succeed even when using placeholder DEAD_BURN_ADDRESS (no contract deployed yet)
+    const paperReceipt = await executeArbitrageTransaction({
+      chainId: 'arbitrum',
+      chainIdNum: 42161,
+      targetContract: DEAD_BURN_ADDRESS,
+      calldataHex: '0x12345678',
+      maxFeePerGasGwei: 0.1,
+      maxPriorityFeeGwei: 0.01,
+      estimatedGasUnits: 340000,
+      dryRunOnly: true,
+    });
+    assert.equal(paperReceipt.mode, 'paper_dry_run');
+    assert.equal(paperReceipt.status, 'simulated');
+
+    // Live execution must still reject burn/zero placeholder addresses even when LIVE_EXECUTION_ENABLED=true
+    await assert.rejects(
+      () =>
+        executeArbitrageTransaction({
+          chainId: 'arbitrum',
+          chainIdNum: 42161,
+          targetContract: DEAD_BURN_ADDRESS,
+          calldataHex: '0x12345678',
+          maxFeePerGasGwei: 0.1,
+          maxPriorityFeeGwei: 0.01,
+          estimatedGasUnits: 340000,
+          dryRunOnly: false,
+        }),
+      /burn\/zero/i
+    );
+
+    // Mode switching helper enforces server lock and honors Simulation <-> Live toggles when unlocked
+    assert.deepEqual(resolveEffectiveExecutionMode(false, 'live'), {
+      mode: 'simulation',
+      effectiveLive: false,
+      lockedByServer: true,
+    });
+    assert.deepEqual(resolveEffectiveExecutionMode(true, 'simulation'), {
+      mode: 'simulation',
+      effectiveLive: false,
+      lockedByServer: false,
+    });
+    assert.deepEqual(resolveEffectiveExecutionMode(true, 'live'), {
+      mode: 'live',
+      effectiveLive: true,
+      lockedByServer: false,
+    });
+  } finally {
+    if (prevEnv === undefined) delete process.env.LIVE_EXECUTION_ENABLED;
+    else process.env.LIVE_EXECUTION_ENABLED = prevEnv;
+  }
+});
+
+test('DEX Labels, Curve & Balancer Quoting/Calldata, and Patch Offsets: verifies CurveRouterNG, Balancer Vault, V3 tier fallback, and Sim/Live executor books', async () => {
+  // formatDexName respects DexScreener pool labels (v2/v3/v4)
+  assert.equal(formatDexName('uniswap', ['v2']), 'Uniswap V2');
+  assert.equal(formatDexName('uniswap', ['v4']), 'Uniswap V4');
+  assert.equal(formatDexName('sushiswap', ['v3']), 'SushiSwap V3');
+  assert.equal(formatDexName('pancakeswap', ['v2']), 'PancakeSwap V2');
+
+  // Verified routers for Curve (Eth/Arb/Op), SushiSwap V3 (Arb/Base), Uniswap V2 (Arb/Base/Op/Poly)
+  assert.equal(resolveVerifiedDexRouter('ethereum', 'Curve').kind, 'curve_router');
+  assert.equal(resolveVerifiedDexRouter('arbitrum', 'Curve').verified, true);
+  assert.equal(resolveVerifiedDexRouter('arbitrum', 'SushiSwap V3').kind, 'uniswap_v3_v1_router');
+  assert.equal(resolveVerifiedDexRouter('arbitrum', 'Uniswap V2').verified, true);
+  assert.equal(resolveVerifiedDexRouter('ethereum', 'Uniswap V2').verified, false);
+
+  // V3 tier fallback: poolFee=3000 throws/returns 0n, falls back to 500
+  const quoterV2Iface = new ethers.Interface([
+    'function quoteExactInputSingle(tuple(address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)',
+  ]);
+  const poolFeeIface = new ethers.Interface(['function fee() external view returns (uint24)']);
+  const v3FallbackQuote = await quoteDexLegOnChain({
+    chainId: 'arbitrum',
+    dexName: 'Uniswap V3',
+    routerKind: 'uniswap_v3_router',
+    routerAddress: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45',
+    tokenIn: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+    tokenOut: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+    amountInRaw: ethers.parseEther('1'),
+    poolAddress: '0xC6962004f452bE9203591991D15f6b388e09E8D0',
+    ethCall: async (_to, data) => {
+      if (data.startsWith('0xddca3f43')) {
+        return poolFeeIface.encodeFunctionResult('fee', [3000]);
+      }
+      const [decoded] = quoterV2Iface.decodeFunctionData('quoteExactInputSingle', data);
+      if (Number(decoded.fee) === 3000) {
+        throw new Error('Tier 3000 reverted');
+      }
+      if (Number(decoded.fee) === 500) {
+        return quoterV2Iface.encodeFunctionResult('quoteExactInputSingle', [3_205_000_000n, 0n, 1, 70_000n]);
+      }
+      throw new Error('Other tier unused');
+    },
+  });
+  assert.ok(v3FallbackQuote);
+  assert.equal(v3FallbackQuote.amountOutRaw, 3_205_000_000n);
+  assert.equal(v3FallbackQuote.feePpm, 500);
+
+  // Balancer V2 quoting + Vault.swap calldata + offset 356 patching
+  const wbtc = '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599';
+  const weth = '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2';
+  const usdt = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
+  const executor = '0x1111111111111111111111111111111111111111';
+  const samplePoolId = '0x0297e37f1873d2dab4487aa67cd56b58e2f27875000100000000000000000012';
+  const balQueryIface = new ethers.Interface([
+    'function queryBatchSwap(uint8 kind, tuple(bytes32 poolId, uint256 assetInIndex, uint256 assetOutIndex, uint256 amount, bytes userData)[] swaps, address[] assets, tuple(address sender, bool fromInternalBalance, address payable recipient, bool toInternalBalance) funds) external returns (int256[] assetDeltas)',
+  ]);
+
+  const balQuote = await quoteDexLegOnChain({
+    chainId: 'ethereum',
+    dexName: 'Balancer V2',
+    routerKind: 'balancer_vault',
+    routerAddress: '0xBA12222222228d8Ba445958a75a0704d566BF2C8',
+    tokenIn: wbtc,
+    tokenOut: weth,
+    amountInRaw: 100_000_000n,
+    rawPairAddress: `${samplePoolId}-${weth}`,
+    ethCall: async () => balQueryIface.encodeFunctionResult('queryBatchSwap', [[100_000_000n, -31_400_000_000_000_000_000n]]),
+  });
+  assert.ok(balQuote);
+  assert.equal(balQuote.amountOutRaw, 31_400_000_000_000_000_000n);
+  assert.equal(balQuote.balancerPoolId, samplePoolId);
+
+  const balEncoded = encodeDexLegSwapCalldata({
+    chainId: 'ethereum',
+    routerKind: 'balancer_vault',
+    tokenIn: wbtc,
+    tokenOut: weth,
+    recipient: executor,
+    amountInRaw: 100_000_000n,
+    minAmountOutRaw: 31_000_000_000_000_000_000n,
+    balancerPoolId: balQuote.balancerPoolId,
+  });
+  assert.equal(balEncoded.ok, true);
+  assert.equal(balEncoded.calldata.slice(0, 10), '0x52bbbe29');
+
+  // CurveRouterNG quoting + exchange calldata + offset 1156 patching
+  const curvePool = '0xD51a44d3FaE010294C616388b506AcdA1bfAAE46';
+  const curveCoinsIface = new ethers.Interface(['function coins(uint256) external view returns (address)']);
+  const curveNgIface = new ethers.Interface([
+    'function get_dy(address[11] _route, uint256[5][5] _swap_params, uint256 _amount, address[5] _pools) external view returns (uint256)',
+  ]);
+  const curveQuote = await quoteDexLegOnChain({
+    chainId: 'ethereum',
+    dexName: 'Curve',
+    routerKind: 'curve_router',
+    routerAddress: '0x16C6521Dff6baB339122a0FE25a9116693265353',
+    tokenIn: wbtc,
+    tokenOut: weth,
+    amountInRaw: 100_000_000n,
+    poolAddress: curvePool,
+    ethCall: async (_to, data) => {
+      if (data.startsWith('0xc6610657')) {
+        const [idx] = curveCoinsIface.decodeFunctionData('coins', data);
+        const list = [usdt, wbtc, weth];
+        if (Number(idx) < list.length) {
+          return curveCoinsIface.encodeFunctionResult('coins', [list[Number(idx)]]);
+        }
+        throw new Error('out of bounds');
+      }
+      return curveNgIface.encodeFunctionResult('get_dy', [31_500_000_000_000_000_000n]);
+    },
+  });
+  assert.ok(curveQuote);
+  assert.equal(curveQuote.amountOutRaw, 31_500_000_000_000_000_000n);
+  assert.ok(curveQuote.curveRouteParams);
+  assert.equal(curveQuote.curveRouteParams.i, 1);
+  assert.equal(curveQuote.curveRouteParams.j, 2);
+
+  const curveEncoded = encodeDexLegSwapCalldata({
+    chainId: 'ethereum',
+    routerKind: 'curve_router',
+    tokenIn: wbtc,
+    tokenOut: weth,
+    recipient: executor,
+    amountInRaw: 100_000_000n,
+    minAmountOutRaw: 31_200_000_000_000_000_000n,
+    curveRouteParams: curveQuote.curveRouteParams,
+  });
+  assert.equal(curveEncoded.ok, true);
+  assert.equal(curveEncoded.calldata.slice(0, 10), '0xc872a3c5');
+
+  const patchOffset = (calldata: string, byteOffset: number, newAmount: bigint): string => {
+    const wordHex = newAmount.toString(16).padStart(64, '0');
+    const hexPos = 2 + byteOffset * 2;
+    return calldata.slice(0, hexPos) + wordHex + calldata.slice(hexPos + 64);
+  };
+  const patchedAmount = 250_000_000n;
+
+  const balPatched = SWAP_ROUTER_INTERFACES.balancerVaultIface.decodeFunctionData(
+    'swap',
+    patchOffset(balEncoded.calldata, 356, patchedAmount)
+  );
+  assert.equal(balPatched[0].amount, patchedAmount);
+  assert.equal(balPatched[2], 31_000_000_000_000_000_000n);
+
+  const curvePatched = SWAP_ROUTER_INTERFACES.curveRouterNgIface.decodeFunctionData(
+    'exchange',
+    patchOffset(curveEncoded.calldata, 1156, patchedAmount)
+  );
+  assert.equal(curvePatched[2], patchedAmount);
+  assert.equal(curvePatched[3], 31_200_000_000_000_000_000n);
+  assert.equal(curvePatched[5], executor);
+
+  // Per-chain Simulation vs Live Executor Address Books
+  const simEth = createSimulatedExecutorAddress({ chainId: 'ethereum' });
+  const simArb = createSimulatedExecutorAddress({ chainId: 'arbitrum' });
+  assert.ok(ethers.isAddress(simEth.contractAddress));
+  assert.notEqual(simEth.contractAddress, DEAD_BURN_ADDRESS);
+  assert.notEqual(simEth.contractAddress, simArb.contractAddress);
+
+  const liveArb = '0x2222222222222222222222222222222222222222';
+  const simBook = sanitizeAddressBook({ ethereum: simEth.contractAddress, arbitrum: simArb.contractAddress });
+  const liveBook = sanitizeAddressBook({ arbitrum: liveArb });
+
+  assert.equal(
+    resolveChainExecutorAddress({
+      chainId: 'arbitrum',
+      executionMode: 'simulation',
+      simAddresses: simBook,
+      liveAddresses: liveBook,
+    }),
+    simArb.contractAddress
+  );
+  assert.equal(
+    resolveChainExecutorAddress({
+      chainId: 'arbitrum',
+      executionMode: 'live',
+      simAddresses: simBook,
+      liveAddresses: liveBook,
+    }),
+    liveArb
+  );
+  assert.equal(
+    resolveChainExecutorAddress({
+      chainId: 'ethereum',
+      executionMode: 'live',
+      simAddresses: simBook,
+      liveAddresses: liveBook,
+    }),
+    DEAD_BURN_ADDRESS
+  );
+
+  // Environment variable executor addresses + fallback precedence
+  const envFallbackAddr = '0x3333333333333333333333333333333333333333';
+  const envBook = readEnvExecutorAddresses({
+    EXECUTOR_ADDRESS_ETHEREUM: '0xb9842f2d8e195498aa3da0a317325397dbd9c93',
+    EXECUTOR_ADDRESS_BASE: envFallbackAddr,
+    EXECUTOR_ADDRESS_ARBITRUM: '',
+    EXECUTOR_ADDRESS_OPTIMISM: DEAD_BURN_ADDRESS,
+  });
+  assert.equal(envBook.ethereum, '0xb9842f2d8e195498aa3da0a317325397dbd9c93');
+  assert.equal(envBook.base, envFallbackAddr);
+  assert.equal(envBook.arbitrum, undefined);
+  assert.equal(envBook.optimism, undefined);
+
+  assert.equal(
+    resolveChainExecutorAddress({
+      chainId: 'base',
+      executionMode: 'live',
+      simAddresses: simBook,
+      liveAddresses: liveBook,
+      envAddresses: envBook,
+    }),
+    envFallbackAddr
+  );
+  // Explicit local override still takes precedence over env fallback
+  assert.equal(
+    resolveChainExecutorAddress({
+      chainId: 'arbitrum',
+      executionMode: 'live',
+      simAddresses: simBook,
+      liveAddresses: liveBook,
+      envAddresses: { arbitrum: envFallbackAddr },
+    }),
+    liveArb
+  );
+});
+
+test('Profit Sweep Encoders: encodes sweepToken and sweepETH calldata cleanly and rejects zero addresses', () => {
+  const tokenAddr = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+  const recipientAddr = '0x742d35Cc6634C0532925a3b844Bc454e4438f44e';
+
+  const sweepTokenData = encodeSweepToken(tokenAddr, recipientAddr);
+  const decodedToken = flashExecutorInterface.decodeFunctionData('sweepToken', sweepTokenData);
+  assert.equal(decodedToken[0], tokenAddr);
+  assert.equal(decodedToken[1], recipientAddr);
+
+  const sweepEthData = encodeSweepETH(recipientAddr);
+  const decodedEth = flashExecutorInterface.decodeFunctionData('sweepETH', sweepEthData);
+  assert.equal(decodedEth[0], recipientAddr);
+
+  assert.throws(() => encodeSweepToken(ethers.ZeroAddress, recipientAddr), /Invalid or zero ERC-20/);
+  assert.throws(() => encodeSweepToken(tokenAddr, ethers.ZeroAddress), /Invalid or zero recipient/);
+  assert.throws(() => encodeSweepETH(ethers.ZeroAddress), /Invalid or zero recipient/);
+});
+
+test('Flashbots Protect Integration: resolves mainnet/sepolia RPC targets, validates raw tx & hash inputs, and preserves policy/key guardrails', () => {
+  const fastMainnet = resolveFlashbotsRpcTarget('flashbots_fast', 1);
+  assert.equal(fastMainnet?.rpcUrl, 'https://rpc.flashbots.net/fast');
+  assert.equal(fastMainnet?.protectStatusBaseUrl, 'https://protect.flashbots.net/tx');
+
+  const stdMainnet = resolveFlashbotsRpcTarget('flashbots', 1);
+  assert.equal(stdMainnet?.rpcUrl, 'https://rpc.flashbots.net');
+
+  const mevBlocker = resolveFlashbotsRpcTarget('mev_blocker', 1);
+  assert.equal(mevBlocker?.rpcUrl, 'https://rpc.mevblocker.io/noreverts');
+  assert.equal(mevBlocker?.protectStatusBaseUrl, null);
+
+  const sepolia = resolveFlashbotsRpcTarget('flashbots_fast', 11155111);
+  assert.equal(sepolia?.rpcUrl, 'https://rpc-sepolia.flashbots.net');
+  assert.equal(sepolia?.protectStatusBaseUrl, 'https://protect-sepolia.flashbots.net/tx');
+
+  assert.equal(resolveFlashbotsRpcTarget('public_mempool', 1), null);
+  assert.equal(resolveFlashbotsRpcTarget('flashbots_fast', 42161), null);
+
+  assert.equal(isFlashbotsMode('flashbots_fast'), true);
+  assert.equal(isFlashbotsMode('flashbots'), true);
+  assert.equal(isFlashbotsMode('mev_blocker'), false);
+  assert.equal(formatMevProtectionLabel('flashbots_fast'), 'Flashbots Protect Fast');
+
+  const sampleHash = `0x${'ab'.repeat(32)}`;
+  assert.equal(isValidTxHash(sampleHash), true);
+  assert.equal(isValidTxHash('0x1234'), false);
+  assert.equal(
+    getFlashbotsProtectTxUrl(sampleHash, 1),
+    `https://protect.flashbots.net/tx/${sampleHash}`
+  );
+  assert.equal(
+    getFlashbotsProtectTxUrl(sampleHash, 11155111),
+    `https://protect-sepolia.flashbots.net/tx/${sampleHash}`
+  );
+
+  // Raw signed tx hex validation: even length >= 32 bytes, 0x-prefixed
+  assert.equal(isValidSignedRawTxHex(`0x02f8${'11'.repeat(40)}`), true);
+  assert.equal(isValidSignedRawTxHex(`0x02f8${'11'.repeat(40)}a`), false); // odd length
+  assert.equal(isValidSignedRawTxHex('0x1234'), false);
+  assert.equal(isValidSignedRawTxHex('not-hex'), false);
+
+  // Confirm server.ts enforces LIVE_EXECUTION_ENABLED & rejects public_mempool on /api/flashbots/send-raw
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /app\.post\('\/api\/flashbots\/send-raw'/);
+  assert.match(serverSrc, /if\s*\(!policy\.liveExecutionEnabled\)/);
+  assert.match(serverSrc, /if\s*\(mode\s*===\s*'public_mempool'\)/);
+  assert.doesNotMatch(serverSrc, /new\s+ethers\.Wallet\s*\(/);
+});
+
+test('Block Age Validation & Live Net-Profit Gate: filters stale blocks (>2) and blocks unprofitable live broadcasts', () => {
+  assert.equal(MAX_OPPORTUNITY_BLOCK_AGE, 2);
+
+  // Fresh opportunity: blockAge === 2 passes
+  const freshEval = evaluateOpportunityBlockAge(
+    {
+      chainId: 'ethereum',
+      blockNumber: 21000000,
+      liquidityBlockHeight: 21000000,
+    },
+    { ethereum: 21000002 }
+  );
+  assert.equal(freshEval.currentBlock, 21000002);
+  assert.equal(freshEval.liquidityBlockHeight, 21000000);
+  assert.equal(freshEval.blockAge, 2);
+  assert.equal(freshEval.isStale, false);
+
+  // Stale opportunity: blockAge === 3 (> 2) is marked stale
+  const staleEval = evaluateOpportunityBlockAge(
+    {
+      chainId: 'ethereum',
+      blockNumber: 21000001,
+      liquidityBlockHeight: 21000000,
+    },
+    { ethereum: 21000003 }
+  );
+  assert.equal(staleEval.currentBlock, 21000003);
+  assert.equal(staleEval.blockAge, 3);
+  assert.equal(staleEval.isStale, true);
+
+  // Profit gate passes only when pre-gas edge > estimatedGasCost + slippageBuffer
+  const passingGate = evaluateLiveProfitGate({
+    grossSpreadUsd: 180,
+    dexFeeUsd: 20,
+    flashLoanFeeUsd: 10,
+    mevBribeUsd: 5,
+    estimatedGasCostUsd: 18,
+    borrowUsd: 10_000,
+    slippageBps: 50, // $50 slippage buffer -> threshold $68 < $145 pre-gas edge
+  });
+  assert.equal(passingGate.passed, true);
+  assert.equal(passingGate.expectedProfitBeforeGasUsd, 145);
+  assert.equal(passingGate.requiredThresholdUsd, 68);
+  assert.equal(passingGate.expectedNetProfitUsd, 127);
+
+  // Profit gate blocks when gas + slippage buffer exceeds pre-gas edge
+  const blockedGate = evaluateLiveProfitGate({
+    grossSpreadUsd: 80,
+    dexFeeUsd: 20,
+    flashLoanFeeUsd: 10,
+    mevBribeUsd: 0,
+    estimatedGasCostUsd: 15,
+    borrowUsd: 10_000,
+    slippageBps: 50, // $50 slippage buffer -> threshold $65 > $50 pre-gas edge
+  });
+  assert.equal(blockedGate.passed, false);
+  assert.equal(blockedGate.requiredThresholdUsd, 65);
+  assert.match(blockedGate.reason, /Profit gate blocked broadcast/);
+});
+
+test('Live Mode Safety Gates: kill switch, loss cap, gas ceiling, and zero silent fallback to paper_dry_run', async () => {
+  const prevEnv = process.env.LIVE_EXECUTION_ENABLED;
+  try {
+    process.env.LIVE_EXECUTION_ENABLED = 'true';
+    const validExecutor = '0x4444444444444444444444444444444444444444';
+
+    // 1) Emergency Pause / Kill Switch blocks live execution immediately
+    await assert.rejects(
+      () =>
+        executeArbitrageTransaction({
+          chainId: 'arbitrum',
+          chainIdNum: 42161,
+          targetContract: validExecutor,
+          calldataHex: '0x12345678',
+          maxFeePerGasGwei: 0.1,
+          maxPriorityFeeGwei: 0.01,
+          estimatedGasUnits: 340000,
+          dryRunOnly: false,
+          emergencyPaused: true,
+        }),
+      /Emergency Pause \/ Kill Switch/i
+    );
+
+    // 2) Daily Live Loss Limit blocks live execution when breached
+    await assert.rejects(
+      () =>
+        executeArbitrageTransaction({
+          chainId: 'arbitrum',
+          chainIdNum: 42161,
+          targetContract: validExecutor,
+          calldataHex: '0x12345678',
+          maxFeePerGasGwei: 0.1,
+          maxPriorityFeeGwei: 0.01,
+          estimatedGasUnits: 340000,
+          dryRunOnly: false,
+          dailyLossLimitUsd: 100,
+          todayLiveLossUsd: 120,
+        }),
+      /Daily Live Loss Limit/i
+    );
+
+    // 3) Max Gas ceiling blocks live execution before signing
+    await assert.rejects(
+      () =>
+        executeArbitrageTransaction({
+          chainId: 'ethereum',
+          chainIdNum: 1,
+          targetContract: validExecutor,
+          calldataHex: '0x12345678',
+          maxFeePerGasGwei: 85,
+          maxPriorityFeeGwei: 2,
+          estimatedGasUnits: 340000,
+          dryRunOnly: false,
+          maxGasGwei: 40,
+        }),
+      /exceeds configured Max Gas ceiling/i
+    );
+
+    // 4) Missing wallet on live path throws instead of silently returning paper_dry_run
+    await assert.rejects(
+      () =>
+        executeArbitrageTransaction({
+          chainId: 'arbitrum',
+          chainIdNum: 42161,
+          targetContract: validExecutor,
+          calldataHex: '0x12345678',
+          maxFeePerGasGwei: 0.1,
+          maxPriorityFeeGwei: 0.01,
+          estimatedGasUnits: 340000,
+          dryRunOnly: false,
+        }),
+      /Connect MetaMask/i
+    );
+
+    // Confirm wallet.ts runs eth_getCode + eth_syncing pre-flight and blocks onchain (never silent paper_dry_run)
+    const walletSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/wallet.ts'), 'utf8');
+    assert.match(walletSrc, /getCode\(to\)/);
+    assert.match(walletSrc, /eth_syncing/);
+    assert.match(walletSrc, /Blocked Live broadcast/);
+  } finally {
+    if (prevEnv === undefined) delete process.env.LIVE_EXECUTION_ENABLED;
+    else process.env.LIVE_EXECUTION_ENABLED = prevEnv;
+  }
+});
+
+test('Batch Multi-Call Execute: encodes executeBatchFlashArbitrage, rejects pool/chain conflicts, and auto-selects disjoint routes', () => {
+  const weth = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
+  const usdc = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+  const wbtc = ethers.getAddress('0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f');
+  const arb = '0x912CE59144191C1204E64559FE8253a0e49E6548';
+  const buyRouter = '0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506';
+  const sellRouter = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
+
+  const batchCalldata = encodeExecuteBatchFlashArbitrage([
+    {
+      lender: 'balancer_v2',
+      asset: weth,
+      quoteAsset: usdc,
+      amount: ethers.parseEther('5'),
+      buyRouter,
+      sellRouter,
+      buyCalldata: '0x1234',
+      sellCalldata: '0x5678',
+      minProfit: ethers.parseEther('0.01'),
+      expectedPool: '0xBA12222222228d8Ba445958a75a0704d566BF2C8',
+    },
+    {
+      lender: 'aave_v3',
+      asset: wbtc,
+      quoteAsset: usdc,
+      amount: 50_000_000n,
+      buyRouter,
+      sellRouter,
+      buyCalldata: '0xabcd',
+      sellCalldata: '0xef01',
+      minProfit: 10_000n,
+      expectedPool: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+    },
+  ]);
+
+  const decodedBatch = flashExecutorInterface.decodeFunctionData(
+    'executeBatchFlashArbitrage',
+    batchCalldata
+  );
+  assert.equal(decodedBatch[0].length, 2);
+  assert.equal(decodedBatch[0][0].asset, weth);
+  assert.equal(decodedBatch[0][1].asset, wbtc);
+  assert.throws(() => encodeExecuteBatchFlashArbitrage([]), /between 1 and 10/);
+
+  const mkOpp = (overrides: Partial<ArbitrageOpportunity>): ArbitrageOpportunity => ({
+    id: 'opp-1',
+    chainId: 'arbitrum',
+    chainIdNum: 42161,
+    chainName: 'Arbitrum One',
+    pair: 'WETH/USDC',
+    baseSymbol: 'WETH',
+    quoteSymbol: 'USDC',
+    baseAddress: weth,
+    quoteAddress: usdc,
+    buyDex: 'Camelot V3',
+    sellDex: 'Uniswap V3',
+    buyPairAddress: '0x1111111111111111111111111111111111111111',
+    sellPairAddress: '0x2222222222222222222222222222222222222222',
+    buyPriceUsd: 3000,
+    sellPriceUsd: 3015,
+    grossSpreadBps: 50,
+    optimalBorrowUsd: 15_000,
+    flashLoanProvider: 'balancer_v2',
+    flashLoanFeeBps: 0,
+    flashLoanFeeUsd: 0,
+    dexFeesUsd: 12,
+    slippageImpactUsd: 3,
+    estGasUsd: 0.08,
+    netProfitUsd: 35,
+    netRoiBps: 23.3,
+    buyLiquidityUsd: 400_000,
+    sellLiquidityUsd: 500_000,
+    volume24hUsd: 2_000_000,
+    status: 'estimated_profitable',
+    blockNumber: 280000100,
+    liquidityBlockHeight: 280000100,
+    detectedAt: Date.now(),
+    dataSource: 'live_dex',
+    safetyNotes: [],
+    ...overrides,
+  });
+
+  const leadOpp = mkOpp({ id: 'lead' });
+  const sharedPoolOpp = mkOpp({
+    id: 'shared-pool',
+    pair: 'ARB/USDC',
+    baseSymbol: 'ARB',
+    baseAddress: arb,
+    buyPairAddress: '0x2222222222222222222222222222222222222222', // collides with lead's sellPairAddress
+    sellPairAddress: '0x3333333333333333333333333333333333333333',
+    netProfitUsd: 42,
+  });
+  const differentChainOpp = mkOpp({
+    id: 'diff-chain',
+    chainId: 'base',
+    chainIdNum: 8453,
+    chainName: 'Base',
+    buyPairAddress: '0x4444444444444444444444444444444444444444',
+    sellPairAddress: '0x5555555555555555555555555555555555555555',
+    netProfitUsd: 50,
+  });
+  const staleOpp = mkOpp({
+    id: 'stale',
+    pair: 'WBTC/USDC',
+    baseSymbol: 'WBTC',
+    baseAddress: wbtc,
+    buyPairAddress: '0x6666666666666666666666666666666666666666',
+    sellPairAddress: '0x7777777777777777777777777777777777777777',
+    liquidityBlockHeight: 280000095,
+    netProfitUsd: 60,
+  });
+  const disjointOpp = mkOpp({
+    id: 'disjoint',
+    pair: 'WBTC/USDC',
+    baseSymbol: 'WBTC',
+    baseAddress: wbtc,
+    buyDex: 'SushiSwap V3',
+    sellDex: 'Balancer V2',
+    buyPairAddress: '0x8888888888888888888888888888888888888888',
+    sellPairAddress: '0x9999999999999999999999999999999999999999',
+    netProfitUsd: 28,
+  });
+
+  const liveHeads = { arbitrum: 280000101, base: 22000100 };
+  assert.equal(
+    detectBatchOpportunityConflict(sharedPoolOpp, [leadOpp], liveHeads).reason,
+    'shared_pool'
+  );
+  assert.equal(
+    detectBatchOpportunityConflict(differentChainOpp, [leadOpp], liveHeads).reason,
+    'different_chain'
+  );
+  assert.equal(
+    detectBatchOpportunityConflict(staleOpp, [leadOpp], liveHeads).reason,
+    'stale_block'
+  );
+  assert.equal(
+    detectBatchOpportunityConflict(disjointOpp, [leadOpp], liveHeads).conflict,
+    false
+  );
+
+  assert.equal(validateNonConflictingBatch([leadOpp, disjointOpp], liveHeads).valid, true);
+  assert.equal(validateNonConflictingBatch([leadOpp, sharedPoolOpp], liveHeads).valid, false);
+
+  const autoPicked = selectNonConflictingBatch(
+    [leadOpp, sharedPoolOpp, differentChainOpp, staleOpp, disjointOpp],
+    { preferredChainId: 'arbitrum', liveBlocksByChain: liveHeads, maxItems: 4 }
+  );
+  // sharedPoolOpp ($42) is picked first on Arbitrum, then disjointOpp ($28); leadOpp conflicts on pool 0x2222...
+  assert.deepEqual(
+    autoPicked.map((o) => o.id),
+    ['shared-pool', 'disjoint']
+  );
+
+  // Confirm server.ts protects /api/batch-simulate with Firebase auth
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /app\.post\('\/api\/batch-simulate',\s*requireFirebaseAuth/);
+});
+
+test('Performance Chart Analytics: computes daily PnL, Win/Loss ratio, historical gas spend, and mode scopes accurately', () => {
+  const day0 = Date.UTC(2026, 11, 7, 10, 0, 0); // Dec 7 12:00 CAT
+  const day1 = day0 - 86_400_000; // Dec 6
+  const day2 = day0 - 2 * 86_400_000; // Dec 5
+
+  const baseRecord = (
+    overrides: Partial<ContractExecutionRecord>
+  ): ContractExecutionRecord => ({
+    id: 'exec-base',
+    chainId: 'arbitrum',
+    chainIdNum: 42161,
+    chainName: 'Arbitrum One',
+    pair: 'WETH/USDC',
+    route: 'Camelot -> Uniswap',
+    flashLoanProvider: 'balancer_v2',
+    targetContract: '0x1111111111111111111111111111111111111111',
+    calldataHex: '0x',
+    borrowUsd: 10_000,
+    expectedNetProfitUsd: 25,
+    feesAndGasUsd: 1.5,
+    gasPaidUsd: 1.5,
+    estimatedGasUnits: 250_000,
+    maxFeePerGasGwei: 0.1,
+    maxPriorityFeeGwei: 0.01,
+    status: 'confirmed',
+    mode: 'onchain',
+    detail: 'Executed',
+    createdAt: day0,
+    executedAt: day0,
+    ...overrides,
+  });
+
+  const sample: ContractExecutionRecord[] = [
+    baseRecord({
+      id: 't1',
+      status: 'confirmed',
+      mode: 'onchain',
+      isDryRun: false,
+      expectedNetProfitUsd: 40,
+      netPnlUsd: 40,
+      gasPaidUsd: 2.5,
+      executedAt: day2,
+    }),
+    baseRecord({
+      id: 't2',
+      status: 'failed',
+      mode: 'onchain',
+      isDryRun: false,
+      expectedNetProfitUsd: 15,
+      netPnlUsd: -3.2,
+      gasPaidUsd: 3.2,
+      feesAndGasUsd: 3.2,
+      executedAt: day2 + 3_600_000,
+    }),
+    baseRecord({
+      id: 't3',
+      status: 'dry_run',
+      mode: 'paper_dry_run',
+      isDryRun: true,
+      expectedNetProfitUsd: 22.5,
+      netPnlUsd: 22.5,
+      gasPaidUsd: 0.8,
+      feesAndGasUsd: 0.8,
+      executedAt: day1,
+    }),
+    baseRecord({
+      id: 't4',
+      status: 'confirmed',
+      mode: 'onchain',
+      isDryRun: false,
+      expectedNetProfitUsd: 18.5,
+      netPnlUsd: 18.5,
+      gasPaidUsd: 1.1,
+      executedAt: day0,
+    }),
+    // Waiting records must be excluded from settled metrics
+    baseRecord({
+      id: 't5-pending',
+      status: 'waiting',
+      mode: 'queued',
+      expectedNetProfitUsd: 999,
+      gasPaidUsd: 50,
+      executedAt: null,
+      createdAt: day0,
+    }),
+  ];
+
+  const allSeries = buildDailyPerformanceSeries({
+    executions: sample,
+    timeframe: '7d',
+    scope: 'all',
+    nowMs: day0,
+  });
+
+  assert.equal(allSeries.points.length, 7);
+  assert.equal(allSeries.totalTrades, 4);
+  assert.equal(allSeries.totalWins, 3);
+  assert.equal(allSeries.totalLosses, 1);
+  assert.equal(allSeries.overallWinRatePct, 75);
+  assert.equal(allSeries.winLossRatioLabel, '3.00:1');
+  assert.equal(allSeries.totalNetPnlUsd, 77.8); // 40 - 3.2 + 22.5 + 18.5
+  assert.equal(allSeries.totalGasSpendUsd, 7.6); // 2.5 + 3.2 + 0.8 + 1.1
+  assert.equal(allSeries.activeDays, 3);
+  assert.equal(allSeries.bestDay?.pnlUsd, 36.8); // Dec 5: 40 - 3.2
+
+  const day2Point = allSeries.points.find((p) => p.dateKey === toLocalDateKey(day2));
+  assert.ok(day2Point);
+  assert.equal(day2Point.winCount, 1);
+  assert.equal(day2Point.lossCount, 1);
+  assert.equal(day2Point.winRatePct, 50);
+  assert.equal(day2Point.gasSpendUsd, 5.7);
+
+  const liveOnly = buildDailyPerformanceSeries({
+    executions: sample,
+    timeframe: '7d',
+    scope: 'live',
+    nowMs: day0,
+  });
+  assert.equal(liveOnly.totalTrades, 3);
+  assert.equal(liveOnly.totalNetPnlUsd, 55.3); // 40 - 3.2 + 18.5
+  assert.equal(liveOnly.totalGasSpendUsd, 6.8);
+
+  const dryRunOnly = buildDailyPerformanceSeries({
+    executions: sample,
+    timeframe: '7d',
+    scope: 'dry_run',
+    nowMs: day0,
+  });
+  assert.equal(dryRunOnly.totalTrades, 1);
+  assert.equal(dryRunOnly.totalWins, 1);
+  assert.equal(dryRunOnly.overallWinRatePct, 100);
+  assert.equal(dryRunOnly.totalNetPnlUsd, 22.5);
+  assert.equal(dryRunOnly.totalGasSpendUsd, 0.8);
+});
+
+
+
+
+
+
+
+
+

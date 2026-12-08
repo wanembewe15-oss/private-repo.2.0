@@ -1,0 +1,838 @@
+import { Fragment, useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowRight,
+  Award,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  ExternalLink,
+  History,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  XCircle,
+} from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type {
+  ChainKey,
+  ContractExecutionRecord,
+  DryRunLedgerSummary,
+  RealtimeWalletBalance,
+} from '../types/arbitrage.ts';
+import { toLocalDateKey, type WalletBalanceSnapshot } from '../lib/executionAnalytics.ts';
+import { formatZambiaTime } from '../lib/timezone.ts';
+import type { WalletState } from '../utils/wallet.ts';
+import { ContractExecutionHistory } from './ContractExecutionHistory.tsx';
+import { PerformanceChart } from './PerformanceChart.tsx';
+import { ChainIcon, PairIcons } from './TerminalBadges.tsx';
+
+interface MyTradesTabProps {
+  executions: ContractExecutionRecord[];
+  dryRunLedger: DryRunLedgerSummary;
+  loading: boolean;
+  wallet: WalletState;
+  liveBalance?: RealtimeWalletBalance | null;
+  walletBalanceHistory?: WalletBalanceSnapshot[];
+  executorAddress: string;
+  getExecutorAddress?: (chainId: ChainKey) => string;
+  liveExecutionEnabled?: boolean;
+  serverLiveAllowed?: boolean;
+  executionMode?: 'simulation' | 'live';
+  onChangeExecutionMode?: (mode: 'simulation' | 'live') => void;
+  onConnectWallet: () => Promise<void>;
+  onRefresh: () => Promise<void>;
+  onCreateExecution: (
+    payload: Omit<ContractExecutionRecord, 'id' | 'chainIdNum' | 'chainName' | 'createdAt' | 'executedAt'>
+  ) => Promise<void>;
+  onUpdateExecution: (id: string, patch: Partial<ContractExecutionRecord>) => Promise<void>;
+  onDeleteExecution: (id: string) => Promise<void>;
+  onClearHistory: () => Promise<void>;
+  onUpdateDryRunLedger: (opts: { startingBalanceUsd?: number; resetBaseline?: boolean }) => Promise<void>;
+  onWalletExecuted?: () => void;
+  onGoToFeed: () => void;
+  customPrivateRpcUrls?: Partial<Record<ChainKey, string>>;
+  emergencyPaused?: boolean;
+  maxGasGwei?: number | null;
+  dailyLossLimitUsd?: number | null;
+  todayLiveLossUsd?: number;
+}
+
+type TradeStatusFilter = 'all' | 'success' | 'failed' | 'pending';
+
+interface TodayChartPoint {
+  time: string;
+  pnlUsd: number;
+  pair: string;
+  deltaUsd: number;
+}
+
+function getNormalizedStatus(item: ContractExecutionRecord): 'success' | 'failed' | 'pending' {
+  if (item.status === 'failed') return 'failed';
+  if (item.status === 'waiting') return 'pending';
+  return 'success';
+}
+
+function parsePairSymbols(pair: string): [string, string] {
+  const parts = pair.split('/').map((s) => s.trim());
+  return [parts[0] || 'WETH', parts[1] || 'USDC'];
+}
+
+export function MyTradesTab({
+  executions,
+  dryRunLedger,
+  loading,
+  wallet,
+  liveBalance,
+  walletBalanceHistory,
+  executorAddress,
+  getExecutorAddress,
+  liveExecutionEnabled,
+  serverLiveAllowed,
+  executionMode,
+  onChangeExecutionMode,
+  onConnectWallet,
+  onRefresh,
+  onCreateExecution,
+  onUpdateExecution,
+  onDeleteExecution,
+  onClearHistory,
+  onUpdateDryRunLedger,
+  onWalletExecuted,
+  onGoToFeed,
+  customPrivateRpcUrls = {},
+  emergencyPaused = false,
+  maxGasGwei = null,
+  dailyLossLimitUsd = null,
+  todayLiveLossUsd = 0,
+}: MyTradesTabProps) {
+  const [viewMode, setViewMode] = useState<'today' | 'full_ledger'>('today');
+  const [statusFilter, setStatusFilter] = useState<TradeStatusFilter>('all');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState<boolean>(false);
+  const [clearing, setClearing] = useState<boolean>(false);
+
+  const todayKey = toLocalDateKey(Date.now());
+
+  const todayStats = useMemo(() => {
+    const todayItems = executions
+      .filter((item) => {
+        const ts = item.executedAt ?? item.createdAt;
+        return toLocalDateKey(ts) === todayKey;
+      })
+      .sort((a, b) => (a.executedAt ?? a.createdAt) - (b.executedAt ?? b.createdAt));
+
+    const settledToday = todayItems.filter((i) => i.status !== 'waiting');
+    const successToday = settledToday.filter(
+      (i) => i.status === 'confirmed' || i.status === 'dry_run'
+    );
+
+    const totalPnlTodayUsd = settledToday.reduce((acc, item) => {
+      if (item.status === 'confirmed' || item.status === 'dry_run') {
+        return acc + item.expectedNetProfitUsd;
+      }
+      if (item.status === 'failed' && typeof item.feesAndGasUsd === 'number') {
+        return acc - Math.min(item.feesAndGasUsd, 5);
+      }
+      return acc;
+    }, 0);
+
+    const successRatePct =
+      settledToday.length > 0
+        ? Math.round((successToday.length / settledToday.length) * 100)
+        : 0;
+
+    return {
+      todayItems,
+      totalTradesToday: todayItems.length,
+      totalPnlTodayUsd: Number(totalPnlTodayUsd.toFixed(2)),
+      successRatePct,
+    };
+  }, [executions, todayKey]);
+
+  const chartData = useMemo<TodayChartPoint[]>(() => {
+    const settled = todayStats.todayItems.filter((i) => i.status !== 'waiting');
+    const points: TodayChartPoint[] = [
+      {
+        time: 'Start',
+        pnlUsd: 0,
+        pair: 'Opening Balance',
+        deltaUsd: 0,
+      },
+    ];
+    let cumulative = 0;
+    for (const item of settled) {
+      const delta =
+        item.status === 'failed'
+          ? -(typeof item.feesAndGasUsd === 'number' ? Math.min(item.feesAndGasUsd, 5) : 0)
+          : item.expectedNetProfitUsd;
+      cumulative = Number((cumulative + delta).toFixed(2));
+      const ts = item.executedAt ?? item.createdAt;
+      points.push({
+        time: formatZambiaTime(ts, { includeSeconds: false }),
+        pnlUsd: cumulative,
+        pair: item.pair,
+        deltaUsd: Number(delta.toFixed(2)),
+      });
+    }
+    if (points.length === 1) {
+      points.push({
+        time: formatZambiaTime(Date.now(), { includeSeconds: false }),
+        pnlUsd: 0,
+        pair: 'Now',
+        deltaUsd: 0,
+      });
+    }
+    return points;
+  }, [todayStats.todayItems]);
+
+  const filteredTrades = useMemo(() => {
+    return executions
+      .filter((item) => {
+        if (statusFilter === 'all') return true;
+        return getNormalizedStatus(item) === statusFilter;
+      })
+      .sort((a, b) => (b.executedAt ?? b.createdAt) - (a.executedAt ?? a.createdAt));
+  }, [executions, statusFilter]);
+
+  const handleCopy = async (id: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1600);
+    } catch {
+      // ignore clipboard restriction
+    }
+  };
+
+  const handleConfirmClear = async () => {
+    setClearing(true);
+    try {
+      await onClearHistory();
+      setConfirmClear(false);
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const pnlUp = todayStats.totalPnlTodayUsd >= 0;
+  const strokeColor = pnlUp ? '#10B981' : '#EF4444';
+
+  if (viewMode === 'full_ledger') {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setViewMode('today')}
+              className="px-3 py-1.5 text-xs font-medium rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            >
+              My Trades Summary
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('full_ledger')}
+              className="px-3 py-1.5 text-xs font-semibold rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm cursor-pointer"
+            >
+              Full Ledger &amp; Heatmap
+            </button>
+          </div>
+        </div>
+
+        <ContractExecutionHistory
+          executions={executions}
+          dryRunLedger={dryRunLedger}
+          loading={loading}
+          wallet={wallet}
+          liveBalance={liveBalance}
+          walletBalanceHistory={walletBalanceHistory}
+          executorAddress={executorAddress}
+          getExecutorAddress={getExecutorAddress}
+          liveExecutionEnabled={liveExecutionEnabled}
+          serverLiveAllowed={serverLiveAllowed}
+          executionMode={executionMode}
+          onChangeExecutionMode={onChangeExecutionMode}
+          onConnectWallet={onConnectWallet}
+          onRefresh={onRefresh}
+          onCreateExecution={onCreateExecution}
+          onUpdateExecution={onUpdateExecution}
+          onDeleteExecution={onDeleteExecution}
+          onUpdateDryRunLedger={onUpdateDryRunLedger}
+          onWalletExecuted={onWalletExecuted}
+          customPrivateRpcUrls={customPrivateRpcUrls}
+          emergencyPaused={emergencyPaused}
+          maxGasGwei={maxGasGwei}
+          dailyLossLimitUsd={dailyLossLimitUsd}
+          todayLiveLossUsd={todayLiveLossUsd}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Header + View Switcher + Clear History */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setViewMode('today')}
+            className="px-3 py-1.5 text-xs font-semibold rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm cursor-pointer"
+          >
+            My Trades Summary
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('full_ledger')}
+            className="px-3 py-1.5 text-xs font-medium rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+          >
+            Full Ledger &amp; Heatmap
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {executions.length > 0 && (
+            confirmClear ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={() => void handleConfirmClear()}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-500 disabled:opacity-50 cursor-pointer"
+                >
+                  {clearing ? 'Clearing...' : 'Confirm Clear'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-600 dark:text-slate-300 hover:text-red-500 hover:border-red-500/40 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear History</span>
+              </button>
+            )
+          )}
+        </div>
+      </div>
+
+      {/* 1. TOP SUMMARY ROW: 3 Cards (Total P&L Today | Total Trades | Success Rate) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div
+          className={`rounded-xl border bg-white dark:bg-[#111724] p-4 ${
+            pnlUp
+              ? 'border-emerald-500/40 shadow-[0_0_24px_-8px_rgba(16,185,129,0.28)]'
+              : 'border-red-500/40 shadow-[0_0_24px_-8px_rgba(239,68,68,0.25)]'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>Total P&amp;L Today</span>
+            {pnlUp ? (
+              <TrendingUp className="w-4 h-4 text-emerald-500" />
+            ) : (
+              <TrendingDown className="w-4 h-4 text-red-500" />
+            )}
+          </div>
+          <div
+            className={`mt-2 text-2xl font-bold font-mono tabular-nums ${
+              pnlUp
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            {pnlUp ? '+' : '-'}$
+            {Math.abs(todayStats.totalPnlTodayUsd).toLocaleString(undefined, {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+            Net realized &amp; dry-run P&amp;L today
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>Total Trades</span>
+            <Activity className="w-4 h-4 text-sky-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            {todayStats.totalTradesToday}
+          </div>
+          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            Today ({executions.length} all-time)
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+            <span>Success Rate</span>
+            <Award className="w-4 h-4 text-violet-500" />
+          </div>
+          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+            {todayStats.successRatePct}%
+          </div>
+          <div className="mt-2.5 h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-violet-500 transition-all duration-300"
+              style={{ width: `${todayStats.successRatePct}%` }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* 2. P&L CHART: Today's Cumulative Profit Over Time */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] p-5 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Profit Over Time Today
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Cumulative net P&amp;L across executed arbitrages today
+            </p>
+          </div>
+          <span
+            className={`text-xs font-mono font-semibold tabular-nums ${
+              pnlUp
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            {pnlUp ? '+' : '-'}${Math.abs(todayStats.totalPnlTodayUsd).toFixed(2)}
+          </span>
+        </div>
+
+        <div className="h-56 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={chartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+              <defs>
+                <linearGradient id="todayPnlGradient" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={strokeColor} stopOpacity={0.28} />
+                  <stop offset="95%" stopColor={strokeColor} stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid
+                strokeDasharray="3 3"
+                stroke="#334155"
+                strokeOpacity={0.25}
+                vertical={false}
+              />
+              <XAxis
+                dataKey="time"
+                tick={{ fontSize: 11, fill: '#94A3B8' }}
+                axisLine={false}
+                tickLine={false}
+              />
+              <YAxis
+                tickFormatter={(val: number) => `$${val}`}
+                tick={{ fontSize: 11, fill: '#94A3B8' }}
+                axisLine={false}
+                tickLine={false}
+                width={52}
+              />
+              <ReferenceLine y={0} stroke="#64748B" strokeDasharray="3 3" strokeOpacity={0.45} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: '#0D121D',
+                  borderColor: '#1E293B',
+                  borderRadius: '0.75rem',
+                  fontSize: '12px',
+                  color: '#F1F5F9',
+                }}
+                formatter={(val: unknown) => {
+                  const num = typeof val === 'number' ? val : Number(val ?? 0);
+                  return [`${num >= 0 ? '+' : '-'}$${Math.abs(num).toFixed(2)}`, 'Cumulative P&L'];
+                }}
+              />
+              <Area
+                type="monotone"
+                dataKey="pnlUsd"
+                stroke={strokeColor}
+                strokeWidth={2.5}
+                fill="url(#todayPnlGradient)"
+                activeDot={{ r: 5 }}
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      {/* 2B. PERFORMANCE CHART: Daily PnL, Win/Loss Ratio & Historical Gas Spend */}
+      <PerformanceChart
+        executions={executions}
+        loading={loading}
+        onGoToFeed={onGoToFeed}
+      />
+
+      {/* 3. TRADES TABLE + FILTERS / EMPTY STATE */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-sky-500" />
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Trade History ({filteredTrades.length})
+            </h2>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+            {(
+              [
+                ['all', 'All'],
+                ['success', 'Success'],
+                ['failed', 'Failed'],
+                ['pending', 'Pending'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  statusFilter === key
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 4. EMPTY STATE */}
+        {executions.length === 0 ? (
+          <div className="px-6 py-16 text-center space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center mx-auto text-sky-500">
+              <BarChart3 className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              No trades yet
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+              Execute your first arbitrage to see it here
+            </p>
+            <button
+              type="button"
+              onClick={onGoToFeed}
+              className="mt-2 inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl bg-gradient-to-r from-sky-600 to-violet-600 hover:from-sky-500 hover:to-violet-500 text-white shadow-md cursor-pointer"
+            >
+              <span>Go to Arbitrage Feed</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : filteredTrades.length === 0 ? (
+          <div className="px-6 py-12 text-center space-y-2">
+            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+              No {statusFilter} trades found.
+            </p>
+            <button
+              type="button"
+              onClick={() => setStatusFilter('all')}
+              className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+            >
+              Show all trades
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-4">Time</th>
+                    <th className="py-2.5 px-3">Pair</th>
+                    <th className="py-2.5 px-3">Route</th>
+                    <th className="py-2.5 px-3 text-right">Amount</th>
+                    <th className="py-2.5 px-3 text-right">Profit / Loss</th>
+                    <th className="py-2.5 px-3 text-right">Gas Cost</th>
+                    <th className="py-2.5 px-4 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
+                  {filteredTrades.map((item) => {
+                    const normStatus = getNormalizedStatus(item);
+                    const isExpanded = expandedId === item.id;
+                    const [baseSym, quoteSym] = parsePairSymbols(item.pair);
+                    const ts = item.executedAt ?? item.createdAt;
+                    const pnlPos = item.expectedNetProfitUsd >= 0;
+                    const gasUsd = typeof item.feesAndGasUsd === 'number' ? item.feesAndGasUsd : 0;
+                    const hasTxHash =
+                      Boolean(item.txHash) &&
+                      item.txHash !==
+                        '0x0000000000000000000000000000000000000000000000000000000000000000';
+
+                    return (
+                      <Fragment key={item.id}>
+                        <tr
+                          onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                          className={`cursor-pointer transition-colors ${
+                            isExpanded
+                              ? 'bg-sky-50/70 dark:bg-sky-950/20'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          }`}
+                        >
+                          <td className="py-3 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {formatZambiaTime(ts, { includeSeconds: true })}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
+                              <PairIcons baseSymbol={baseSym} quoteSymbol={quoteSym} size="xs" />
+                              <span>{item.pair}</span>
+                              <ChainIcon chainId={item.chainId} size="xs" />
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                                  item.mode === 'onchain'
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                                    : item.mode === 'queued'
+                                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-500'
+                                      : 'border-sky-500/40 bg-sky-500/10 text-sky-500'
+                                }`}
+                              >
+                                {item.mode === 'onchain'
+                                  ? 'LIVE'
+                                  : item.mode === 'queued'
+                                    ? 'QUEUED'
+                                    : 'SIM'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {item.route}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                            ${item.borrowUsd.toLocaleString()}
+                          </td>
+                          <td
+                            className={`py-3 px-3 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${
+                              pnlPos
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {pnlPos ? '+' : '-'}${Math.abs(item.netPnlUsd ?? item.expectedNetProfitUsd).toFixed(2)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            ${(item.gasPaidUsd ?? gasUsd).toFixed(2)}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            {normStatus === 'success' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold text-[11px]">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{item.mode === 'onchain' ? 'Live Confirmed' : 'Sim Passed'}</span>
+                              </span>
+                            )}
+                            {normStatus === 'failed' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400 font-semibold text-[11px]">
+                                <XCircle className="w-3 h-3" />
+                                <span>Failed</span>
+                              </span>
+                            )}
+                            {normStatus === 'pending' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-400 font-semibold text-[11px]">
+                                <Clock className="w-3 h-3" />
+                                <span>Pending</span>
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+
+                        {isExpanded && (
+                          <tr className="bg-slate-50/80 dark:bg-[#0B0F17]">
+                            <td colSpan={7} className="px-4 py-3 text-xs space-y-2">
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="text-slate-600 dark:text-slate-300">
+                                    {item.detail}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    <span>Mode: {item.mode}</span>
+                                    {item.blockNumber ? (
+                                      <span>Block #{item.blockNumber.toLocaleString()}</span>
+                                    ) : null}
+                                    {typeof item.blockAgeAtExecution === 'number' && (
+                                      <span>Block Age: {item.blockAgeAtExecution} blk</span>
+                                    )}
+                                    {typeof item.gasPaidUsd === 'number' && (
+                                      <span>Gas Paid: ${item.gasPaidUsd.toFixed(4)}</span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-3 shrink-0">
+                                  {item.explorerUrl && (
+                                    <a
+                                      href={item.explorerUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                                    >
+                                      <span>Explorer</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => void onDeleteExecution(item.id)}
+                                    className="inline-flex items-center gap-1 text-red-500 hover:underline cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Delete</span>
+                                  </button>
+                                </div>
+                              </div>
+                              {hasTxHash && item.txHash && (
+                                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] px-3 py-1.5 font-mono text-[11px]">
+                                  <span className="text-slate-700 dark:text-slate-200 truncate">
+                                    Tx Hash: {item.txHash}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopy(item.id, item.txHash!)}
+                                    className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 hover:underline shrink-0 cursor-pointer"
+                                  >
+                                    {copiedId === item.id ? (
+                                      <Check className="w-3 h-3" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                    <span>{copiedId === item.id ? 'Copied' : 'Copy'}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Stacked Cards */}
+            <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+              {filteredTrades.map((item) => {
+                const normStatus = getNormalizedStatus(item);
+                const isExpanded = expandedId === item.id;
+                const [baseSym, quoteSym] = parsePairSymbols(item.pair);
+                const ts = item.executedAt ?? item.createdAt;
+                const pnlPos = item.expectedNetProfitUsd >= 0;
+                const gasUsd = typeof item.feesAndGasUsd === 'number' ? item.feesAndGasUsd : 0;
+                const hasTxHash =
+                  Boolean(item.txHash) &&
+                  item.txHash !==
+                    '0x0000000000000000000000000000000000000000000000000000000000000000';
+
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => setExpandedId(isExpanded ? null : item.id)}
+                    className="p-4 space-y-2.5 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <PairIcons baseSymbol={baseSym} quoteSymbol={quoteSym} size="sm" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-semibold text-sm text-slate-900 dark:text-slate-100">
+                            <span>{item.pair}</span>
+                            <ChainIcon chainId={item.chainId} size="xs" />
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {formatZambiaTime(ts, { includeSeconds: true })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right">
+                        <div
+                          className={`text-sm font-bold font-mono tabular-nums ${
+                            pnlPos
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {pnlPos ? '+' : '-'}${Math.abs(item.expectedNetProfitUsd).toFixed(2)}
+                        </div>
+                        {normStatus === 'success' && (
+                          <span className="text-[10px] font-semibold text-emerald-500">Success</span>
+                        )}
+                        {normStatus === 'failed' && (
+                          <span className="text-[10px] font-semibold text-red-500">Failed</span>
+                        )}
+                        {normStatus === 'pending' && (
+                          <span className="text-[10px] font-semibold text-amber-500">Pending</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span className="truncate">{item.route}</span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        ${item.borrowUsd.toLocaleString()} · Gas ${gasUsd.toFixed(2)}
+                      </span>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                        <p className="text-slate-600 dark:text-slate-300">{item.detail}</p>
+                        {hasTxHash && item.txHash && (
+                          <div className="flex items-center justify-between gap-2 rounded bg-slate-100 dark:bg-[#0B0F17] px-2.5 py-1.5 font-mono text-[11px]">
+                            <span className="truncate">{item.txHash}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCopy(item.id, item.txHash!);
+                              }}
+                              className="text-sky-500 font-sans font-medium shrink-0"
+                            >
+                              {copiedId === item.id ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                        )}
+                        {item.explorerUrl && (
+                          <a
+                            href={item.explorerUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 text-sky-500 font-medium"
+                          >
+                            <span>View on Explorer</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

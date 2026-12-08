@@ -1,0 +1,1196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flash Loan Live Chains</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Stage 1 build: foundation fixes (block pinning, address sanity checks, RPC health, no assumed lender fee). */
+:root {
+  --bg: #f3f6f9; --surface: #ffffff; --surface-2: #eaeff4; --line: #d6dee6;
+  --fg: #12202c; --muted: #566878; --accent: #1c5fd4; --accent-soft: #dce8fb;
+  --good: #137a47; --good-soft: #dcf3e6; --warn: #9a6200; --warn-soft: #fbefd3; --bad: #b3261e; --bad-soft: #fbe3e0;
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --shadow: 0 8px 28px rgba(16, 35, 52, .06);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d141b; --surface: #141d26; --surface-2: #1b2631; --line: #27343f;
+    --fg: #e5ecf2; --muted: #93a4b3; --accent: #6ea4ff; --accent-soft: #1a2d4d;
+    --good: #4cc38a; --good-soft: #14352a; --warn: #e5b04a; --warn-soft: #3a2f14; --bad: #ff8077; --bad-soft: #3d1d1b;
+    --shadow: 0 8px 28px rgba(0, 0, 0, .18);
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.55 var(--font-body);
+  padding-block: 28px 48px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.wrap { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+h1, h2 { font-family: var(--font-display); margin: 0; text-wrap: balance; }
+h1 { font-size: 30px; line-height: 1.1; letter-spacing: -0.01em; }
+h2 { font-size: 17px; font-weight: 600; }
+.lede { color: var(--muted); margin: 8px 0 0; max-width: 64ch; }
+.label { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 20px; min-width: 0; box-shadow: var(--shadow); }
+header { padding: 8px 2px 4px; }
+header h1 { font-size: clamp(27px, 5vw, 38px); letter-spacing: -.035em; }
+.kicker { display:inline-flex; align-items:center; gap:7px; color:var(--good); font-size:11px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; margin-bottom:9px; }
+.kicker:before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; box-shadow:0 0 0 4px var(--good-soft); }
+
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.note { color: var(--muted); font-size: 13.5px; margin: 0 0 12px; max-width: 80ch; }
+.row { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; }
+.field { display: grid; gap: 4px; min-width: 0; }
+.field label { font-size: 13px; font-weight: 500; }
+select { font: inherit; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; min-width: 11em; max-width: 100%; min-height: 40px; }
+input[type=text], input[type=number] { font: inherit; font-variant-numeric: tabular-nums; color: var(--fg); background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; width: 11em; max-width: 100%; min-height: 40px; }
+input.wide { width: min(26em, 100%); }
+button { font: inherit; font-size: 13px; font-weight: 700; border-radius: 8px; padding: 10px 15px; min-height:40px; cursor: pointer; border: 1px solid var(--accent); background: var(--accent); color: white; transition:transform .15s ease, opacity .15s ease; }
+button:hover { transform:translateY(-1px); }
+button:disabled { opacity:.55; cursor:wait; transform:none; }
+button.ghost { background: var(--surface-2); border-color: var(--line); color: var(--fg); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.check { display: flex; align-items: center; gap: 6px; font-size: 13px; padding-bottom: 8px; }
+.status { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 14px; font-size: 13px; color: var(--muted); }
+.status b { color: var(--fg); font-variant-numeric: tabular-nums; font-weight: 600; }
+.err { color: var(--bad); font-weight: 500; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 600px; }
+th { text-align: left; font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+td { padding: 9px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+td a { color: var(--accent); text-decoration: none; }
+td a:hover { text-decoration: underline; }
+tr.lo td.d { color: var(--good); font-weight: 600; }
+tr.hi td.d { color: var(--warn); font-weight: 600; }
+td.na { color: var(--muted); font-style: italic; }
+.s-ok { color: var(--good); font-weight: 600; }
+.s-bad { color: var(--bad); font-weight: 600; }
+.s-warn { color: var(--warn); font-weight: 600; }
+.verdict { border-radius: 11px; padding: 16px 18px; display: grid; gap: 5px; margin: 16px 0; border:1px solid transparent; }
+.verdict .tag { font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; font-weight: 700; }
+.verdict .big { font-family: var(--font-display); font-size: 28px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.verdict p { margin: 0; font-size: 14px; color: var(--fg); }
+.verdict.good { background: var(--good-soft); color: var(--good); }
+.verdict.warn { background: var(--warn-soft); color: var(--warn); }
+.verdict.bad { background: var(--bad-soft); color: var(--bad); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
+.stat { display: grid; gap: 2px; min-width: 0; }
+.stat b { font-family: var(--font-display); font-size: 18px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.chartbox { overflow-x: auto; }
+svg { display: block; width: 100%; min-width: 520px; height: auto; }
+svg text { fill: var(--muted); font-family: var(--font-body); font-size: 11px; }
+svg .grid { stroke: var(--line); }
+svg .zero { stroke: var(--fg); opacity: 0.55; }
+svg .curve { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
+svg .zone { fill: var(--bad); opacity: 0.08; }
+svg .mark { stroke: var(--fg); stroke-dasharray: 3 3; opacity: 0.6; }
+svg .dot { fill: var(--good); stroke: var(--surface); stroke-width: 2; }
+svg text.you { fill: var(--fg); font-weight: 600; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px; }
+.notes p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+.notes strong { color: var(--fg); font-weight: 600; }
+.guide { display:grid; gap:12px; }
+.guide ol { margin:0; padding-left:22px; display:grid; gap:9px; }
+.guide li { padding-left:3px; }
+.guide code, .note code { overflow-wrap:anywhere; background:var(--surface-2); padding:2px 5px; border-radius:5px; }
+.required { color:var(--bad); font-weight:800; }
+.chain-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:10px; }
+.chain-chip { border:1px solid var(--line); border-radius:9px; padding:10px; background:var(--surface-2); }
+.chain-chip b { display:block; }
+.chain-chip small { color:var(--muted); }
+#dex-results button { min-height:30px; padding:5px 8px; font-size:11px; }
+#dex-results td { font-size:12px; }
+#dex-results a { white-space:nowrap; }
+.subhead { margin: 16px 0 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.chips button { min-height: 32px; padding: 5px 10px; font-size: 12px; }
+.mini { font-size: 11px; color: var(--muted); display: block; font-weight: 400; }
+@media (max-width: 640px) {
+  body { padding:16px 12px 32px; }
+  .wrap { gap:14px; }
+  .panel { padding:15px; border-radius:12px; }
+  .row { align-items:stretch; gap:11px; }
+  .field { flex:1 1 145px; }
+  .field select, .field input { width:100%; min-width:0; }
+  .field:has(input.wide) { flex-basis:100%; }
+  .check { padding:4px 0; }
+  #refresh { width:100%; }
+  .stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .stat b { font-size:16px; }
+  td, th { padding:8px 6px; }
+  .verdict .big { font-size:25px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="kicker">On-chain market monitor · Read only · Stage 3 build</div>
+    <h1>Flash Loan Arbitrage Monitor</h1>
+    <p class="lede">Scan ERC-20 markets across multiple DEXes and chains, discover tokens by name, symbol or contract, compare live liquidity and inspect a conservative on-chain route model. Market discovery is broader than the on-chain calculator: only configured EVM networks can feed the calculator.</p>
+  </header>
+
+  <section class="panel" aria-labelledby="t-h">
+    <div class="head"><h2 id="t-h">Chain and token</h2><span class="label" id="tok-badge"></span></div>
+    <div class="row">
+      <div class="field"><label for="chain">Blockchain</label>
+        <select id="chain"></select></div>
+      <div class="field"><label for="token">Token to trade against USDC*</label>
+        <select id="token"></select></div>
+      <div class="field" id="custom-wrap" hidden><label for="custom">Token contract address*</label>
+        <input type="text" id="custom" class="wide" placeholder="0x..." autocomplete="off" spellcheck="false"></div>
+    </div>
+    <p class="note" id="chain-note" style="margin:12px 0 0"></p>
+    <p class="note" id="tok-note" style="margin:0"></p>
+  </section>
+
+  <section class="panel guide" aria-labelledby="guide-h">
+    <div class="head"><h2 id="guide-h">Quick-start guide — follow in order</h2><span class="label">* = important / must be correct</span></div>
+    <ol>
+      <li><strong>Choose the blockchain*</strong> from the first dropdown. The network must be EVM-compatible and the selected RPC must report the same chain ID.</li>
+      <li><strong>Choose a token*</strong> from the token list. To scan another ERC-20, select “Other token”, paste its contract address for the selected chain, then leave the field to load its symbol and decimals.</li>
+      <li><strong>Check the quote asset*</strong>. This monitor compares token pools against the configured USDC contract on the selected network. BNB Chain currently uses Binance-Peg USDC; bridged or pegged variants are not interchangeable with Circle-native USDC.</li>
+      <li><strong>Set a reliable RPC*</strong> if public nodes fail or rate-limit you. Paste an HTTPS JSON-RPC endpoint in Connection. Never paste a wallet seed phrase or private key. The RPC health table shows which nodes answered and how fast.</li>
+      <li><strong>Read the address check*</strong>. The configured contract addresses are checked on-chain for code and token decimals. This proves a contract exists at that address, not that it is the official deployment. Compare each address with the project's official documentation.</li>
+      <li><strong>Use Global token &amp; DEX discovery</strong> to search a token across indexed markets. The stablecoin buttons search by symbol only: symbols are not unique and fake tokens copy them, so match the contract address with the issuer&rsquo;s documentation*. Use the filters to hide thin pools. The Risk column is a partial market-data score, not a safety guarantee. A result on an unsupported chain is for research only.</li>
+      <li><strong>Press Refresh now</strong>. Wait for a block number and pool rows. “Not available” means that particular pool/fee tier was not found or could not be read; it does not prove that the token has no market. All pool reads in one refresh target the same block where the node allows it; the status line says when they did not.</li>
+      <li><strong>Review depth and price differences*</strong>. Ignore thin pools. A displayed spread is not executable profit. For v3 pools press <em>Load exact v3 depth</em> so the calculator walks the real tick ranges; without it v3 depth is only a local approximation. The Model column shows which method each pool uses.</li>
+      <li><strong>Read the opportunity scanner</strong>. It ranks every buy/sell pool pair at your loan size and itemises DEX fees, price impact, lender fee, gas and slippage. A route is only called <em>Potentially profitable (model only)</em> when every cost is known, the swap stays inside the loaded depth data and the result is positive. That still is not a simulation of the real transaction.</li>
+      <li><strong>Enter the lender fee*</strong> (no default is assumed) and set loan size and gas units. Confirm the actual lender, fee, route, gas and L2 data-posting cost independently. Until the fee is entered the calculator shows a result before lender fee only and no net figure.</li>
+    </ol>
+    <p class="note"><span class="required">*</span> Required checks. This is a read-only research monitor, not a flash-loan executor. A positive model result is not a trade signal.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="s-h">
+    <div class="head"><h2 id="s-h">Connection</h2><span class="label" id="live-badge">Not started</span></div>
+    <div class="row">
+      <div class="field"><label for="rpc">Your RPC URL (optional; recommended if public node fails)</label><input type="text" id="rpc" class="wide" placeholder="Leave empty to use free public nodes for this chain" autocomplete="off" spellcheck="false"></div>
+      <label class="check"><input type="checkbox" id="auto" checked> Refresh every 15 seconds</label>
+      <button type="button" id="refresh">Refresh now</button>
+    </div>
+    <div class="status" id="status" aria-live="polite"></div>
+    <h3 class="label subhead">RPC health (this session)</h3>
+    <div class="tablewrap"><table style="min-width:480px">
+      <thead><tr><th scope="col">Endpoint</th><th scope="col">OK</th><th scope="col">Failed</th><th scope="col">Last latency</th><th scope="col">Last error</th></tr></thead>
+      <tbody id="rpc-health"><tr><td colspan="5" class="na">No requests yet.</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel" aria-labelledby="reg-h">
+    <div class="head"><h2 id="reg-h">Configured address check</h2><span class="label">On-chain sanity check · not official verification</span></div>
+    <p class="note">For the selected chain, each configured address is checked for contract code, and the USDC quote token is checked for the expected decimals. A pass means a contract exists there. It does <strong>not</strong> prove it is the official deployment, so compare each address with the official docs* before relying on it.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th scope="col">Item</th><th scope="col">Address</th><th scope="col">On-chain check</th><th scope="col">Official verification</th></tr></thead>
+      <tbody id="registry"><tr><td colspan="4" class="na">Runs after the first successful refresh.</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel" aria-labelledby="p-h">
+    <div class="head"><h2 id="p-h">Token/USDC pools</h2><span class="label">Read from the blockchain</span></div>
+    <p class="note">Uniswap v2-style (Uniswap, SushiSwap, QuickSwap, PancakeSwap) and v3-style (Uniswap, PancakeSwap) pools that pair the token with USDC. Curve, Balancer, Aerodrome/Velodrome and Uniswap v4 use different designs and are not read. Pools that do not exist for this token show as not available.</p>
+    <div class="row" style="margin:0 0 12px"><button type="button" class="ghost" id="exact-load">Load exact v3 depth (tick data)</button><span class="note" id="exact-status" style="margin:0;flex:1 1 260px">Optional. Reads each v3 pool's tick map in batched RPC calls so the calculator can walk real liquidity ranges instead of the approximation.</span></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th scope="col">Pool</th><th scope="col">Fee</th><th scope="col">Price (USDC)</th><th scope="col">USDC depth</th><th scope="col">Vs cheapest</th><th scope="col">Contract</th><th scope="col">Model</th></tr></thead>
+        <tbody id="pools"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="scan-h">
+    <div class="head"><h2 id="scan-h">Opportunity scanner</h2><span class="label">All pool pairs · model only</span></div>
+    <p class="note">Every ordered buy/sell pair of the pools above is priced at the loan size set in the calculator. Costs are itemised so you can see what removes the gap. Rows whose lender fee, gas or L2 fee is missing show no net figure. Best size sweeps $500 to $5M and ignores sizes that leave the loaded depth data.</p>
+    <div class="row">
+      <div class="field"><label for="f-depth">Min pool depth (USDC)</label><input type="number" id="f-depth" min="0" step="1000" value="10000"></div>
+      <div class="field"><label for="f-net">Min net profit (USD)</label><input type="number" id="f-net" step="1" placeholder="any"></div>
+      <div class="field"><label for="f-roi">Min net return (%)</label><input type="number" id="f-roi" step="0.01" placeholder="any"></div>
+      <div class="field"><label for="f-impact">Max price impact (%)</label><input type="number" id="f-impact" min="0" step="0.1" placeholder="any"></div>
+      <div class="field"><label for="f-show">Show</label><select id="f-show"><option value="all">All routes</option><option value="profit">Potentially profitable only</option></select></div>
+      <button type="button" class="ghost" id="csv">Export CSV</button>
+    </div>
+    <p class="note" id="scan-note" style="margin:12px 0" aria-live="polite"></p>
+    <div class="tablewrap"><table style="min-width:980px">
+      <thead><tr><th>Route (buy → sell)</th><th>Gap</th><th>Gross</th><th>DEX fees</th><th>Price impact</th><th>Lender fee</th><th>Gas + L2</th><th>Slippage</th><th>Net</th><th>Net ÷ loan</th><th>Best size</th><th>Status</th></tr></thead>
+      <tbody id="scan-body"><tr><td colspan="12" class="na">Waiting for pool data.</td></tr></tbody>
+    </table></div>
+    <p class="note" style="margin-top:10px">Gross is the frictionless spot gap on the loan size. Gross − DEX fees − price impact − lender fee − slippage − gas − L2 fee = net. Net ÷ loan uses the loan size as the basis; a flash loan needs no capital, so this is not a return on money you hold.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="discover-h">
+    <div class="head"><h2 id="discover-h">Global token &amp; DEX discovery</h2><span class="label">External market data · read only</span></div>
+    <p class="note">Search by token name, symbol or contract address. Results can include EVM and non-EVM markets. This is market discovery, not proof that a route is executable or that the displayed pools can be flash-borrowed against.</p>
+    <div class="row">
+      <div class="field" style="flex:1 1 240px"><label for="dex-query">Token search*</label><input id="dex-query" class="wide" type="text" placeholder="e.g. WETH, USDC, SOL or token address" autocomplete="off" spellcheck="false"></div>
+      <button type="button" id="dex-search">Search tokens</button>
+      <button type="button" class="ghost" id="dex-current">Discover selected token markets</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div class="field"><label for="dex-net">Network filter</label><select id="dex-net"><option value="all">All networks</option><option value="selected">Selected chain only</option></select></div>
+      <div class="field"><label for="dex-minliq">Min liquidity (USD)</label><input type="number" id="dex-minliq" min="0" step="1000" value="10000"></div>
+    </div>
+    <p class="label" style="margin:14px 0 4px">Stablecoin discovery (search by symbol, then verify the address*)</p>
+    <div class="chips" id="stable-chips"></div>
+    <p class="note" id="dex-status" aria-live="polite">Search results are ranked by liquidity where available. Verify contract addresses independently before using a token.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Token / pair</th><th>Network</th><th>DEX</th><th>Price USD</th><th>Liquidity USD</th><th>24h volume</th><th>Market</th><th>Risk (partial)</th></tr></thead>
+      <tbody id="dex-results"><tr><td colspan="8" class="na">Search for a token to discover markets.</td></tr></tbody>
+    </table></div>
+    <p class="note">* Token search is powered by DEX Screener's public market-data API. Search results can contain fake tokens with familiar symbols. Match the full contract address and chain, and inspect liquidity, volume and pool age before trusting a result.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="lender-h">
+    <div class="head"><h2 id="lender-h">Flash-loan lender verification</h2><span class="label">Must verify per chain and asset · live checks arrive in Stage 4</span></div>
+    <p class="note">A price gap is not a flash loan. The monitor does not claim that a lender has liquidity for the selected asset. Aave V3 offers <code>flashLoanSimple()</code> for a single reserve, but the reserve must be enabled and have sufficient available liquidity; the current premium must be read from the live deployment. <strong>Lender status for every provider is currently UNVERIFIED.</strong></p>
+    <div class="notes">
+      <div><strong>Aave V3</strong><p>Check the official deployment for the exact network, the reserve's borrowing/flash-loan configuration, available liquidity and live premium.</p><p><a href="https://aave.com/docs/aave-v3/guides/flash-loans" target="_blank" rel="noopener">Aave flash-loan guide</a></p></div>
+      <div><strong>Balancer</strong><p>Check the deployed Vault, supported assets, available pool liquidity and current protocol conditions. Do not assume every chain has the same deployment.</p><p><a href="https://docs.balancer.fi/" target="_blank" rel="noopener">Balancer documentation</a></p></div>
+      <div><strong>Uniswap V3</strong><p>Pool liquidity is not itself a generic flash-loan quote. Verify the exact pool, token, callback path and fee mechanics before modelling it as a lender.</p><p><a href="https://developers.uniswap.org/docs/protocols/v3/concepts/flash" target="_blank" rel="noopener">Uniswap V3 flash documentation</a></p></div>
+    </div>
+    <p class="note" style="margin-top:12px"><span class="required">*</span> Before trusting a lender, record its chain ID, contract address, asset, available liquidity, current fee/premium, and block number. If any item is missing, mark lender status <strong>UNVERIFIED</strong> and do not include it as a confirmed cost assumption.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="c-h">
+    <div class="head"><h2 id="c-h">Arbitrage profitability</h2><span class="label">Modelled best route</span></div>
+    <div class="row">
+      <div class="field"><label for="loan">Loan size (USDC)</label><input type="number" id="loan" min="500" step="500" value="10000"></div>
+      <div class="field"><label for="lfee">Flash loan fee (%)* required</label><input type="number" id="lfee" min="0" step="0.01" placeholder="enter verified fee"></div>
+      <div class="field"><label for="gasu">Gas units (assumption)</label><input type="number" id="gasu" min="0" step="10000" value="450000"></div>
+      <div class="field"><label for="l2fee">L2 data fee (USD)* layer 2s only</label><input type="number" id="l2fee" min="0" step="0.01" placeholder="required on layer 2"></div>
+      <div class="field"><label for="slip">Slippage buffer (%) optional</label><input type="number" id="slip" min="0" step="0.05" placeholder="none applied"></div>
+    </div>
+    <p class="note" style="margin:10px 0 0">No lender fee is assumed. Enter the fee read from the lender's live deployment*. Gas units are a rough placeholder until the simulation stage measures them. On layer 2 chains the data-posting fee is not read from the chain, so you must enter it* or net profit stays unconfirmed. The slippage buffer is an optional safety haircut on sale proceeds; blank means none is applied.</p>
+    <div class="verdict" id="verdict"></div>
+    <div class="stats" id="stats"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="g-h">
+    <div class="head"><h2 id="g-h">Result by loan size</h2><span class="label">Best pair at each size</span></div>
+    <div class="chartbox"><svg id="chart" viewBox="0 0 680 280" role="img" aria-label="Modelled result in dollars against flash loan size"></svg></div>
+    <p class="note" id="legend" style="margin-top:10px"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="coverage-h">
+    <div class="head"><h2 id="coverage-h">Network and currency coverage</h2><span class="label">EVM mainnets only</span></div>
+    <p class="note">The on-chain selector includes 15 EVM networks with configured USDC quote tokens and Uniswap v3 factories. Global DEX discovery can show markets on additional networks, including non-EVM chains, where DEX Screener has data. Circle-native USDC is used where issued; BNB Chain uses a pegged USDC representation. The global discovery feed is not a complete chain index. Solana, Sui and other non-EVM markets may appear there, but they are not supported by the EVM calculator or RPC scanner. The custom-token field accepts ERC-20 addresses on the currently selected network; it does not automatically discover every token in existence.</p>
+    <div class="chain-grid" id="coverage-list">
+      <div class="chain-chip"><b>Core configured networks</b><small>Ethereum · Arbitrum · Base · Polygon · BNB Chain · Optimism</small></div>
+      <div class="chain-chip"><b>Additional configured networks</b><small>Avalanche · Celo · Linea · zkSync Era · Sonic · Unichain · World Chain · X Layer · Ink</small></div>
+    </div>
+    <p class="note" style="margin-top:12px">Network contracts and native USDC addresses are configured per network; independently verify addresses against official deployment documentation before use. Public RPC availability can change. Some networks may show no pools until liquidity exists for the selected token.</p>
+  </section>
+
+  <section class="panel">
+    <div class="notes">
+      <div><strong>Read-only monitor</strong><p>This page reads public on-chain data. It does not connect a wallet, request a signature, borrow funds or submit transactions.</p></div>
+      <div><strong>Model limitations</strong><p>V3 depth is a local virtual-liquidity estimate, not total pool TVL. Large trades can cross liquidity ranges. The model does not include MEV, competing bots, transfer taxes, rebasing tokens or execution delay. L2 data-posting fees may be omitted.</p></div>
+      <div><strong>Execution is not guaranteed</strong><p>A positive estimate is not a confirmed arbitrage. Actual flash-loan availability, lender fees, route execution, gas and transaction ordering must be verified before any trade.</p></div>
+      <div><strong>RPC privacy</strong><p>A custom RPC URL is used by this browser to query the selected chain. Avoid pasting an endpoint containing credentials you do not want exposed in the page or browser environment.</p></div>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var T = function (sym, addr, dec) { return { sym: sym, addr: addr, dec: dec }; };
+  var UNI3 = '0x1f98431c8ad98523631ae4a59f267346ea31f984';
+  var L2NOTE = 'This is a layer 2. Gas looks very low here, but the real fee also includes a charge for posting data to Ethereum, which this page does not include.';
+  var CHAINS = {
+    ethereum: { id: 1, name: 'Ethereum', explorer: 'https://etherscan.io/address/',
+      rpcs: ['https://ethereum-rpc.publicnode.com', 'https://eth.llamarpc.com', 'https://1rpc.io/eth'],
+      usdc: { addr: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', dec: 6 }, v3: UNI3,
+      v2: [{ name: 'Uniswap v2', addr: '0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f', fee: 0.003 }, { name: 'SushiSwap', addr: '0xc0aee478e3658e2610c5f7a4a2e1777ce9e4f2ac', fee: 0.003 }],
+      note: 'Gas costs are usually highest on this chain.',
+      wnative: T('ETH (WETH)', '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', 18),
+      presets: [T('ETH (WETH)', '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', 18), T('WBTC', '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', 8), T('LINK', '0x514910771af9ca656af840dff83e8264ecf986ca', 18), T('UNI', '0x1f9840a85d5af5bf1d1762f925bdaddc4201f984', 18), T('AAVE', '0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9', 18), T('MKR', '0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2', 18), T('LDO', '0x5a98fcbea516cf06857215779fd812ca3bef1b32', 18), T('CRV', '0xd533a949740bb3306d119cc777fa900ba034cd52', 18), T('SHIB', '0x95ad61b0a150d79219dcf64e1e6cc01f0b64c4ce', 18), T('PEPE', '0x6982508145454ce325ddbe47a25d4ec3d2311933', 18), T('DAI', '0x6b175474e89094c44da98b954eedeac495271d0f', 18), T('USDT', '0xdac17f958d2ee523a2206206994597c13d831ec7', 6)] },
+    arbitrum: { id: 42161, name: 'Arbitrum', explorer: 'https://arbiscan.io/address/',
+      rpcs: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc', 'https://1rpc.io/arb'],
+      usdc: { addr: '0xaf88d065e77c8cc2239327c5edb3a432268e5831', dec: 6 }, v3: UNI3,
+      v2: [{ name: 'SushiSwap', addr: '0xc35dadb65012ec5796536bd9864ed8773abc74c4', fee: 0.003 }],
+      note: L2NOTE,
+      wnative: T('ETH (WETH)', '0x82af49447d8a07e3bd95bd0d56f35241523fbab1', 18),
+      presets: [T('ETH (WETH)', '0x82af49447d8a07e3bd95bd0d56f35241523fbab1', 18), T('WBTC', '0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f', 8), T('ARB', '0x912ce59144191c1204e64559fe8253a0e49e6548', 18), T('LINK', '0xf97f4df75117a78c1a5a0dbb814af92458539fb4', 18), T('GMX', '0xfc5a1a6eb076a2c7ad06ed22c90d7e710e35ad0a', 18), T('USDT', '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9', 6)] },
+    base: { id: 8453, name: 'Base', explorer: 'https://basescan.org/address/',
+      rpcs: ['https://base-rpc.publicnode.com', 'https://mainnet.base.org', 'https://1rpc.io/base'],
+      usdc: { addr: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', dec: 6 }, v3: '0x33128a8fc17869897dce68ed026d694621f6fdfd',
+      v2: [{ name: 'Uniswap v2', addr: '0x8909dc15e40173ff4699343b6eb8132c65e18ec6', fee: 0.003 }, { name: 'SushiSwap', addr: '0x71524b4f93c58fcbf659783284e38825f0622859', fee: 0.003 }],
+      note: L2NOTE,
+      wnative: T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18),
+      presets: [T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18), T('cbBTC', '0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf', 8), T('AERO', '0x940181a94a35a4569e4529a3cdfb74e38fd98631', 18), T('cbETH', '0x2ae3f1ec7f1f5012cfeab0185bfc7aa3cf0dec22', 18), T('DEGEN', '0x4ed4e862860bed51a9570b96d89af5e1b0efefed', 18)] },
+    polygon: { id: 137, name: 'Polygon', explorer: 'https://polygonscan.com/address/',
+      rpcs: ['https://polygon-bor-rpc.publicnode.com', 'https://polygon-rpc.com', 'https://1rpc.io/matic'],
+      usdc: { addr: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359', dec: 6 }, v3: UNI3,
+      v2: [{ name: 'SushiSwap', addr: '0xc35dadb65012ec5796536bd9864ed8773abc74c4', fee: 0.003 }, { name: 'QuickSwap', addr: '0x5757371414417b8c6caad45baef941abc7d3ab32', fee: 0.003 }],
+      note: 'Gas is paid in POL. The page converts it to dollars with the chain\'s own POL price.',
+      wnative: T('POL (WPOL)', '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270', 18),
+      presets: [T('POL (WPOL)', '0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270', 18), T('WETH', '0x7ceb23fd6bc0add59e62ac25578270cff1b9f619', 18), T('WBTC', '0x1bfd67037b42cf73acf2047067bd4f2c47d9bfd6', 8), T('LINK', '0xb0897686c545045afc77cf20ec7a532e3120e0f1', 18), T('AAVE', '0xd6df932a45c0f255f85145f286ea0b292b21c90b', 18)] },
+    bnb: { id: 56, name: 'BNB Chain', explorer: 'https://bscscan.com/address/',
+      rpcs: ['https://bsc-rpc.publicnode.com', 'https://bsc-dataseed.binance.org', 'https://1rpc.io/bnb'],
+      usdc: { addr: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d', dec: 18 }, v3: '0xdb1d10011ad0ff90774d0c6bb92e5c5c8b4461f7',
+      v2: [{ name: 'PancakeSwap v2', addr: '0xca143ce32fe78f1f7019d7d551a6402fc5350c73', fee: 0.0025 }, { name: 'Uniswap v2', addr: '0x8909dc15e40173ff4699343b6eb8132c65e18ec6', fee: 0.003 }],
+      note: 'Gas is paid in BNB. The configured 18-decimal USDC quote token is Binance-Peg USDC, not Circle-native USDC. PancakeSwap v3 is read (address unverified*). Pancake factory addresses are configured, not independently verified.',
+      wnative: T('BNB (WBNB)', '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c', 18),
+      presets: [T('BNB (WBNB)', '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c', 18), T('BTCB', '0x7130d2a12b9bcbfae4f2634d864a1ee1ce3ead9c', 18), T('ETH', '0x2170ed0880ac9a755fd29b2688956bd959f933f8', 18), T('CAKE', '0x0e09fabb73bd3ade0a17ecc321fd13a19e81ce82', 18), T('USDT', '0x55d398326f99059ff775485246999027b3197955', 18)] },
+    optimism: { id: 10, name: 'Optimism', explorer: 'https://optimistic.etherscan.io/address/',
+      rpcs: ['https://optimism-rpc.publicnode.com', 'https://mainnet.optimism.io', 'https://1rpc.io/op'],
+      usdc: { addr: '0x0b2c639c533813f4aa9d7837caf62653d097ff85', dec: 6 }, v3: UNI3,
+      v2: [],
+      note: L2NOTE + ' Only Uniswap v3 pools are read here.',
+      wnative: T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18),
+      presets: [T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18), T('OP', '0x4200000000000000000000000000000000000042', 18), T('WBTC', '0x68f180fcce6836688e9084f035309e29bf0a2095', 8), T('LINK', '0x350a791bfc2c21f9ed5d10980dad2e2638ffa7f6', 18), T('wstETH', '0x1f32b1c2345538c0c6f582fcb022739c4a194ebb', 18)] },
+    avalanche: { id: 43114, name: 'Avalanche C-Chain', explorer: 'https://snowtrace.io/address/',
+      rpcs: ['https://api.avax.network/ext/bc/C/rpc', 'https://avalanche-c-chain-rpc.publicnode.com'],
+      usdc: { addr: '0xb97ef9ef8734c71904d8002f8b6bc66dd9c48a6e', dec: 6 }, v3: '0x740b1c1de25031c31ff4fc9a62f554a55cdc1bad', v2: [],
+      note: 'Native Circle USDC on Avalanche C-Chain. Uniswap v3 pools only in this monitor; gas is paid in AVAX.',
+      wnative: T('AVAX (WAVAX)', '0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7', 18),
+      presets: [T('AVAX (WAVAX)', '0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7', 18), T('WETH.e', '0x49d5c2bdffac6ce2bfdb6640f4f80f226bc10bab', 18)] },
+    celo: { id: 42220, name: 'Celo', explorer: 'https://celoscan.io/address/',
+      rpcs: ['https://forno.celo.org', 'https://celo.drpc.org'],
+      usdc: { addr: '0xceba9300f2b948710d2653dd7b07f33a8b32118c', dec: 6 }, v3: '0xafe208a311b21f13ef87e33a90049fc17a7acdec', v2: [],
+      note: 'Native Circle USDC on Celo. Uniswap v3 pools only in this monitor. Verify gas estimates against current Celo fee rules.',
+      wnative: T('CELO', '0x471ece3750da237f93b8e339c536989b8978a438', 18),
+      presets: [T('CELO', '0x471ece3750da237f93b8e339c536989b8978a438', 18)] },
+    linea: { id: 59144, name: 'Linea', explorer: 'https://lineascan.build/address/',
+      rpcs: ['https://rpc.linea.build', 'https://linea.drpc.org'],
+      usdc: { addr: '0x176211869ca2b568f2a7d4ee941e073a821ee1ff', dec: 6 }, v3: '0x31fafd4889fa1269f7a13a66ee0fb458f27d72a9', v2: [],
+      note: L2NOTE + ' Native Circle USDC; Uniswap v3 pools only.',
+      wnative: T('ETH (WETH)', '0xe5d7c2a44ffddf6b295a15c148167daaaf5cf34f', 18),
+      presets: [T('ETH (WETH)', '0xe5d7c2a44ffddf6b295a15c148167daaaf5cf34f', 18)] },
+    zksync: { id: 324, name: 'zkSync Era', explorer: 'https://explorer.zksync.io/address/',
+      rpcs: ['https://mainnet.era.zksync.io', 'https://zksync.drpc.org'],
+      usdc: { addr: '0x1d17cbcf0d6d143135ae902365d2e5e2a16538d4', dec: 6 }, v3: '0x8fda5a7a8dca67bbcdd10f02fa0649a937215422', v2: [],
+      note: L2NOTE + ' Native Circle USDC; Uniswap v3 pools only.',
+      wnative: T('ETH (WETH)', '0x5aea5775959fbc2557cc8789bc1bf90a239d9a91', 18),
+      presets: [T('ETH (WETH)', '0x5aea5775959fbc2557cc8789bc1bf90a239d9a91', 18)] },
+    sonic: { id: 146, name: 'Sonic', explorer: 'https://sonicscan.org/address/',
+      rpcs: ['https://rpc.soniclabs.com', 'https://sonic.drpc.org'],
+      usdc: { addr: '0x29219dd400f2bf60e5a23d13be72b486d4038894', dec: 6 }, v3: '0xcb2436774c3e191c85056d248ef4260ce5f27a9d', v2: [],
+      note: 'Native Circle USDC on Sonic. Uniswap v3 pools only in this monitor.',
+      wnative: T('S (wS)', '0x039e2fb66102314ce7b64ce5ce3e5183bc94ad38', 18),
+      presets: [T('S (wS)', '0x039e2fb66102314ce7b64ce5ce3e5183bc94ad38', 18)] },
+    unichain: { id: 130, name: 'Unichain', explorer: 'https://uniscan.xyz/address/',
+      rpcs: ['https://mainnet.unichain.org', 'https://unichain.drpc.org'],
+      usdc: { addr: '0x078d782b760474a361dda0af3839290b0ef57ad6', dec: 6 }, v3: '0x1f98400000000000000000000000000000000003', v2: [],
+      note: L2NOTE + ' Native Circle USDC; Uniswap v3 pools only.',
+      wnative: T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18),
+      presets: [T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18)] },
+    world: { id: 480, name: 'World Chain', explorer: 'https://worldscan.org/address/',
+      rpcs: ['https://worldchain-mainnet.g.alchemy.com/public', 'https://worldchain.drpc.org'],
+      usdc: { addr: '0x79a02482a880bce3f13e09da970dc34db4cd24d1', dec: 6 }, v3: '0x7a5028bda40e7b173c278c5342087826455ea25a', v2: [],
+      note: L2NOTE + ' Native Circle USDC; Uniswap v3 pools only.',
+      wnative: T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18),
+      presets: [T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18)] },
+    xlayer: { id: 196, name: 'X Layer', explorer: 'https://www.oklink.com/xlayer/address/',
+      rpcs: ['https://rpc.xlayer.tech', 'https://xlayer.drpc.org'],
+      usdc: { addr: '0xb6ceceab302e2e4948951ee7843fc24e92933061', dec: 6 }, v3: '0x4b2ab38dbf28d31d467aa8993f6c2585981d6804', v2: [],
+      note: 'Native Circle USDC on X Layer. Uniswap v3 pools only. Gas-token USD conversion is not configured; net profit will remain unconfirmed.',
+      wnative: null, presets: [T('Choose Other token to paste address', '0x0000000000000000000000000000000000000000', 18)] },
+    ink: { id: 57073, name: 'Ink', explorer: 'https://explorer.inkonchain.com/address/',
+      rpcs: ['https://rpc-gel.inkonchain.com', 'https://ink.drpc.org'],
+      usdc: { addr: '0x2d270e6886d130d724215a266106e6832161eaed', dec: 6 }, v3: '0x640887a9ba3a9c53ed27d0f7e8246a4f933f3424', v2: [],
+      note: L2NOTE + ' Native Circle USDC; Uniswap v3 pools only.',
+      wnative: T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18),
+      presets: [T('ETH (WETH)', '0x4200000000000000000000000000000000000006', 18)] }
+  };
+  // Additional DEX configuration. These addresses are configured from memory of the public deployments and are NOT independently verified:
+  // the address check panel only proves code exists there. Compare with each project's official docs before relying on them.
+  var PCS3 = '0x0bfbcf9fa4f9c56b0f40a671ad40e0805a091865';
+  Object.keys(CHAINS).forEach(function (k) { CHAINS[k].v3b = []; });
+  ['ethereum', 'arbitrum', 'base', 'bnb'].forEach(function (k) { CHAINS[k].v3b.push({ name: 'PancakeSwap v3', addr: PCS3, fees: [100, 500, 2500, 10000] }); });
+  CHAINS.ethereum.v2.push({ name: 'PancakeSwap v2', addr: '0x1097053fd2ea711dad45caccc45eff7548fcb362', fee: 0.0025 });
+  CHAINS.arbitrum.v2.push({ name: 'PancakeSwap v2', addr: '0x02a84c1b3bbd7401a5f7fa98a384ebc70bb5749e', fee: 0.0025 });
+  CHAINS.base.v2.push({ name: 'PancakeSwap v2', addr: '0x02a84c1b3bbd7401a5f7fa98a384ebc70bb5749e', fee: 0.0025 });
+  var chain = CHAINS.ethereum, USDC = chain.usdc.addr, QD = chain.usdc.dec, PRESETS = chain.presets;
+  var tok = PRESETS[0];
+  var SEL = { decimals: '0x313ce567', symbol: '0x95d89b41', getReserves: '0x0902f1ac', token0: '0x0dfe1681', getPair: '0xe6a43905', getPool: '0x1698ee82', slot0: '0x3850c7bd', liquidity: '0x1a686502' };
+
+  var state = { pools: [], failed: [], ethUsd: null, gasGwei: null, block: null, pinMisses: 0, updated: null, rpcUsed: '', loading: false, error: '', registry: null };
+  var rpcIdx = 0, rpcId = 1;
+  var rpcStats = {};      // url -> { ok, fail, ms, err }
+  var regCache = {};      // chain+endpoint -> registry rows
+
+  // ---------- RPC ----------
+  function endpoints() { var c = $('rpc').value.trim(); return c ? [c] : chain.rpcs; }
+  function statFor(url) { return rpcStats[url] || (rpcStats[url] = { ok: 0, fail: 0, ms: null, err: '' }); }
+  async function rpc(method, params) {
+    var list = endpoints(), lastErr;
+    for (var k = 0; k < list.length; k++) {
+      var i = (rpcIdx + k) % list.length, url = list[i], st = statFor(url), t0 = Date.now();
+      var t;
+      try {
+        // No AbortSignal: some embedded viewers cannot pass one through. A race gives the same timeout.
+        var res = await Promise.race([
+          fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: rpcId++, method: method, params: params }) }),
+          new Promise(function (_, reject) { t = setTimeout(function () { reject(new Error('timed out')); }, 9000); })
+        ]);
+        clearTimeout(t);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var j = await res.json();
+        rpcIdx = i; state.rpcUsed = url; st.ms = Date.now() - t0;
+        if (j.error) { var er = new Error(j.error.message || 'RPC error'); er.nodeAnswered = true; throw er; }
+        st.ok++; st.err = '';
+        return j.result;
+      } catch (e) {
+        clearTimeout(t);
+        if (e && e.nodeAnswered) { st.ok++; throw e; }   // the node answered; the call itself was rejected
+        st.fail++; st.err = String(e && e.message || e); lastErr = e;
+      }
+    }
+    throw lastErr || new Error('No RPC endpoint answered');
+  }
+  // eth_call at a pinned block. If the node cannot serve that block, fall back to latest and count it so the status line can say so.
+  async function ethCall(to, data, blk) {
+    blk = blk || 'latest';
+    try { return await rpc('eth_call', [{ to: to, data: data }, blk]); }
+    catch (e) {
+      if (blk !== 'latest' && e && e.nodeAnswered && /header|block|trie|state|not found|missing|pruned|unknown/i.test(String(e.message))) {
+        state.pinMisses++;
+        return rpc('eth_call', [{ to: to, data: data }, 'latest']);
+      }
+      throw e;
+    }
+  }
+  function pad(a) { return a.toLowerCase().replace('0x', '').padStart(64, '0'); }
+  function words(hex) { var h = (hex || '0x').slice(2), out = []; for (var i = 0; i + 64 <= h.length; i += 64) out.push(BigInt('0x' + h.slice(i, i + 64))); return out; }
+  function addrFrom(hex) { return '0x' + (hex || '').slice(-40).toLowerCase(); }
+  var ZERO = '0x0000000000000000000000000000000000000000';
+
+  // ---------- Pool loaders ----------
+  async function loadV2(name, factory, t, fee, blk) {
+    var pair = addrFrom(await ethCall(factory, SEL.getPair + pad(t.addr) + pad(USDC), blk));
+    if (pair === ZERO) throw new Error('pool not found');
+    var out = await Promise.all([ethCall(pair, SEL.token0, blk), ethCall(pair, SEL.getReserves, blk)]);
+    var t0 = addrFrom(out[0]), tokenFirst = t0 === t.addr;
+    if (!tokenFirst && t0 !== USDC) throw new Error('unexpected tokens');
+    var w = words(out[1]);
+    var tokRes = Number(tokenFirst ? w[0] : w[1]) / Math.pow(10, t.dec), usdc = Number(tokenFirst ? w[1] : w[0]) / Math.pow(10, QD);
+    if (!(usdc > 0 && tokRes > 0)) throw new Error('empty pool');
+    return cpAttach({ name: name, fee: fee, price: usdc / tokRes, usdc: usdc, addr: pair }, usdc, tokRes, 'constant-product');
+  }
+  async function loadV3(name, fee, t, blk, factory) {
+    var feeHex = fee.toString(16).padStart(64, '0');
+    var pool = addrFrom(await ethCall(factory || chain.v3, SEL.getPool + pad(t.addr) + pad(USDC) + feeHex, blk));
+    if (pool === ZERO) throw new Error('pool not found');
+    var out = await Promise.all([ethCall(pool, SEL.token0, blk), ethCall(pool, SEL.slot0, blk), ethCall(pool, SEL.liquidity, blk)]);
+    var t0 = addrFrom(out[0]), tokenFirst = t0 === t.addr;
+    if (!tokenFirst && t0 !== USDC) throw new Error('unexpected tokens');
+    var sw = words(out[1]), sp = Number(sw[0]) / Math.pow(2, 96), L = Number(words(out[2])[0]), tick = Number(BigInt.asIntN(24, sw[1]));
+    if (!(sp > 0 && L > 0)) throw new Error('no liquidity near price');
+    // sqrtPrice squared = raw token1 per raw token0. Convert to USDC per token and to virtual USDC depth.
+    var raw = sp * sp, scale = Math.pow(10, t.dec) / Math.pow(10, QD), price, usdc;
+    if (tokenFirst) { price = raw * scale; usdc = L * sp / Math.pow(10, QD); }
+    else { price = scale / raw; usdc = L / sp / Math.pow(10, QD); }
+    var p3 = cpAttach({ name: name, fee: fee / 1e6, price: price, usdc: usdc, addr: pool }, usdc, usdc / price, 'v3 approx');
+    p3.v3 = { sp: sp, L: L, tick: tick, tokenFirst: tokenFirst, decT: t.dec, decQ: QD, fee: fee / 1e6, map: null };
+    return p3;
+  }
+  function hexToAscii(h) { var s = ''; for (var i = 0; i + 2 <= h.length; i += 2) { var c = parseInt(h.slice(i, i + 2), 16); if (c >= 32 && c < 127) s += String.fromCharCode(c); } return s; }
+  async function readSymbol(a) {
+    var h = (await ethCall(a, SEL.symbol)).slice(2);
+    return h.length === 64 ? hexToAscii(h) : hexToAscii(h.slice(128, 128 + parseInt(h.slice(64, 128), 16) * 2));
+  }
+  async function resolveCustom(raw) {
+    var a = raw.trim().toLowerCase();
+    if (!/^0x[0-9a-f]{40}$/.test(a) || a === ZERO) throw new Error('Enter a valid 42-character ERC-20 contract address, starting with 0x.');
+    var dec = parseInt(await ethCall(a, SEL.decimals), 16);
+    if (!(dec >= 0 && dec <= 36)) throw new Error('That address does not look like a token contract.');
+    var sym = 'TOKEN';
+    try { var s = await readSymbol(a); if (s) sym = s.slice(0, 12); } catch (e) {}
+    return { sym: sym, addr: a, dec: dec };
+  }
+
+  // Price of the chain's gas token in USDC, used to turn gas into dollars. Tries several pools until one answers.
+  async function nativeUsd(blk) {
+    var w = chain.wnative, tries = [];
+    if (!w) throw new Error('native gas-token price is not configured for this chain');
+    [500, 3000, 100, 10000].forEach(function (f) { tries.push(function () { return loadV3('ref', f, w, blk); }); });
+    chain.v2.forEach(function (d) { tries.push(function () { return loadV2('ref', d.addr, w, d.fee, blk); }); });
+    for (var i = 0; i < tries.length; i++) { try { return (await tries[i]()).price; } catch (e) { /* try the next pool */ } }
+    throw new Error('no reference price');
+  }
+
+  // ---------- Address sanity check ----------
+  async function verifyRegistry(ch) {
+    var key = ch.id + '|' + endpoints().join(',');
+    if (regCache[key]) { state.registry = regCache[key]; renderRegistry(); return; }
+    var items = [{ label: 'USDC quote token', addr: ch.usdc.addr, kind: 'token', dec: ch.usdc.dec }, { label: 'Uniswap v3 factory', addr: ch.v3, kind: 'code' }]
+      .concat(ch.v2.map(function (d) { return { label: d.name + ' factory', addr: d.addr, kind: 'code' }; }))
+      .concat(ch.v3b.map(function (d) { return { label: d.name + ' factory', addr: d.addr, kind: 'code' }; }));
+    var rows = await Promise.all(items.map(async function (it) {
+      var row = { label: it.label, addr: it.addr, cls: 's-ok', text: '' };
+      try {
+        var code = await rpc('eth_getCode', [it.addr, 'latest']);
+        if (!code || code === '0x') { row.cls = 's-bad'; row.text = 'No contract code at this address on this RPC'; return row; }
+        if (it.kind === 'token') {
+          var d = parseInt(await ethCall(it.addr, SEL.decimals), 16);
+          if (d !== it.dec) { row.cls = 's-bad'; row.text = 'Decimals mismatch: configured ' + it.dec + ', contract says ' + d; return row; }
+          var sym = ''; try { sym = (await readSymbol(it.addr)).slice(0, 12); } catch (e) {}
+          row.text = 'Contract found, ' + d + ' decimals match' + (sym ? ', symbol ' + sym : '');
+        } else row.text = 'Contract code found';
+      } catch (e) { row.cls = 's-warn'; row.text = 'Could not read: ' + String(e && e.message || e); }
+      return row;
+    }));
+    if (ch !== chain) return;
+    regCache[key] = rows; state.registry = rows; renderRegistry();
+  }
+
+  async function refresh() {
+    if (state.loading) return;
+    state.loading = true; state.error = ''; state.pinMisses = 0;
+    $('live-badge').textContent = 'Refreshing…'; $('refresh').disabled = true; $('refresh').textContent = 'Refreshing…';
+    var t = tok, ch = chain, jobs = [];
+    // Pin every pool read in this refresh to one block number where the node can serve it.
+    var blk = 'latest', blockNum = null;
+    try { blockNum = parseInt(await rpc('eth_blockNumber', []), 16); if (Number.isFinite(blockNum)) blk = '0x' + blockNum.toString(16); } catch (e) { blockNum = null; }
+    ch.v2.forEach(function (d) { var nm = d.name + ' ' + (d.fee * 100).toFixed(2) + '%'; jobs.push([nm, function () { return loadV2(nm, d.addr, t, d.fee, blk); }]); });
+    [[100, '0.01%'], [500, '0.05%'], [3000, '0.30%'], [10000, '1.00%']].forEach(function (f) { var nm = 'Uniswap v3 ' + f[1]; jobs.push([nm, function () { return loadV3(nm, f[0], t, blk); }]); });
+    ch.v3b.forEach(function (d) { d.fees.forEach(function (fp) { var nm = d.name + ' ' + (fp / 1e4).toFixed(2) + '%'; jobs.push([nm, function () { return loadV3(nm, fp, t, blk, d.addr); }]); }); });
+    var res = await Promise.allSettled(jobs.map(function (j) { return j[1](); })
+      .concat([rpc('eth_gasPrice', []), Promise.resolve(blockNum), nativeUsd(blk), rpc('eth_chainId', [])]));
+    if (t !== tok || ch !== chain) { state.loading = false; $('refresh').disabled = false; $('refresh').textContent = 'Refresh now'; return refresh(); }   // chain or token changed while loading
+    var cid = res[jobs.length + 3].status === 'fulfilled' ? parseInt(res[jobs.length + 3].value, 16) : null;
+    if (cid != null && cid !== ch.id) {
+      state.pools = []; state.failed = []; state.gasGwei = null; state.block = null; state.updated = new Date(); state.loading = false;
+      state.error = 'This node is on a different blockchain (id ' + cid + '), not ' + ch.name + '. Clear the RPC box or use a ' + ch.name + ' node.';
+      $('live-badge').textContent = 'Wrong chain'; $('refresh').disabled = false; $('refresh').textContent = 'Refresh now'; render(); return;
+    }
+    var pools = [], failed = [];
+    jobs.forEach(function (j, i) {
+      if (res[i].status === 'fulfilled') pools.push(res[i].value);
+      else failed.push({ name: j[0], why: String(res[i].reason && res[i].reason.message || res[i].reason) });
+    });
+    state.ethUsd = res[jobs.length + 2].status === 'fulfilled' ? res[jobs.length + 2].value : null;
+    state.pools = pools; state.failed = failed;
+    pools.forEach(attachCached);
+    state.gasGwei = res[jobs.length].status === 'fulfilled' ? Number(BigInt(res[jobs.length].value)) / 1e9 : null;
+    state.block = res[jobs.length + 1].status === 'fulfilled' ? res[jobs.length + 1].value : null;
+    if (!pools.length) state.error = 'Could not read any pool. ' + (failed[0] ? failed[0].why : '') + '. Check your connection or paste your own RPC URL above.';
+    state.updated = new Date(); state.loading = false; $('refresh').disabled = false; $('refresh').textContent = 'Refresh now';
+    $('live-badge').textContent = pools.length ? 'Live' : 'No data';
+    render();
+    verifyRegistry(ch).catch(function () {});
+  }
+
+  // ---------- Global DEX discovery ----------
+  // DEX Screener market data is used for discovery only; these quotes are NOT fed into the on-chain profit calculator.
+  var DEX_CHAIN_TO_KEY = {
+    ethereum:'ethereum', arbitrum:'arbitrum', base:'base', polygon:'polygon', bsc:'bnb',
+    optimism:'optimism', avalanche:'avalanche', celo:'celo', linea:'linea', zksync:'zksync',
+    sonic:'sonic', unichain:'unichain', worldchain:'world', 'x-layer':'xlayer', ink:'ink'
+  };
+  var DEX_CHAIN_ID = {1:'ethereum',42161:'arbitrum',8453:'base',137:'polygon',56:'bsc',10:'optimism',43114:'avalanche',42220:'celo',59144:'linea',324:'zksync',146:'sonic',130:'unichain',480:'worldchain',196:'x-layer',57073:'ink'};
+  var dexBusy = false;
+  async function fetchJson(url) {
+    var t;
+    try {
+      var res = await Promise.race([fetch(url), new Promise(function (_, rej) { t = setTimeout(function () { rej(new Error('request timed out after 10 seconds')); }, 10000); })]);
+      if (res.status === 429) throw new Error('rate limited by the market API (HTTP 429). Wait a minute and try again');
+      if (!res.ok) throw new Error('Market API returned HTTP ' + res.status);
+      return await res.json();
+    } finally { clearTimeout(t); }
+  }
+  function fmtUsd(n) {
+    n = Number(n);
+    if (!Number.isFinite(n)) return '—';
+    if (n >= 1e9) return '$' + (n/1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return '$' + (n/1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return '$' + (n/1e3).toFixed(1) + 'K';
+    return '$' + n.toFixed(n < 1 ? 6 : 2);
+  }
+  function dexCell(tr, value, cls) { tr.appendChild(el('td', value == null ? '—' : String(value), cls || '')); }
+  // Pick the side of the pair the person searched for. Matching by address first, then symbol/name, else the base token.
+  function chooseToken(p, q) {
+    var ql = String(q || '').trim().toLowerCase(), b = p.baseToken, qt = p.quoteToken;
+    if (/^0x[0-9a-f]{40}$/.test(ql)) return (qt.address || '').toLowerCase() === ql ? qt : b;
+    if ((b.symbol || '').toLowerCase() === ql || (b.name || '').toLowerCase() === ql) return b;
+    if ((qt.symbol || '').toLowerCase() === ql || (qt.name || '').toLowerCase() === ql) return qt;
+    return b;
+  }
+  var STABLES = ['USDC', 'USDT', 'DAI', 'USDS', 'USDe', 'FDUSD', 'PYUSD', 'GHO', 'crvUSD', 'LUSD', 'FRAX', 'TUSD', 'USDP', 'EURC'];
+  var LV = ['LOW', 'MODERATE', 'HIGH', 'EXTREME'], LVCLS = { LOW: 's-ok', MODERATE: 's-warn', HIGH: 's-bad', EXTREME: 's-bad', UNVERIFIED: 's-warn' };
+  var lastDex = null;
+  // Partial market-data risk only: it cannot see contract risks, honeypots, taxes or lender availability. LOW needs strong liquidity, volume and age.
+  function riskOf(p, dupes) {
+    var liq = Number(p.liquidity && p.liquidity.usd), vol = Number(p.volume && p.volume.h24), flags = [], lvl;
+    if (!Number.isFinite(liq)) return { level: 'UNVERIFIED', flags: ['no liquidity data'] };
+    function atLeast(n) { if (n > lvl) lvl = n; }
+    lvl = liq < 1e4 ? 3 : liq < 5e4 ? 2 : liq < 1e6 ? 1 : 0;
+    if (liq < 1e6) flags.push('liquidity ' + fmtUsd(liq));
+    if (!Number.isFinite(vol)) { flags.push('no volume data'); atLeast(1); }
+    else { if (vol < 1e5) { atLeast(1); flags.push('24h volume ' + fmtUsd(vol)); } if (vol / liq < 0.01) { atLeast(2); flags.push('thin trading'); } }
+    if (p.pairCreatedAt) {
+      var days = (Date.now() - p.pairCreatedAt) / 864e5;
+      if (days < 2) { atLeast(3); flags.push('pair under 2 days old'); } else if (days < 14) { atLeast(2); flags.push('pair under 2 weeks old'); } else if (days < 30) atLeast(1);
+    } else { atLeast(1); flags.push('pair age unknown'); }
+    if (dupes > 1) { atLeast(2); flags.push('symbol used by ' + dupes + ' contracts here'); }
+    var sym = String(p.baseToken.symbol || '').toLowerCase();
+    if (sym !== 'eurc' && STABLES.some(function (x) { return x.toLowerCase() === sym; })) {
+      var pr = Number(p.priceUsd);
+      if (Number.isFinite(pr) && Math.abs(pr - 1) > 0.01) { atLeast(Math.abs(pr - 1) > 0.05 ? 3 : 2); flags.push('off $1 peg: ' + fmtUsd(pr)); }
+    }
+    return { level: LV[lvl], flags: flags };
+  }
+  function renderDexPairs(pairs, mode, query) { lastDex = { pairs: pairs, mode: mode, query: query }; drawDex(); }
+  function drawDex() {
+    if (!lastDex) return;
+    var body = $('dex-results'); body.textContent = '';
+    var valid = (lastDex.pairs || []).filter(function (p) { return p && p.baseToken && p.quoteToken && p.pairAddress; });
+    var dupMap = {};
+    valid.forEach(function (p) { var k = p.chainId + '|' + String(p.baseToken.symbol || '').toLowerCase(), a = (p.baseToken.address || '').toLowerCase(); (dupMap[k] = dupMap[k] || {})[a] = 1; });
+    var minLiq = Number($('dex-minliq').value) || 0, onlySel = $('dex-net').value === 'selected';
+    var rows = valid.filter(function (p) {
+      if (onlySel && p.chainId !== DEX_CHAIN_ID[chain.id]) return false;
+      if (minLiq > 0 && !(Number(p.liquidity && p.liquidity.usd) >= minLiq)) return false;
+      return true;
+    }).sort(function (a, b) { return Number((b.liquidity || {}).usd || 0) - Number((a.liquidity || {}).usd || 0); }).slice(0, 60);
+    if (!rows.length) {
+      var tr0 = el('tr'), td0 = el('td', valid.length ? 'No pairs match the filters (' + valid.length + ' hidden). Lower the minimum liquidity or switch the network filter.' : 'No market pairs returned. Try another search term or check the contract/network.', 'na'); td0.colSpan = 8; tr0.appendChild(td0); body.appendChild(tr0);
+      $('dex-status').textContent = valid.length + ' pairs returned, none shown.'; return;
+    }
+    rows.forEach(function (p) {
+      var tr = el('tr');
+      dexCell(tr, (p.baseToken.symbol || '?') + '/' + (p.quoteToken.symbol || '?') + ' · ' + (p.baseToken.name || ''));
+      dexCell(tr, p.chainId);
+      dexCell(tr, p.dexId || 'Unknown DEX');
+      dexCell(tr, p.priceUsd ? fmtUsd(p.priceUsd) : '—');
+      dexCell(tr, p.liquidity && p.liquidity.usd != null ? fmtUsd(p.liquidity.usd) : '—');
+      dexCell(tr, p.volume && p.volume.h24 != null ? fmtUsd(p.volume.h24) : '—');
+      var td = el('td');
+      if (p.url && /^https:\/\//i.test(p.url)) { var a = el('a', 'Open pair'); a.href = p.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; td.appendChild(a); }
+      else td.textContent = '—';
+      if (lastDex.mode === 'search') {
+        var supported = DEX_CHAIN_TO_KEY[p.chainId], pick = chooseToken(p, lastDex.query);
+        var isQuote = supported && CHAINS[supported] && (pick.address || '').toLowerCase() === CHAINS[supported].usdc.addr;
+        if (supported && !isQuote && /^0x[0-9a-fA-F]{40}$/.test(pick.address || '')) {
+          var b = el('button', 'Use ' + (pick.symbol || 'token')); b.type = 'button'; b.className = 'ghost';
+          b.dataset.chain = supported; b.dataset.address = pick.address; b.dataset.symbol = pick.symbol || 'TOKEN';
+          td.appendChild(document.createTextNode(' ')); td.appendChild(b);
+        }
+      }
+      tr.appendChild(td);
+      var dk = p.chainId + '|' + String(p.baseToken.symbol || '').toLowerCase(), rk = riskOf(p, Object.keys(dupMap[dk] || {}).length);
+      var rt = el('td', rk.level, LVCLS[rk.level]); if (rk.flags.length) rt.appendChild(el('span', rk.flags.join(' · '), 'mini')); tr.appendChild(rt);
+      body.appendChild(tr);
+    });
+    $('dex-status').textContent = rows.length + ' of ' + valid.length + ' market pairs shown, ordered by reported liquidity. Prices and liquidity are third-party snapshots; not executable quotes. Risk is a partial market-data score only.';
+  }
+  async function dexSearch() {
+    var q=$('dex-query').value.trim();
+    if (!q) { $('dex-status').textContent='Enter a token name, symbol or contract address first.'; return; }
+    if (dexBusy) return; dexBusy = true;
+    $('dex-status').textContent='Searching token markets…';
+    try {
+      var j=await fetchJson('https://api.dexscreener.com/latest/dex/search?q='+encodeURIComponent(q));
+      renderDexPairs(j.pairs||[], 'search', q);
+    } catch(e) { $('dex-status').textContent='Market search failed: '+(e.message||e)+'.'; }
+    finally { dexBusy = false; }
+  }
+  async function dexCurrentToken() {
+    if (!tok || !/^0x[0-9a-f]{40}$/.test(tok.addr||'') || tok.addr===ZERO) {
+      $('dex-status').textContent='Choose a valid token or enter a custom ERC-20 contract first.'; return;
+    }
+    if (dexBusy) return; dexBusy = true;
+    $('dex-status').textContent='Loading all indexed DEX pairs for '+tok.sym+' on '+chain.name+'…';
+    try {
+      var pairs=await fetchJson('https://api.dexscreener.com/token-pairs/v1/'+encodeURIComponent(DEX_CHAIN_ID[chain.id]||'ethereum')+'/'+tok.addr);
+      renderDexPairs(pairs||[], 'token', tok.addr);
+    } catch(e) { $('dex-status').textContent='Market scan failed: '+(e.message||e)+'. This API is separate from your RPC connection.'; }
+    finally { dexBusy = false; }
+  }
+  $('dex-search').addEventListener('click', dexSearch);
+  $('dex-query').addEventListener('keydown', function(e){ if(e.key==='Enter') dexSearch(); });
+  $('dex-current').addEventListener('click', dexCurrentToken);
+  $('dex-results').addEventListener('click', async function(e) {
+    var b=e.target.closest('button[data-chain][data-address]');
+    if (!b) return;
+    var key=b.dataset.chain, address=b.dataset.address, symbol=b.dataset.symbol;
+    if (!CHAINS[key]) { $('dex-status').textContent='This network is visible in global discovery but is not configured for the on-chain scanner. Use the pair link for market research.'; return; }
+    $('chain').value=key; applyChain(key);
+    $('token').value='custom'; $('custom-wrap').hidden=false; $('custom').value=address;
+    $('tok-note').className='note'; $('tok-note').textContent='Loading selected token from market discovery…';
+    try {
+      while (state.loading) await new Promise(function(resolve){setTimeout(resolve,150);});
+      tok=await resolveCustom(address);
+      if (tok.sym==='TOKEN' && symbol) tok.sym=symbol.slice(0,12);
+      showToken();
+      $('tok-note').textContent='Selected from global market discovery. Confirm this exact contract address and chain independently before relying on it.';
+      await refresh();
+      await dexCurrentToken();
+    } catch(err) { $('tok-note').className='note err'; $('tok-note').textContent='Could not load token metadata: '+(err.message||err); }
+  });
+
+  // ---------- Model ----------
+  // Constant-product quote used for v2 pools and for the v3 approximation.
+  function cpAttach(p, usdcRes, tokRes, model) {
+    p.model = model;
+    p.buy = function (u) { var x = u * (1 - p.fee); return tokRes * x / (usdcRes + x); };
+    p.sell = function (k) { var x = k * (1 - p.fee); return usdcRes * x / (tokRes + x); };
+    return p;
+  }
+  // Exact-in swap through a v3 pool's initialized ticks (double-precision math, not bit-exact with the contract).
+  // m = { sp (sqrt price), L, tick, fee, ticks:[{t,net}] ascending, lo, hi }. Stops with trunc=true if the swap leaves the scanned range.
+  var lastTrunc = false;
+  function sqrtAt(t) { return Math.pow(1.0001, t / 2); }
+  function simV3(m, zfo, amtIn) {
+    var sqrt = m.sp, liq = m.L, rem = amtIn, out = 0, trunc = false, f = 1 - m.fee, cur = m.tick, guard = 0, idx, T = m.ticks;
+    if (zfo) { idx = -1; for (var i = 0; i < T.length; i++) if (T[i].t <= cur) idx = i; }
+    else { idx = T.length; for (var j = T.length - 1; j >= 0; j--) if (T[j].t > cur) idx = j; }
+    while (rem > amtIn * 1e-12 && guard++ < 5000) {
+      var tt, edge = false;
+      if (zfo) { if (idx >= 0) tt = T[idx].t; else if (m.lo < cur) { tt = m.lo; edge = true; } else { trunc = true; break; } }
+      else { if (idx < T.length) tt = T[idx].t; else if (m.hi > cur) { tt = m.hi; edge = true; } else { trunc = true; break; } }
+      var tgt = sqrtAt(tt);
+      if (zfo ? tgt >= sqrt : tgt <= sqrt) {   // already sitting on the boundary: just cross it
+        if (edge) { trunc = true; break; }
+        if (zfo) { liq -= T[idx].net; cur = tt - 1; idx--; } else { liq += T[idx].net; cur = tt; idx++; }
+        continue;
+      }
+      var need = liq > 0 ? (zfo ? liq * (1 / tgt - 1 / sqrt) : liq * (tgt - sqrt)) / f : 0;
+      if (liq <= 0) { sqrt = tgt; }
+      else if (rem >= need) { out += zfo ? liq * (sqrt - tgt) : liq * (1 / sqrt - 1 / tgt); rem -= need; sqrt = tgt; }
+      else {
+        var aIn = rem * f, ns;
+        if (zfo) { ns = liq * sqrt / (liq + aIn * sqrt); out += liq * (sqrt - ns); }
+        else { ns = sqrt + aIn / liq; out += liq * (1 / sqrt - 1 / ns); }
+        rem = 0; break;
+      }
+      if (edge) { trunc = true; break; }
+      if (zfo) { liq -= T[idx].net; cur = tt - 1; idx--; } else { liq += T[idx].net; cur = tt; idx++; }
+    }
+    if (rem > amtIn * 1e-9) trunc = true;
+    return { out: out, trunc: trunc };
+  }
+  function v3Quote(p, usdcIn, amt) {
+    var m = p.v3, zfo = usdcIn ? !m.tokenFirst : m.tokenFirst;
+    var r = simV3({ sp: m.sp, L: m.L, tick: m.tick, fee: m.fee, ticks: m.map.ticks, lo: m.map.lo, hi: m.map.hi }, zfo, amt * Math.pow(10, usdcIn ? m.decQ : m.decT));
+    if (r.trunc) lastTrunc = true;
+    return r.out / Math.pow(10, usdcIn ? m.decT : m.decQ);
+  }
+  function attachExact(p, map) {
+    p.v3.map = map; p.model = 'exact (' + map.ticks.length + ' ticks)';
+    p.buy = function (u) { return v3Quote(p, true, u); };
+    p.sell = function (k) { return v3Quote(p, false, k); };
+  }
+  var tickCache = {}, tickBusy = false;
+  function attachCached(p) {
+    if (!p.v3) return;
+    var c = tickCache[chain.id + ':' + p.addr];
+    if (c && p.v3.tick >= c.lo && p.v3.tick <= c.hi) attachExact(p, c);
+  }
+  function legs(b, s, loan) { lastTrunc = false; var k = b.buy(loan), back = s.sell(k); return { back: back, trunc: lastTrunc }; }
+  function surplus(b, s, loan, lf) { return legs(b, s, loan).back - loan * (1 + lf); }
+  function bestPair(P, loan, lf) {
+    var r = null;
+    P.forEach(function (b) { P.forEach(function (s) {
+      if (b === s) return;
+      var l = legs(b, s, loan), v = l.back - loan * (1 + lf);
+      if (!r || v > r.surplus) r = { buy: b, sell: s, surplus: v, trunc: l.trunc };
+    }); });
+    return r;
+  }
+
+  // One route priced end to end. Costs reconcile exactly: gross - fees - impact - lender - slip - gas = net.
+  function evalRoute(b, s, loan, pm) {
+    lastTrunc = false;
+    var back = s.sell(b.buy(loan)), trunc = lastTrunc;
+    var ratio = s.price / b.price, gross = loan * ratio - loan;
+    var gf = loan * (1 - b.fee) * (1 - s.fee) * ratio - loan;
+    var fees = gross - gf, impact = gf - (back - loan), lender = loan * pm.lf, slip = back * pm.sb;
+    var gas = pm.gasKnown ? pm.gasUsd + pm.l2Usd : null;
+    var pre = back - loan - lender, repaid = pre >= 0;
+    var net = (pm.confirmable && repaid) ? pre - slip - gas : null;
+    return { buy: b, sell: s, loan: loan, back: back, trunc: trunc, gross: gross, fees: fees, impact: impact, lender: lender, slip: slip, gas: gas,
+      pre: pre, repaid: repaid, net: net, roi: net != null ? net / loan * 100 : null, impactPct: impact / loan * 100, depth: Math.min(b.usdc, s.usdc), gap: (ratio - 1) * 100 };
+  }
+  function statusOf(r, pm) {
+    if (!pm.feeKnown) return { text: 'Lender fee required*', cls: 's-warn' };
+    if (!r.repaid) return { text: 'Would not repay', cls: 's-bad' };
+    if (!pm.gasKnown) return { text: 'Gas price unavailable', cls: 's-warn' };
+    if (!pm.l2Known) return { text: 'L2 data fee required*', cls: 's-warn' };
+    if (r.trunc) return { text: 'Depth range exceeded', cls: 's-warn' };
+    if (r.net > 0) return { text: 'Potentially profitable (model only)', cls: 's-ok', good: true };
+    return { text: 'Not profitable', cls: 's-bad' };
+  }
+  function bestSize(b, s, pm) {
+    if (!pm.confirmable) return null;
+    var best = null;
+    for (var i = 0; i <= 40; i++) {
+      var r = evalRoute(b, s, 500 * Math.pow(1e4, i / 40), pm);
+      if (r.net != null && !r.trunc && (!best || r.net > best.net)) best = { size: r.loan, net: r.net };
+    }
+    return best;
+  }
+
+  // ---------- Batched RPC and v3 tick maps ----------
+  async function rpcBatch(reqs) {
+    var list = endpoints(), lastErr;
+    for (var k = 0; k < list.length; k++) {
+      var i = (rpcIdx + k) % list.length, url = list[i], st = statFor(url), t0 = Date.now(), t;
+      try {
+        var res = await Promise.race([
+          fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(reqs.map(function (r, n) { return { jsonrpc: '2.0', id: n + 1, method: r.method, params: r.params }; })) }),
+          new Promise(function (_, rej) { t = setTimeout(function () { rej(new Error('timed out')); }, 15000); })
+        ]);
+        clearTimeout(t);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var j = await res.json();
+        if (!Array.isArray(j)) throw new Error('batch not supported by this node');
+        st.ok++; st.ms = Date.now() - t0; st.err = ''; rpcIdx = i; state.rpcUsed = url;
+        var byId = {}; j.forEach(function (x) { byId[x.id] = x; });
+        return reqs.map(function (r, n) { return byId[n + 1] || { error: { message: 'missing batch reply' } }; });
+      } catch (e) { clearTimeout(t); st.fail++; st.err = String(e && e.message || e); lastErr = e; }
+    }
+    throw lastErr || new Error('No RPC endpoint answered');
+  }
+  async function ethCallBatch(calls, blk) {
+    var out = [];
+    for (var i = 0; i < calls.length; i += 25) {
+      var chunk = calls.slice(i, i + 25), got = null;
+      try { got = await rpcBatch(chunk.map(function (c) { return { method: 'eth_call', params: [{ to: c.to, data: c.data }, blk || 'latest'] }; })); } catch (e) { got = null; }
+      if (!got) got = await Promise.all(chunk.map(function (c) { return ethCall(c.to, c.data, blk).then(function (v) { return { result: v }; }, function (er) { return { error: { message: String(er && er.message || er) } }; }); }));
+      else got = await Promise.all(got.map(function (g, n) {
+        if (g.error && blk && blk !== 'latest') return ethCall(chunk[n].to, chunk[n].data, 'latest').then(function (v) { state.pinMisses++; return { result: v }; }, function (er) { return { error: { message: String(er && er.message || er) } }; });
+        return g;
+      }));
+      out = out.concat(got.map(function (g) { return g.error ? null : g.result; }));
+    }
+    return out;
+  }
+  function encInt(n) { return (n < 0 ? (1n << 256n) + BigInt(n) : BigInt(n)).toString(16).padStart(64, '0'); }
+  async function loadTickMap(p, blk) {
+    var m = p.v3, N = 4, CAP = 60;
+    var spacing = Number(words(await ethCall(p.addr, '0xd0c93a7c', blk))[0]);
+    if (!(spacing > 0)) throw new Error('could not read tick spacing');
+    var wp = Math.floor(Math.floor(m.tick / spacing) / 256), calls = [];
+    for (var w = wp - N; w <= wp + N; w++) calls.push({ to: p.addr, data: '0x5339c296' + encInt(w) });
+    var maps = await ethCallBatch(calls, blk);
+    if (maps.some(function (x) { return x == null; })) throw new Error('tick bitmap read failed');
+    var all = [];
+    maps.forEach(function (h, i) { var bits = words(h)[0], wd = wp - N + i; for (var b = 0; b < 256; b++) if ((bits >> BigInt(b)) & 1n) all.push((wd * 256 + b) * spacing); });
+    all.sort(function (x, y) { return x - y; });
+    var below = all.filter(function (x) { return x <= m.tick; }), above = all.filter(function (x) { return x > m.tick; });
+    var lo = (wp - N) * 256 * spacing, hi = ((wp + N + 1) * 256 - 1) * spacing;
+    if (below.length > CAP) { below = below.slice(below.length - CAP); lo = below[0]; }
+    if (above.length > CAP) { above = above.slice(0, CAP); hi = above[above.length - 1]; }
+    var sel = below.concat(above);
+    var td = await ethCallBatch(sel.map(function (x) { return { to: p.addr, data: '0xf30dba93' + encInt(x) }; }), blk);
+    if (td.some(function (x) { return x == null; })) throw new Error('tick data read failed');
+    return { spacing: spacing, lo: lo, hi: hi, block: state.block, ticks: sel.map(function (x, i) { return { t: x, net: Number(BigInt.asIntN(128, words(td[i])[1])) }; }) };
+  }
+  async function loadExactDepth() {
+    if (tickBusy) return;
+    var st = $('exact-status'), pools = state.pools.filter(function (p) { return p.v3; });
+    if (!pools.length) { st.textContent = 'No v3 pools are loaded yet. Press Refresh now first.'; return; }
+    tickBusy = true; $('exact-load').disabled = true;
+    var ch = chain, blk = state.block != null ? '0x' + state.block.toString(16) : 'latest', ok = 0, bad = [];
+    for (var i = 0; i < pools.length; i++) {
+      st.textContent = 'Loading tick map ' + (i + 1) + ' of ' + pools.length + '…';
+      try { var map = await loadTickMap(pools[i], blk); if (ch !== chain) break; tickCache[ch.id + ':' + pools[i].addr] = map; ok++; }
+      catch (e) { bad.push(pools[i].name + ': ' + String(e && e.message || e)); }
+    }
+    tickBusy = false; $('exact-load').disabled = false;
+    if (ch === chain) state.pools.forEach(attachCached);
+    st.textContent = ok + ' of ' + pools.length + ' v3 pools now use exact tick depth (up to 60 initialized ticks each side, within about ±4 bitmap words). ' + (bad.length ? 'Failed: ' + bad.join('; ') : '') + ' Tick maps are cached for this session and reused while the price stays inside the scanned range.';
+    render();
+  }
+  $('exact-load').addEventListener('click', loadExactDepth);
+
+  function px(n) {
+    if (n >= 100) return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    var d = Math.min(12, Math.max(2, 3 - Math.floor(Math.log10(n))));
+    return '$' + n.toFixed(d);
+  }
+  function usd(n, d) { d = d || 0; return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); }
+  function short(n) { var a = Math.abs(n), s = n < 0 ? '-$' : '$'; if (a >= 1e6) return s + (a / 1e6).toFixed(a % 1e6 ? 1 : 0) + 'M'; if (a >= 1e3) return s + (a / 1e3).toFixed(a % 1e3 ? 1 : 0) + 'k'; return s + a.toFixed(0); }
+  function niceTicks(lo, hi, n) {
+    var span = hi - lo || 1, raw = span / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag;
+    var step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag, out = [];
+    for (var t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) out.push(Math.round(t / step) * step);
+    return out;
+  }
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+
+  // ---------- Render ----------
+  function render() {
+    renderStatus(); renderPools(); renderCalc(); renderScanner(); renderRegistry(); renderHealth();
+  }
+  function renderStatus() {
+    var s = $('status'); s.textContent = '';
+    function item(label, value, cls) { var d = el('span'); d.appendChild(document.createTextNode(label + ' ')); d.appendChild(el('b', value, cls)); s.appendChild(d); }
+    if (state.error) { item('Error', state.error, 'err'); return; }
+    if (state.block != null) item('Snapshot block', state.block.toLocaleString('en-US'));
+    if (state.block != null) {
+      if (state.pinMisses > 0) item('Block pin', state.pinMisses + ' read(s) fell back to latest; snapshot not fully consistent', 's-warn');
+      else item('Block pin', 'all reads at this block', 's-ok');
+    } else if (state.updated) item('Block pin', 'block number unavailable; reads used latest', 's-warn');
+    if (state.gasGwei != null) item('Gas price', state.gasGwei.toFixed(2) + ' gwei');
+    if (state.updated) item('Updated', state.updated.toLocaleTimeString());
+    if (state.rpcUsed) item('Node', state.rpcUsed.replace(/^https?:\/\//, '').replace(/\/.*$/, ''));
+  }
+  function renderHealth() {
+    var body = $('rpc-health'); body.textContent = '';
+    var urls = Object.keys(rpcStats);
+    if (!urls.length) { var tr0 = el('tr'), td0 = el('td', 'No requests yet.', 'na'); td0.colSpan = 5; tr0.appendChild(td0); body.appendChild(tr0); return; }
+    urls.forEach(function (u) {
+      var s = rpcStats[u], tr = el('tr');
+      tr.appendChild(el('td', u.replace(/^https?:\/\//, '').replace(/\/.*$/, '')));
+      tr.appendChild(el('td', String(s.ok), s.ok ? 's-ok' : ''));
+      tr.appendChild(el('td', String(s.fail), s.fail ? 's-bad' : ''));
+      tr.appendChild(el('td', s.ms == null ? '—' : s.ms + ' ms'));
+      tr.appendChild(el('td', s.err || '—', s.err ? 's-warn' : ''));
+      body.appendChild(tr);
+    });
+  }
+  function renderRegistry() {
+    var body = $('registry'); body.textContent = '';
+    var rows = state.registry;
+    if (!rows) { var tr0 = el('tr'), td0 = el('td', 'Runs after the first successful refresh.', 'na'); td0.colSpan = 4; tr0.appendChild(td0); body.appendChild(tr0); return; }
+    rows.forEach(function (r) {
+      var tr = el('tr');
+      tr.appendChild(el('td', r.label));
+      var td = el('td'), a = el('a', r.addr.slice(0, 6) + '...' + r.addr.slice(-4));
+      a.href = chain.explorer + r.addr; a.target = '_blank'; a.rel = 'noopener'; td.appendChild(a); tr.appendChild(td);
+      tr.appendChild(el('td', r.text, r.cls));
+      tr.appendChild(el('td', 'Unverified* · compare with official docs', 's-warn'));
+      body.appendChild(tr);
+    });
+  }
+  function renderPools() {
+    var body = $('pools'); body.textContent = '';
+    var P = state.pools.slice().sort(function (a, b) { return a.price - b.price; }), lo = P.length ? P[0].price : 0;
+    var hi = P.length ? P[P.length - 1].price : 0;
+    P.forEach(function (p) {
+      var tr = el('tr', null, p.price === lo ? 'lo' : p.price === hi ? 'hi' : '');
+      tr.appendChild(el('td', p.name));
+      tr.appendChild(el('td', (p.fee * 100).toFixed(2) + '%'));
+      tr.appendChild(el('td', px(p.price)));
+      tr.appendChild(el('td', p.usdc >= 1e6 ? '$' + (p.usdc / 1e6).toFixed(2) + 'M' : usd(p.usdc)));
+      tr.appendChild(el('td', p.price === lo ? 'cheapest' : '+' + ((p.price / lo - 1) * 100).toFixed(3) + '%', 'd'));
+      var td = el('td'), a = el('a', p.addr.slice(0, 6) + '...' + p.addr.slice(-4));
+      a.href = chain.explorer + p.addr; a.target = '_blank'; a.rel = 'noopener'; td.appendChild(a); tr.appendChild(td);
+      tr.appendChild(el('td', p.model || '—', p.model && p.model.indexOf('exact') === 0 ? 's-ok' : ''));
+      body.appendChild(tr);
+    });
+    state.failed.forEach(function (f) {
+      var tr = el('tr'); tr.appendChild(el('td', f.name));
+      var td = el('td', 'Not available: ' + f.why, 'na'); td.colSpan = 6; tr.appendChild(td); body.appendChild(tr);
+    });
+    if (!P.length && !state.failed.length) { var tr0 = el('tr'), td0 = el('td', state.loading ? 'Loading pools...' : 'No data yet.', 'na'); td0.colSpan = 7; tr0.appendChild(td0); body.appendChild(tr0); }
+  }
+  function readParams() {
+    var lfRaw = $('lfee').value.trim(), slRaw = $('slip').value.trim(), l2Raw = $('l2fee').value.trim();
+    var feeKnown = lfRaw !== '' && Number.isFinite(+lfRaw) && +lfRaw >= 0;
+    var isL2 = /layer 2/i.test(chain.note || ''), l2Valid = l2Raw !== '' && Number.isFinite(+l2Raw) && +l2Raw >= 0;
+    var gasKnown = state.gasGwei != null && state.ethUsd != null && Number.isFinite(state.gasGwei) && Number.isFinite(state.ethUsd);
+    var gasU = +$('gasu').value, gasUsd = gasKnown && Number.isFinite(gasU) && gasU >= 0 ? state.gasGwei * 1e9 * gasU / 1e18 * state.ethUsd : null;
+    if (gasUsd == null) gasKnown = false;
+    var l2Known = !isL2 || l2Valid;
+    return { feeKnown: feeKnown, lf: feeKnown ? +lfRaw / 100 : 0, sb: slRaw !== '' && Number.isFinite(+slRaw) && +slRaw > 0 ? +slRaw / 100 : 0,
+      isL2: isL2, l2Known: l2Known, l2Usd: l2Valid ? +l2Raw : 0, gasKnown: gasKnown, gasUsd: gasUsd, confirmable: feeKnown && gasKnown && l2Known };
+  }
+  var scanRows = [], scanPm = null;
+  function renderScanner() {
+    var body = $('scan-body'); body.textContent = '';
+    function msg(t) { var tr = el('tr'), td = el('td', t, 'na'); td.colSpan = 12; tr.appendChild(td); body.appendChild(tr); scanRows = []; $('scan-note').textContent = ''; }
+    var P = state.pools, loan = +$('loan').value;
+    if (P.length < 2) { msg('Waiting for at least two pools.'); return; }
+    if (!(loan >= 500)) { msg('Loan size must be at least 500 USDC.'); return; }
+    var pm = readParams(); scanPm = pm;
+    var all = [];
+    P.forEach(function (b) { P.forEach(function (s) { if (b !== s) all.push(evalRoute(b, s, loan, pm)); }); });
+    all.forEach(function (r) { r.st = statusOf(r, pm); });
+    function num(id) { var v = $(id).value.trim(); return v === '' || !Number.isFinite(+v) ? null : +v; }
+    var minD = num('f-depth') || 0, minN = num('f-net'), minR = num('f-roi'), maxI = num('f-impact'), onlyGood = $('f-show').value === 'profit';
+    var rows = all.filter(function (r) {
+      return r.depth >= minD && (maxI == null || r.impactPct <= maxI) && (minN == null || r.net == null || r.net >= minN) && (minR == null || r.net == null || r.roi >= minR) && (!onlyGood || r.st.good);
+    }).sort(function (a, b) { return (b.net != null ? b.net : b.pre) - (a.net != null ? a.net : a.pre); }).slice(0, 15);
+    var good = all.filter(function (r) { return r.st.good; }).length;
+    $('scan-note').textContent = all.length + ' routes evaluated at ' + usd(loan) + ', ' + good + ' potentially profitable by the model, ' + rows.length + ' shown.' +
+      (pm.confirmable ? '' : ' Net profit is not confirmed for any route until lender fee' + (pm.isL2 ? ', L2 data fee' : '') + ' and gas are all known.');
+    if (!rows.length) { msg('No routes match the filters.'); $('scan-note').textContent = all.length + ' routes evaluated, none shown. Loosen the filters.'; return; }
+    function c(tr, t, cls) { tr.appendChild(el('td', t, cls || '')); }
+    rows.forEach(function (r) {
+      var tr = el('tr'), bs = bestSize(r.buy, r.sell, pm);
+      r.bestSize = bs;
+      c(tr, r.buy.name + ' → ' + r.sell.name); tr.firstChild.appendChild(el('span', (r.buy.model || '') + ' / ' + (r.sell.model || ''), 'mini'));
+      c(tr, (r.gap > 0 ? '+' : '') + r.gap.toFixed(3) + '%');
+      c(tr, usd(r.gross, 2)); c(tr, '−' + usd(r.fees, 2)); c(tr, '−' + usd(r.impact, 2) + ' (' + r.impactPct.toFixed(2) + '%)');
+      c(tr, pm.feeKnown ? '−' + usd(r.lender, 2) : '—');
+      c(tr, r.gas != null && pm.l2Known ? '−' + usd(r.gas, 2) : '—');
+      c(tr, pm.sb > 0 ? '−' + usd(r.slip, 2) : 'none');
+      c(tr, r.net != null ? usd(r.net, 2) : 'unconfirmed', r.net == null ? 'na' : r.net > 0 ? 's-ok' : 's-bad');
+      c(tr, r.roi != null ? r.roi.toFixed(3) + '%' : '—');
+      c(tr, bs && bs.net > 0 ? short(bs.size) + ' → ' + usd(bs.net, 2) : '—');
+      c(tr, r.st.text + (r.trunc ? ' · range!' : ''), r.st.cls);
+      body.appendChild(tr);
+    });
+    scanRows = rows;
+  }
+  function exportCsv() {
+    if (!scanRows.length) { $('scan-note').textContent = 'Nothing to export yet.'; return; }
+    var q = function (v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var head = ['chain', 'token', 'block', 'exported_at', 'loan_usdc', 'buy_pool', 'sell_pool', 'gap_pct', 'gross_usd', 'dex_fees_usd', 'price_impact_usd', 'lender_fee_usd', 'gas_plus_l2_usd', 'slippage_usd', 'net_usd', 'net_pct_of_loan', 'best_size_usdc', 'best_size_net_usd', 'status', 'lender_fee_known', 'gas_known', 'l2_known'];
+    var out = [head.join(',')], pm = scanPm || readParams(), now = new Date().toISOString();
+    scanRows.forEach(function (r) {
+      out.push([chain.name, tok.sym, state.block, now, r.loan, r.buy.name, r.sell.name, r.gap.toFixed(4), r.gross.toFixed(4), r.fees.toFixed(4), r.impact.toFixed(4),
+        pm.feeKnown ? r.lender.toFixed(4) : '', r.gas != null && pm.l2Known ? r.gas.toFixed(4) : '', pm.sb > 0 ? r.slip.toFixed(4) : '',
+        r.net != null ? r.net.toFixed(4) : '', r.roi != null ? r.roi.toFixed(4) : '', r.bestSize ? r.bestSize.size.toFixed(0) : '', r.bestSize ? r.bestSize.net.toFixed(4) : '',
+        r.st.text, pm.feeKnown, pm.gasKnown, pm.l2Known].map(q).join(','));
+    });
+    var blob = new Blob([out.join('\n')], { type: 'text/csv;charset=utf-8' }), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'scanner-' + chain.name.replace(/[^A-Za-z0-9]+/g, '-') + '-' + String(tok.sym).replace(/[^A-Za-z0-9]+/g, '-') + '-' + (state.block || 'latest') + '.csv';
+    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function renderCalc() {
+    var v = $('verdict'), st = $('stats'); v.textContent = ''; st.textContent = '';
+    var P = state.pools;
+    if (P.length < 2) { v.className = 'verdict warn'; v.appendChild(el('span', 'Waiting for data', 'tag')); v.appendChild(el('p', 'At least two pools are needed to compare prices.')); $('chart').textContent = ''; $('legend').textContent = ''; return; }
+    var lfRaw = $('lfee').value.trim();
+    var loanInput = +$('loan').value, gasInput = +$('gasu').value;
+    var feeKnown = lfRaw !== '' && Number.isFinite(+lfRaw) && +lfRaw >= 0;
+    if (!Number.isFinite(loanInput) || loanInput < 500 || (lfRaw !== '' && !feeKnown) || !Number.isFinite(gasInput) || gasInput < 0) {
+      v.className = 'verdict warn'; v.appendChild(el('span', 'Check calculator inputs', 'tag'));
+      v.appendChild(el('p', 'Loan size must be at least 500 USDC. Flash-loan fee and gas units must be zero or greater.'));
+      $('chart').textContent = ''; $('legend').textContent = ''; return;
+    }
+    // An unknown lender fee is never replaced by an assumed number. The model runs with 0 only to show the pre-fee figure, and says so.
+    var loan = loanInput, lf = feeKnown ? +lfRaw / 100 : 0, gasU = gasInput;
+    var pm = readParams(), sb = pm.sb;
+    var gasKnown = pm.gasKnown && pm.l2Known;
+    var gasUsd = pm.gasKnown ? pm.gasUsd + pm.l2Usd : null;
+    var b = bestPair(P, loan, lf), repaid = b.surplus >= 0;
+    var net = (feeKnown && gasKnown && repaid) ? b.surplus - sb * (b.surplus + loan * (1 + lf)) - gasUsd : null;
+    var cls, tag, big, text;
+    if (!feeKnown) {
+      cls = 'warn'; tag = 'Lender fee required*';
+      big = 'Before lender fee: ' + (b.surplus > 0 ? '+' : '') + usd(b.surplus, 2);
+      text = 'Enter the flash-loan fee read from the lender\'s live deployment. Until then the figure shown covers swaps only, before lender fee and before gas, and net profit cannot be confirmed.';
+    } else if (!repaid) {
+      cls = 'bad'; tag = 'Would not repay (model)'; big = 'Not executable';
+      text = 'At ' + usd(loan) + ' the model is ' + usd(-b.surplus, 2) + ' short of repaying the loan after swap fees and the lender fee. A real transaction would revert, so no profit or gas-loss figure is given.';
+    } else if (!gasKnown) {
+      cls = 'warn'; tag = pm.gasKnown ? 'L2 data fee required*' : 'Gas cost unavailable'; big = 'Pre-gas ' + (b.surplus > 0 ? '+' : '') + usd(b.surplus, 2);
+      text = 'The route leaves ' + usd(b.surplus, 2) + ' after modelled swaps and the entered lender fee, ' + (pm.gasKnown ? 'but this is a layer 2 and the L2 data fee is not entered*.' : 'but the native-token price or gas price is missing.') + ' Net profitability cannot be confirmed.';
+    } else if (net > 0) {
+      cls = 'good'; tag = 'Estimated positive after gas'; big = '+' + usd(net, 2);
+      text = 'The model leaves ' + usd(b.surplus, 2) + ' after swaps and lender fee; estimated network gas is ' + usd(gasUsd, 2) + '. This is an estimate, not an executable quote or a simulation.';
+    } else {
+      cls = 'warn'; tag = 'Repays, but estimated loss'; big = usd(net, 2);
+      text = 'The model leaves ' + usd(b.surplus, 2) + ' after swaps and lender fee, below the estimated ' + usd(gasUsd, 2) + ' network gas cost.';
+    }
+    v.className = 'verdict ' + cls;
+    if (b.trunc) text += ' Warning: at this size the swap runs past the scanned v3 tick range, so depth beyond it is not modelled and the figure is unreliable.';
+    v.appendChild(el('span', tag, 'tag')); v.appendChild(el('span', big, 'big')); v.appendChild(el('p', text));
+    function stat(l, t) { var d = el('div', null, 'stat'); d.appendChild(el('span', l, 'label')); d.appendChild(el('b', t)); st.appendChild(d); }
+    stat('Best route', 'Buy ' + b.buy.name + ', sell ' + b.sell.name);
+    stat('Pool models', (b.buy.model || '—') + ' → ' + (b.sell.model || '—'));
+    stat('Route gap', ((b.sell.price / b.buy.price - 1) * 100).toFixed(3) + '%');
+    stat('Break-even gap', feeKnown ? ((b.buy.fee + b.sell.fee + lf) * 100).toFixed(3) + '% + slippage' : ((b.buy.fee + b.sell.fee) * 100).toFixed(3) + '% + lender fee + slippage');
+    stat(feeKnown ? 'Left after repay' : 'Left before lender fee', usd(b.surplus, 2));
+    stat('Gas cost', gasKnown ? usd(gasUsd, 2) + (pm.l2Usd ? ' incl. L2 fee' : ' at ' + state.gasGwei.toFixed(2) + ' gwei') : 'Unavailable — excluded');
+
+    // Sweep loan sizes on a log scale, best pair at each size. Values below zero mean the route would not repay or would lose money.
+    var pts = [], N = 80, MIN = 500, MAX = 5e6;
+    for (var i = 0; i <= N; i++) {
+      var L = MIN * Math.pow(MAX / MIN, i / N), r = bestPair(P, L, lf);
+      pts.push({ x: L, y: gasKnown ? r.surplus - sb * (r.surplus + L * (1 + lf)) - gasUsd : r.surplus });
+    }
+    drawChart(pts, loan, gasKnown ? b.surplus - sb * (b.surplus + loan * (1 + lf)) - gasUsd : b.surplus);
+    var top = pts.reduce(function (a, c) { return c.y > a.y ? c : a; });
+    var base = !feeKnown ? 'Lender fee is missing, so the chart is before lender fee' + (gasKnown ? ' and after gas' : ' and before gas') + '. '
+      : !gasKnown ? 'Gas data is unavailable, so the chart is before gas. ' : '';
+    $('legend').textContent = base + (top.y > 0 && feeKnown && gasKnown
+      ? 'On current prices the best tested size is about ' + short(top.x) + ' for roughly ' + usd(top.y) + ' estimated net. Values below zero are sizes that lose money or would not repay. Not an execution quote.'
+      : feeKnown && gasKnown ? 'On current prices no tested loan size produces a positive estimated net result after gas.'
+      : 'This cannot establish net profit.');
+  }
+  function drawChart(pts, loan, net) {
+    var W = 680, H = 280, m = { l: 62, r: 16, t: 16, b: 40 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+    var MIN = 500, MAX = 5e6, lMin = Math.log(MIN), lMax = Math.log(MAX);
+    var lo = Math.min(0, Math.min.apply(null, pts.map(function (a) { return a.y; }))), hi = Math.max(0, Math.max.apply(null, pts.map(function (a) { return a.y; })));
+    if (hi - lo < 1) hi = lo + 1;
+    var pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    var sx = function (x) { return m.l + pw * (Math.log(x) - lMin) / (lMax - lMin); };
+    var sy = function (y) { return m.t + ph * (hi - y) / (hi - lo); };
+    var s = '';
+    niceTicks(lo, hi, 5).forEach(function (t) { s += '<line class="grid" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + sy(t) + '" y2="' + sy(t) + '"/><text x="' + (m.l - 8) + '" y="' + (sy(t) + 4) + '" text-anchor="end">' + (hi - lo < 20 ? usd(t, 2) : short(t)) + '</text>'; });
+    [1e3, 1e4, 1e5, 1e6].forEach(function (t) { s += '<text x="' + sx(t) + '" y="' + (H - 20) + '" text-anchor="middle">' + short(t) + '</text>'; });
+    s += '<rect class="zone" x="' + m.l + '" y="' + sy(0) + '" width="' + pw + '" height="' + Math.max(0, sy(lo) - sy(0)) + '"/>';
+    s += '<line class="zero" x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + sy(0) + '" y2="' + sy(0) + '"/>';
+    s += '<path class="curve" d="' + pts.map(function (a, i) { return (i ? 'L' : 'M') + sx(a.x).toFixed(1) + ' ' + sy(a.y).toFixed(1); }).join('') + '"/>';
+    var cl = Math.min(MAX, Math.max(MIN, loan)), cx = sx(cl), cy = sy(net), anchor = cx > W - 190 ? 'end' : 'start';
+    s += '<line class="mark" x1="' + cx + '" x2="' + cx + '" y1="' + m.t + '" y2="' + (H - m.b) + '"/><circle class="dot" cx="' + cx + '" cy="' + cy + '" r="6"/>';
+    s += '<text class="you" x="' + (cx + (anchor === 'end' ? -10 : 10)) + '" y="' + (m.t + 12) + '" text-anchor="' + anchor + '">Your loan: ' + short(loan) + '</text>';
+    s += '<text x="' + (m.l + pw / 2) + '" y="' + (H - 4) + '" text-anchor="middle">Flash loan size (USDC, log scale)</text>';
+    $('chart').innerHTML = s;
+  }
+
+  // ---------- Token picker ----------
+  function showToken() {
+    if (!tok || tok.addr === ZERO) { $('p-h').textContent = 'Token/USDC pools'; $('tok-badge').textContent = 'Token address required'; return; }
+    $('p-h').textContent = tok.sym + '/USDC pools';
+    $('tok-badge').textContent = tok.addr.slice(0, 6) + '...' + tok.addr.slice(-4) + ' · ' + tok.dec + ' decimals';
+  }
+  function buildSelect() {
+    var sel = $('token'); sel.textContent = '';
+    PRESETS.forEach(function (t, i) { var o = el('option', t.sym); o.value = String(i); sel.appendChild(o); });
+    var c = el('option', 'Other token (paste address)'); c.value = 'custom'; sel.appendChild(c);
+  }
+  buildSelect();
+  (function buildChains() {
+    var sel = $('chain');
+    Object.keys(CHAINS).forEach(function (k) { var o = el('option', CHAINS[k].name); o.value = k; sel.appendChild(o); });
+  })();
+  function applyChain(key) {
+    chain = CHAINS[key]; USDC = chain.usdc.addr; QD = chain.usdc.dec; PRESETS = chain.presets; tok = PRESETS[0];
+    rpcIdx = 0; $('rpc').value = ''; $('custom').value = ''; $('custom-wrap').hidden = true; $('tok-note').textContent = '';
+    state.pools = []; state.failed = []; state.error = ''; state.ethUsd = null; state.gasGwei = null; state.block = null; state.rpcUsed = ''; state.registry = null;
+    $('chain-note').textContent = chain.note;
+    buildSelect(); showToken(); render();
+    if (tok.addr === ZERO) { $('token').value = 'custom'; $('custom-wrap').hidden = false; $('tok-note').textContent = 'Paste a verified ERC-20 contract address for this network to begin.'; return; }
+    refresh();
+  }
+  $('chain').addEventListener('change', function () { applyChain(this.value); });
+  $('token').addEventListener('change', function () {
+    var v = this.value, note = $('tok-note'); note.textContent = ''; note.className = 'note';
+    $('custom-wrap').hidden = v !== 'custom';
+    if (v === 'custom') { $('custom').focus(); return; }
+    tok = PRESETS[+v];
+    if (!tok || tok.addr === ZERO) { note.className = 'note err'; note.textContent = 'Select Other token and paste the verified ERC-20 contract address for this chain.'; $('custom-wrap').hidden = false; return; }
+    showToken(); refresh();
+  });
+  $('custom').addEventListener('change', async function () {
+    var note = $('tok-note'); note.className = 'note'; note.textContent = 'Reading token...';
+    try {
+      tok = await resolveCustom(this.value);
+      note.textContent = 'Using ' + tok.sym + ' with ' + tok.dec + ' decimals. ERC-20 only. Verify the token on the selected chain; unknown tokens can be fake, illiquid, taxed or malicious. Check pool liquidity before trusting a result.';
+      showToken(); refresh();
+    } catch (e) { note.className = 'note err'; note.textContent = String(e.message || e); }
+  });
+
+  // ---------- Stablecoin chips and DEX filters ----------
+  STABLES.forEach(function (sym) { var bt = el('button', sym); bt.type = 'button'; bt.className = 'ghost'; bt.dataset.sym = sym; $('stable-chips').appendChild(bt); });
+  $('stable-chips').addEventListener('click', function (e) { var bt = e.target.closest('button[data-sym]'); if (!bt) return; $('dex-query').value = bt.dataset.sym; dexSearch(); });
+  ['dex-net', 'dex-minliq'].forEach(function (id) { $(id).addEventListener('input', drawDex); $(id).addEventListener('change', drawDex); });
+
+  // ---------- Wiring ----------
+  ['loan', 'lfee', 'gasu', 'l2fee', 'slip'].forEach(function (id) { $(id).addEventListener('input', function () { renderCalc(); renderScanner(); }); });
+  ['f-depth', 'f-net', 'f-roi', 'f-impact', 'f-show'].forEach(function (id) { $(id).addEventListener('input', renderScanner); $(id).addEventListener('change', renderScanner); });
+  $('csv').addEventListener('click', exportCsv);
+  $('refresh').addEventListener('click', refresh);
+  $('rpc').addEventListener('change', function () { rpcIdx = 0; state.registry = null; refresh(); });
+  setInterval(function () { if ($('auto').checked && !document.hidden) refresh(); }, 15000);
+  $('chain-note').textContent = chain.note;
+  showToken();
+  render();
+  refresh();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,389 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly minimal user profile document keyed by Firebase Auth UID (PII isolated in private subcollection).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "role": {
+          "type": "string",
+          "enum": ["trader"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document containing the authenticated user's email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-user execution preferences, safety limits, executor addresses, custom private RPCs, and UI state (never stores private keys).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "executionMode": {
+          "type": "string",
+          "enum": ["simulation", "live"]
+        },
+        "simExecutorAddresses": {
+          "type": "object",
+          "description": "Map of chainId to simulated executor EVM address"
+        },
+        "liveExecutorAddresses": {
+          "type": "object",
+          "description": "Map of chainId to live deployed executor EVM address"
+        },
+        "customPrivateRpcUrls": {
+          "type": "object",
+          "description": "Map of chainId to user-configured private RPC HTTPS/WSS URL"
+        },
+        "mevProtectionDefault": {
+          "type": "string",
+          "enum": ["flashbots_fast", "flashbots", "mev_blocker", "public_mempool"]
+        },
+        "emergencyPaused": {
+          "type": "boolean"
+        },
+        "maxGasGwei": {
+          "type": "number"
+        },
+        "dailyLossLimitUsd": {
+          "type": "number"
+        },
+        "gasUnits": {
+          "type": "number"
+        },
+        "gasThresholds": {
+          "type": "object"
+        },
+        "profitAlertConfig": {
+          "type": "object"
+        },
+        "blockAgeFeatureSeen": {
+          "type": "boolean"
+        },
+        "dryRunStartingBalanceUsd": {
+          "type": "number"
+        },
+        "dryRunResetAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "executionMode",
+        "emergencyPaused",
+        "blockAgeFeatureSeen",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExecutionAuditLog": {
+      "title": "ExecutionAuditLog",
+      "description": "Per-user immutable/traceable trade & dry-run audit log entry.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chainId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "chainIdNum": {
+          "type": "number"
+        },
+        "chainName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "pair": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "route": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "flashLoanProvider": {
+          "type": "string",
+          "enum": ["aave_v3", "balancer_v2", "uniswap_v3", "spark_dai"]
+        },
+        "targetContract": {
+          "type": "string",
+          "minLength": 42,
+          "maxLength": 42,
+          "pattern": "^0x[0-9a-fA-F]{40}$"
+        },
+        "borrowUsd": {
+          "type": "number"
+        },
+        "expectedNetProfitUsd": {
+          "type": "number"
+        },
+        "grossProfitUsd": {
+          "type": "number"
+        },
+        "feesAndGasUsd": {
+          "type": "number"
+        },
+        "gasPaidUsd": {
+          "type": "number"
+        },
+        "netPnlUsd": {
+          "type": "number"
+        },
+        "isDryRun": {
+          "type": "boolean"
+        },
+        "estimatedGasUnits": {
+          "type": "number"
+        },
+        "maxFeePerGasGwei": {
+          "type": "number"
+        },
+        "maxPriorityFeeGwei": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "confirmed", "dry_run", "failed"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["onchain", "paper_dry_run", "queued"]
+        },
+        "txHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "blockNumber": {
+          "type": "number"
+        },
+        "liquidityBlockHeight": {
+          "type": "number"
+        },
+        "blockAgeAtExecution": {
+          "type": "number"
+        },
+        "mevProtection": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "explorerUrl": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "walletAddress": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "clientCreatedAt": {
+          "type": "number"
+        },
+        "executedAt": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "id",
+        "chainId",
+        "chainIdNum",
+        "chainName",
+        "pair",
+        "route",
+        "flashLoanProvider",
+        "targetContract",
+        "borrowUsd",
+        "expectedNetProfitUsd",
+        "status",
+        "mode",
+        "detail",
+        "clientCreatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScanAuditLog": {
+      "title": "ScanAuditLog",
+      "description": "Per-user scan audit snapshot recording block heights, filtered counts, and top spread.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scannedAt": {
+          "type": "number"
+        },
+        "totalScanned": {
+          "type": "number"
+        },
+        "eligibleCount": {
+          "type": "number"
+        },
+        "filteredBlockAgeCount": {
+          "type": "number"
+        },
+        "filteredLowProfitCount": {
+          "type": "number"
+        },
+        "topPair": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "topChainId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "topNetProfitUsd": {
+          "type": "number"
+        },
+        "avgRpcLatencyMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "id",
+        "scannedAt",
+        "totalScanned",
+        "eligibleCount",
+        "filteredBlockAgeCount",
+        "filteredLowProfitCount",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "User profile document isolated by UID"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateInfo"
+      },
+      "description": "Isolated user PII document (email)"
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/UserPreferences"
+      },
+      "description": "User execution preferences, safety thresholds, executor addresses, and UI state"
+    },
+    "/users/{userId}/executions/{executionId}": {
+      "schema": {
+        "$ref": "#/entities/ExecutionAuditLog"
+      },
+      "description": "Per-user trade and dry-run audit log entries"
+    },
+    "/users/{userId}/scanAudits/{auditId}": {
+      "schema": {
+        "$ref": "#/entities/ScanAuditLog"
+      },
+      "description": "Per-user market scan audit trail with block age filter counts"
+    }
+  }
+}

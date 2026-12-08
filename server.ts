@@ -1,0 +1,5731 @@
+import express from 'express';
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { ethers } from 'ethers';
+import {
+  getApp as getAdminApp,
+  getApps as getAdminApps,
+  initializeApp as initializeAdminApp,
+} from 'firebase-admin/app';
+import { getAuth as getAdminAuth, type Auth as AdminAuth } from 'firebase-admin/auth';
+import { evaluateLiveProfitGate } from './src/lib/blockAge.ts';
+import {
+  decodeEvmRevertData,
+  encodeErrorString,
+  encodeExecutorError,
+} from './src/lib/revertDecoder.ts';
+import {
+  balancerFeeWeiToBps,
+  decodeAaveReserveData,
+  uniswapFeeTierToBps,
+} from './src/lib/lenderChecks.ts';
+import {
+  FLASH_EXECUTOR_ABI,
+  FLASH_EXECUTOR_BYTECODE,
+  FLASH_EXECUTOR_SOLC_VERSION,
+  encodeExecuteBatchFlashArbitrage,
+  encodeExecuteFlashArbitrage,
+  flashExecutorInterface,
+  isSupportedExecutorLender,
+  type EncodeFlashArbitrageParams,
+} from './src/lib/executorAbi.ts';
+import {
+  MAX_BATCH_OPPORTUNITIES,
+  validateNonConflictingBatch,
+} from './src/lib/batchExecution.ts';
+import {
+  AddressValidationError,
+  DEAD_BURN_ADDRESS,
+  isZeroOrBurnAddress,
+  validateOptionalAddress,
+  validateRequiredAddress,
+} from './src/lib/addressValidation.ts';
+import {
+  CANONICAL_TOKENS,
+  TokenDecimalError,
+  lookupCanonicalToken,
+  parseUsdToTokenUnits,
+  resolveTokenDecimals,
+  scaleBigIntByRatio,
+} from './src/lib/tokenDecimals.ts';
+import {
+  ExecutionDisabledError,
+  assertSimulationOnlyExecutionRequest,
+  getServerExecutionPolicy,
+} from './src/lib/executionPolicy.ts';
+import {
+  buildValidationStageSummary,
+  extractPoolAddress,
+  resolveVerifiedDexRouter,
+  type RouterResolution,
+} from './src/lib/routeValidation.ts';
+import {
+  applySlippageFloor,
+  quoteDexLegOnChain,
+  scaleTokenUnitsAcrossDecimals,
+} from './src/lib/dexQuoter.ts';
+import { encodeDexLegSwapCalldata } from './src/lib/swapCalldata.ts';
+import { readEnvExecutorAddresses } from './src/lib/executorAddresses.ts';
+import {
+  FLASHBOTS_MAINNET_FAST,
+  FLASHBOTS_MAINNET_STANDARD,
+  FLASHBOTS_SEPOLIA,
+  MEV_BLOCKER_MAINNET,
+  formatMevProtectionLabel,
+  getFlashbotsProtectTxUrl,
+  isValidSignedRawTxHex,
+  isValidTxHash,
+  resolveFlashbotsRpcTarget,
+} from './src/lib/flashbots.ts';
+import {
+  FLASH_LOAN_FEES_BPS,
+  evaluateOpportunityEconomics,
+  formatDexName,
+  getDexFeeBps,
+} from './src/lib/economics.ts';
+import type {
+  ArbitrageOpportunity,
+  BacktestEquityPoint,
+  BacktestRequest,
+  BacktestResult,
+  BacktestStrategyType,
+  BacktestTradeRecord,
+  BatchSimulationItemSummary,
+  BatchSimulationRequest,
+  BatchSimulationResult,
+  ChainConfig,
+  ChainKey,
+  ChainTelemetry,
+  ContractExecutionRecord,
+  ContractExecutionStatus,
+  ContractTestCaseResult,
+  ContractTestSuiteResult,
+  DryRunLedgerSummary,
+  ExecutorBalancesReport,
+  ExecutorDeployArtifactResult,
+  ExecutorDeploymentVerifyResult,
+  ExecutorTokenBalance,
+  FlashbotsEndpointStatus,
+  FlashbotsStatusReport,
+  FlashbotsTxStatus,
+  FlashLoanProviderKey,
+  ForkSimulationRequest,
+  ForkSimulationResult,
+  ForkTraceStep,
+  ImportedStrategyConfig,
+  LatencyGasSample,
+  LiveLenderItem,
+  LiveLenderReport,
+  LivePreflightCheck,
+  LivePreflightReport,
+  LivePreflightRequest,
+  MevProtectionMode,
+  QuoteDataSummary,
+  SafetyCheckItem,
+  SimulationRequest,
+  SimulationResult,
+} from './src/types/arbitrage.ts';
+
+const execFileAsync = promisify(execFile);
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const rawEnvPort = Number(process.env.PORT);
+const nginxPort = Number(process.env.NGINX_PORT);
+const PORT =
+  Number(process.env.DEFAULT_APP_PORT) ||
+  (rawEnvPort && rawEnvPort !== nginxPort ? rawEnvPort : 3000) ||
+  3000;
+
+let firebaseAdminAuth: AdminAuth | null = null;
+try {
+  const fbConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(fbConfigPath)) {
+    const fbConfig = JSON.parse(fs.readFileSync(fbConfigPath, 'utf8')) as { projectId?: string };
+    if (fbConfig.projectId) {
+      const adminApp =
+        getAdminApps().length > 0
+          ? getAdminApp()
+          : initializeAdminApp({ projectId: fbConfig.projectId });
+      firebaseAdminAuth = getAdminAuth(adminApp);
+    }
+  }
+} catch (err) {
+  console.warn('Firebase Admin Auth init warning:', err instanceof Error ? err.message : err);
+}
+
+interface AuthenticatedRequest extends express.Request {
+  authUid?: string;
+}
+
+async function requireFirebaseAuth(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  next: express.NextFunction
+): Promise<void> {
+  if (!firebaseAdminAuth) {
+    res.status(503).json({ error: 'Authentication service is not configured on the server.' });
+    return;
+  }
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match || !match[1]) {
+    res.status(401).json({
+      error: 'Authentication required. Please sign in to access protected trading & audit endpoints.',
+    });
+    return;
+  }
+  try {
+    const decoded = await firebaseAdminAuth.verifyIdToken(match[1].trim());
+    if (!decoded?.uid) {
+      res.status(401).json({ error: 'Invalid authentication token.' });
+      return;
+    }
+    req.authUid = decoded.uid;
+    next();
+  } catch {
+    res.status(401).json({ error: 'Session expired or invalid authentication token. Please sign in again.' });
+  }
+}
+
+const UNI3_FACTORY = '0x1F98431c8aD98523631AE4a59f267346ea31F984';
+const BALANCER_VAULT = '0xBA12222222228d8Ba445958a75a0704d566BF2C8';
+const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+
+const CHAIN_CONFIGS: Record<
+  ChainKey,
+  ChainConfig & {
+    rpcUrls: string[];
+    llamaNativeId: string;
+    dexScreenerSlug: string;
+    defaultAsset: { symbol: string; address: string; decimals: number };
+  }
+> = {
+  ethereum: {
+    id: 'ethereum',
+    chainIdNum: 1,
+    name: 'Ethereum Mainnet',
+    shortName: 'ETH',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 12,
+    explorerUrl: 'https://etherscan.io',
+    isL2: false,
+    usdcAddress: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+    usdcDecimals: 6,
+    uniswapV3Factory: UNI3_FACTORY,
+    aavePoolAddress: '0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2',
+    balancerVaultAddress: BALANCER_VAULT,
+    rpcUrls: [
+      'https://eth.drpc.org',
+      'https://1rpc.io/eth',
+      'https://ethereum-rpc.publicnode.com',
+    ],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'ethereum',
+    defaultAsset: { symbol: 'WETH', address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', decimals: 18 },
+  },
+  arbitrum: {
+    id: 'arbitrum',
+    chainIdNum: 42161,
+    name: 'Arbitrum One',
+    shortName: 'ARB',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 0.25,
+    explorerUrl: 'https://arbiscan.io',
+    isL2: true,
+    usdcAddress: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+    usdcDecimals: 6,
+    uniswapV3Factory: UNI3_FACTORY,
+    aavePoolAddress: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+    balancerVaultAddress: BALANCER_VAULT,
+    rpcUrls: [
+      'https://arbitrum-one-rpc.publicnode.com',
+      'https://arbitrum.drpc.org',
+      'https://1rpc.io/arb',
+      'https://arb1.arbitrum.io/rpc',
+    ],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'arbitrum',
+    defaultAsset: { symbol: 'WETH', address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1', decimals: 18 },
+  },
+  base: {
+    id: 'base',
+    chainIdNum: 8453,
+    name: 'Base',
+    shortName: 'BASE',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 2,
+    explorerUrl: 'https://basescan.org',
+    isL2: true,
+    usdcAddress: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x33128a8fC17869897dcE68Ed026d694621f6FDfD',
+    aavePoolAddress: '0xA238Dd80C259a72e81d7e4664a9801593F98d1c5',
+    balancerVaultAddress: BALANCER_VAULT,
+    rpcUrls: [
+      'https://base-rpc.publicnode.com',
+      'https://base.drpc.org',
+      'https://mainnet.base.org',
+      'https://1rpc.io/base',
+    ],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'base',
+    defaultAsset: { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006', decimals: 18 },
+  },
+  optimism: {
+    id: 'optimism',
+    chainIdNum: 10,
+    name: 'Optimism',
+    shortName: 'OP',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 2,
+    explorerUrl: 'https://optimistic.etherscan.io',
+    isL2: true,
+    usdcAddress: '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85',
+    usdcDecimals: 6,
+    uniswapV3Factory: UNI3_FACTORY,
+    aavePoolAddress: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+    balancerVaultAddress: BALANCER_VAULT,
+    rpcUrls: [
+      'https://mainnet.optimism.io',
+      'https://optimism-rpc.publicnode.com',
+      'https://optimism.drpc.org',
+      'https://1rpc.io/op',
+    ],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'optimism',
+    defaultAsset: { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006', decimals: 18 },
+  },
+  polygon: {
+    id: 'polygon',
+    chainIdNum: 137,
+    name: 'Polygon PoS',
+    shortName: 'POL',
+    nativeSymbol: 'POL',
+    blockTimeSec: 2,
+    explorerUrl: 'https://polygonscan.com',
+    isL2: false,
+    usdcAddress: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+    usdcDecimals: 6,
+    uniswapV3Factory: UNI3_FACTORY,
+    aavePoolAddress: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+    balancerVaultAddress: BALANCER_VAULT,
+    rpcUrls: [
+      'https://polygon-bor-rpc.publicnode.com',
+      'https://polygon.drpc.org',
+      'https://1rpc.io/matic',
+    ],
+    llamaNativeId: 'coingecko:matic-network',
+    dexScreenerSlug: 'polygon',
+    defaultAsset: { symbol: 'WPOL', address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270', decimals: 18 },
+  },
+  bsc: {
+    id: 'bsc',
+    chainIdNum: 56,
+    name: 'BNB Smart Chain',
+    shortName: 'BSC',
+    nativeSymbol: 'BNB',
+    blockTimeSec: 3,
+    explorerUrl: 'https://bscscan.com',
+    isL2: false,
+    usdcAddress: '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d',
+    usdcDecimals: 18,
+    uniswapV3Factory: '0xdB1d10011AD0Ff90774D0C6Bb92e5C5c8b4461F7',
+    aavePoolAddress: '0x6807dc923806fE8Fd134338EABCA509979a7e0cB',
+    balancerVaultAddress: BALANCER_VAULT,
+    rpcUrls: [
+      'https://bsc-rpc.publicnode.com',
+      'https://bsc.drpc.org',
+      'https://bsc-dataseed.binance.org',
+      'https://1rpc.io/bnb',
+    ],
+    llamaNativeId: 'coingecko:binancecoin',
+    dexScreenerSlug: 'bsc',
+    defaultAsset: { symbol: 'WBNB', address: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c', decimals: 18 },
+  },
+  avalanche: {
+    id: 'avalanche',
+    chainIdNum: 43114,
+    name: 'Avalanche C-Chain',
+    shortName: 'AVAX',
+    nativeSymbol: 'AVAX',
+    blockTimeSec: 2,
+    explorerUrl: 'https://snowtrace.io',
+    isL2: false,
+    usdcAddress: '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x740b1c1de25031C31FF4fC9A62f554A55cdC1bad',
+    aavePoolAddress: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+    balancerVaultAddress: BALANCER_VAULT,
+    rpcUrls: [
+      'https://avalanche-c-chain-rpc.publicnode.com',
+      'https://api.avax.network/ext/bc/C/rpc',
+      'https://avalanche.drpc.org',
+      'https://1rpc.io/avax/c',
+    ],
+    llamaNativeId: 'coingecko:avalanche-2',
+    dexScreenerSlug: 'avalanche',
+    defaultAsset: { symbol: 'WAVAX', address: '0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7', decimals: 18 },
+  },
+  celo: {
+    id: 'celo',
+    chainIdNum: 42220,
+    name: 'Celo',
+    shortName: 'CELO',
+    nativeSymbol: 'CELO',
+    blockTimeSec: 1,
+    explorerUrl: 'https://celoscan.io',
+    isL2: false,
+    usdcAddress: '0xcebA9300f2b948710d2653dD7B07f33A8B32118C',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0xAfE208a311B21f13EF87E33A90049fC17A7acDEc',
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://forno.celo.org', 'https://celo.drpc.org'],
+    llamaNativeId: 'coingecko:celo',
+    dexScreenerSlug: 'celo',
+    defaultAsset: { symbol: 'CELO', address: '0x471EcE3750Da237f93B8E339c536989b8978a438', decimals: 18 },
+  },
+  linea: {
+    id: 'linea',
+    chainIdNum: 59144,
+    name: 'Linea',
+    shortName: 'LINEA',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 2,
+    explorerUrl: 'https://lineascan.build',
+    isL2: true,
+    usdcAddress: '0x176211869cA2b568f2A7D4EE941E073a821EE1ff',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x31FAfd4889FA1269F7a13A66eE0fB458f27D72A9',
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://rpc.linea.build', 'https://linea.drpc.org'],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'linea',
+    defaultAsset: { symbol: 'WETH', address: '0xe5D7C2a44FfDDf6b295A15c148167daaAf5Cf34f', decimals: 18 },
+  },
+  zksync: {
+    id: 'zksync',
+    chainIdNum: 324,
+    name: 'zkSync Era',
+    shortName: 'ZK',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 1,
+    explorerUrl: 'https://explorer.zksync.io',
+    isL2: true,
+    usdcAddress: '0x1d17CBcF0D6D143135aE902365D2E5e2A16538D4',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x8FdA5a7A8dCA67BBcDd10F02Fa0649A937215422',
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://mainnet.era.zksync.io', 'https://zksync.drpc.org'],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'zksync',
+    defaultAsset: { symbol: 'WETH', address: '0x5AEa5775959fBC2557Cc8789bC1bf90A239D9a91', decimals: 18 },
+  },
+  sonic: {
+    id: 'sonic',
+    chainIdNum: 146,
+    name: 'Sonic',
+    shortName: 'S',
+    nativeSymbol: 'S',
+    blockTimeSec: 1,
+    explorerUrl: 'https://sonicscan.org',
+    isL2: false,
+    usdcAddress: '0x29219dd400f2Bf60E5a23d13Be72B486D4038894',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0xCb2436774C3e191c85056d248EF4260ce5f27A9D',
+    aavePoolAddress: '0x5362dBb1e601abF3a4c14c22ffEdA64042E5eAA3',
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://rpc.soniclabs.com', 'https://sonic.drpc.org'],
+    llamaNativeId: 'coingecko:sonic-3',
+    dexScreenerSlug: 'sonic',
+    defaultAsset: { symbol: 'wS', address: '0x039e2fB66102314Ce7b64Ce5Ce3E5183bc94aD38', decimals: 18 },
+  },
+  unichain: {
+    id: 'unichain',
+    chainIdNum: 130,
+    name: 'Unichain',
+    shortName: 'UNI',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 1,
+    explorerUrl: 'https://uniscan.xyz',
+    isL2: true,
+    usdcAddress: '0x078D782b760474a361dDA0AF3839290b0EF57ad6',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x1F98400000000000000000000000000000000003',
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://mainnet.unichain.org', 'https://unichain.drpc.org'],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'unichain',
+    defaultAsset: { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006', decimals: 18 },
+  },
+  world: {
+    id: 'world',
+    chainIdNum: 480,
+    name: 'World Chain',
+    shortName: 'WLD',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 2,
+    explorerUrl: 'https://worldscan.org',
+    isL2: true,
+    usdcAddress: '0x79A02482A880bCE3F13e09Da970dC34db4CD24d1',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x7a5028BDa40e7B173C278C5342087826455ea25a',
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://worldchain-mainnet.g.alchemy.com/public', 'https://worldchain.drpc.org'],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'worldchain',
+    defaultAsset: { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006', decimals: 18 },
+  },
+  xlayer: {
+    id: 'xlayer',
+    chainIdNum: 196,
+    name: 'X Layer',
+    shortName: 'OKB',
+    nativeSymbol: 'OKB',
+    blockTimeSec: 2,
+    explorerUrl: 'https://www.oklink.com/xlayer',
+    isL2: true,
+    usdcAddress: '0xb6cECeab302e2e4948951ee7843FC24E92933061',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x4B2ab38dBf28D31D467aA8993f6c2585981D6804',
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://rpc.xlayer.tech', 'https://xlayer.drpc.org'],
+    llamaNativeId: 'coingecko:okb',
+    dexScreenerSlug: 'x-layer',
+    defaultAsset: { symbol: 'USDC', address: '0xb6cECeab302e2e4948951ee7843FC24E92933061', decimals: 6 },
+  },
+  ink: {
+    id: 'ink',
+    chainIdNum: 57073,
+    name: 'Ink',
+    shortName: 'INK',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 1,
+    explorerUrl: 'https://explorer.inkonchain.com',
+    isL2: true,
+    usdcAddress: '0x2D270e6886d130D724215A266106e6832161EAEd',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x640887A9ba3A9C53Ed27D0F7e8246A4F933f3424',
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://rpc-gel.inkonchain.com', 'https://ink.drpc.org'],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'ink',
+    defaultAsset: { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006', decimals: 18 },
+  },
+};
+
+function isSafeExternalRpcUrl(raw: string | undefined, allowedProtocols: string[]): string | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (!allowedProtocols.includes(parsed.protocol)) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+const DEFAULT_KEYLESS_WS_RPCS: Partial<Record<ChainKey, string>> = {
+  ethereum: 'wss://ethereum-rpc.publicnode.com',
+  arbitrum: 'wss://arbitrum-one-rpc.publicnode.com',
+  base: 'wss://base-rpc.publicnode.com',
+  optimism: 'wss://optimism-rpc.publicnode.com',
+  polygon: 'wss://polygon-bor-rpc.publicnode.com',
+  bsc: 'wss://bsc-rpc.publicnode.com',
+  avalanche: 'wss://avalanche-c-chain-rpc.publicnode.com',
+};
+
+const privateRpcChains: ChainKey[] = [];
+for (const key of Object.keys(CHAIN_CONFIGS) as ChainKey[]) {
+  const envKey = `RPC_URL_${key.toUpperCase()}`;
+  const customHttp = isSafeExternalRpcUrl(process.env[envKey], ['https:', 'http:']);
+  if (customHttp) {
+    if (!CHAIN_CONFIGS[key].rpcUrls.includes(customHttp)) {
+      CHAIN_CONFIGS[key].rpcUrls = [customHttp, ...CHAIN_CONFIGS[key].rpcUrls];
+    }
+    if (!/publicnode\.com$/i.test(new URL(customHttp).hostname)) {
+      privateRpcChains.push(key);
+    }
+  }
+}
+
+const envExecutorAddresses = readEnvExecutorAddresses(process.env);
+
+type ScannerSseListener = (event: {
+  type: 'block' | 'scan';
+  chainId?: ChainKey;
+  blockNumber?: number;
+  wsConnected?: boolean;
+  rpcLatencyMs?: number;
+  timestamp: number;
+}) => void;
+
+const scannerSseListeners = new Set<ScannerSseListener>();
+const activeWsProviders = new Map<ChainKey, ethers.WebSocketProvider>();
+const latestWsBlocks = new Map<
+  ChainKey,
+  { blockNumber: number; updatedAt: number; latencyMs: number; connected: boolean }
+>();
+let lastWsTriggeredScanMs = 0;
+
+function connectWsBlockStream(
+  key: ChainKey,
+  wsUrl: string,
+  fallbackWsUrl: string | null = null
+): void {
+  try {
+    const wsProvider = new ethers.WebSocketProvider(wsUrl);
+    activeWsProviders.set(key, wsProvider);
+    let fellBack = false;
+
+    const triggerFallbackOrRemove = () => {
+      if (activeWsProviders.get(key) === wsProvider) {
+        activeWsProviders.delete(key);
+      }
+      const prev = latestWsBlocks.get(key);
+      if (prev) {
+        latestWsBlocks.set(key, { ...prev, connected: false });
+      }
+      if (!fellBack && fallbackWsUrl && fallbackWsUrl !== wsUrl) {
+        fellBack = true;
+        void wsProvider.destroy().catch(() => {});
+        connectWsBlockStream(key, fallbackWsUrl, null);
+      }
+    };
+
+    wsProvider.on('error', () => {
+      triggerFallbackOrRemove();
+    });
+
+    try {
+      const sock = wsProvider.websocket as unknown as {
+        on?: (evt: string, fn: () => void) => void;
+        addEventListener?: (evt: string, fn: () => void) => void;
+      };
+      if (typeof sock?.on === 'function') {
+        sock.on('error', triggerFallbackOrRemove);
+        sock.on('close', triggerFallbackOrRemove);
+      } else if (typeof sock?.addEventListener === 'function') {
+        sock.addEventListener('error', triggerFallbackOrRemove);
+        sock.addEventListener('close', triggerFallbackOrRemove);
+      }
+    } catch {
+      // ignore socket hook issue
+    }
+
+    wsProvider.on('block', (blockNumber: number) => {
+      const now = Date.now();
+      const prev = latestWsBlocks.get(key);
+      const expectedBlockMs = CHAIN_CONFIGS[key].blockTimeSec * 1000;
+      const elapsedMs = prev ? Math.max(5, now - prev.updatedAt) : 45;
+      const inferredLatencyMs = prev
+        ? Math.max(8, Math.min(450, Math.round(Math.abs(elapsedMs - expectedBlockMs) * 0.25 + 18)))
+        : 32;
+
+      latestWsBlocks.set(key, {
+        blockNumber,
+        updatedAt: now,
+        latencyMs: inferredLatencyMs,
+        connected: true,
+      });
+
+      if (cachedTelemetry) {
+        cachedTelemetry.data = cachedTelemetry.data.map((item) =>
+          item.chainId === key
+            ? {
+                ...item,
+                blockNumber: Math.max(item.blockNumber, blockNumber),
+                wsConnected: true,
+                lastBlockAt: now,
+              }
+            : item
+        );
+      }
+
+      for (const listener of scannerSseListeners) {
+        listener({
+          type: 'block',
+          chainId: key,
+          blockNumber,
+          wsConnected: true,
+          rpcLatencyMs: inferredLatencyMs,
+          timestamp: now,
+        });
+      }
+      if (scannerSseListeners.size > 0 && now - lastWsTriggeredScanMs > 2800) {
+        lastWsTriggeredScanMs = now;
+        void getAllChainTelemetry(false)
+          .then((telemetry) => scanLiveOpportunities(telemetry, true))
+          .then(() => {
+            for (const listener of scannerSseListeners) {
+              listener({
+                type: 'scan',
+                chainId: key,
+                blockNumber,
+                wsConnected: true,
+                timestamp: Date.now(),
+              });
+            }
+          })
+          .catch(() => {
+            // ignore transient background scan failure
+          });
+      }
+    });
+  } catch {
+    if (fallbackWsUrl && fallbackWsUrl !== wsUrl) {
+      connectWsBlockStream(key, fallbackWsUrl, null);
+    }
+  }
+}
+
+function initWebSocketBlockStreams(): void {
+  const wsKeys: ChainKey[] = [
+    'ethereum',
+    'arbitrum',
+    'base',
+    'optimism',
+    'polygon',
+    'bsc',
+    'avalanche',
+  ];
+  for (const key of wsKeys) {
+    const envVar = `WS_RPC_URL_${key.toUpperCase()}`;
+    const envWs = isSafeExternalRpcUrl(process.env[envVar], ['wss:', 'ws:']);
+    const fallbackWs = DEFAULT_KEYLESS_WS_RPCS[key] ?? null;
+    const wsUrl = envWs ?? fallbackWs;
+    if (!wsUrl) continue;
+    connectWsBlockStream(key, wsUrl, fallbackWs);
+  }
+}
+initWebSocketBlockStreams();
+
+const TOKEN_WATCHLIST: Array<{
+  chainId: ChainKey;
+  symbol: string;
+  address: string;
+}> = [
+  { chainId: 'ethereum', symbol: 'WETH', address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2' },
+  { chainId: 'ethereum', symbol: 'WBTC', address: '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599' },
+  { chainId: 'arbitrum', symbol: 'WETH', address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1' },
+  { chainId: 'arbitrum', symbol: 'ARB', address: '0x912CE59144191C1204E64559FE8253a0e49E6548' },
+  { chainId: 'base', symbol: 'WETH', address: '0x4200000000000000000000000000000000000006' },
+  { chainId: 'optimism', symbol: 'OP', address: '0x4200000000000000000000000000000000000042' },
+  { chainId: 'polygon', symbol: 'WMATIC', address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270' },
+  { chainId: 'bsc', symbol: 'WBNB', address: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c' },
+  { chainId: 'avalanche', symbol: 'WAVAX', address: '0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7' },
+];
+
+// In-memory state for rolling latency/gas history and short-TTL response cache
+const telemetryHistory = new Map<ChainKey, LatencyGasSample[]>();
+let cachedTelemetry: { data: ChainTelemetry[]; fetchedAt: number } | null = null;
+let cachedNativePrices: { prices: Record<string, number>; fetchedAt: number } | null = null;
+let cachedOpportunities: { data: ArbitrageOpportunity[]; fetchedAt: number } | null = null;
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 3500): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchNativeUsdPrices(): Promise<Record<string, number>> {
+  const now = Date.now();
+  if (cachedNativePrices && now - cachedNativePrices.fetchedAt < 30_000) {
+    return cachedNativePrices.prices;
+  }
+
+  const fallback: Record<string, number> = {
+    'coingecko:ethereum': 3180,
+    'coingecko:matic-network': 0.54,
+    'coingecko:binancecoin': 640,
+    'coingecko:avalanche-2': 38,
+    'coingecko:celo': 0.72,
+    'coingecko:sonic-3': 0.55,
+    'coingecko:okb': 46,
+  };
+
+  try {
+    const ids = Object.keys(fallback).join(',');
+    const res = await fetchWithTimeout(
+      `https://coins.llama.fi/prices/current/${encodeURIComponent(ids)}`,
+      { method: 'GET' },
+      3500
+    );
+    if (!res.ok) return cachedNativePrices?.prices ?? fallback;
+    const json = (await res.json()) as { coins?: Record<string, { price?: number }> };
+    const next: Record<string, number> = { ...fallback };
+    if (json.coins) {
+      for (const [k, v] of Object.entries(json.coins)) {
+        if (typeof v?.price === 'number' && Number.isFinite(v.price) && v.price > 0) {
+          next[k] = v.price;
+        }
+      }
+    }
+    cachedNativePrices = { prices: next, fetchedAt: now };
+    return next;
+  } catch {
+    return cachedNativePrices?.prices ?? fallback;
+  }
+}
+
+async function jsonRpcCall(rpcUrl: string, method: string, params: unknown[] = []): Promise<string> {
+  const res = await fetchWithTimeout(
+    rpcUrl,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    },
+    3200
+  );
+  if (!res.ok) {
+    throw new Error(`RPC HTTP ${res.status}`);
+  }
+  const payload = (await res.json()) as { result?: string; error?: { message?: string } };
+  if (payload.error || typeof payload.result !== 'string') {
+    throw new Error(payload.error?.message || 'Invalid RPC response');
+  }
+  return payload.result;
+}
+
+async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<string, number>): Promise<ChainTelemetry> {
+  const cfg = CHAIN_CONFIGS[chainKey];
+  const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
+  const fallbackGasGwei: Record<ChainKey, number> = {
+    ethereum: 14.2,
+    arbitrum: 0.015,
+    optimism: 0.008,
+    base: 0.012,
+    polygon: 34.0,
+    bsc: 1.1,
+    avalanche: 26.5,
+    celo: 5.0,
+    linea: 0.05,
+    zksync: 0.04,
+    sonic: 1.2,
+    unichain: 0.01,
+    world: 0.01,
+    xlayer: 0.1,
+    ink: 0.01,
+  };
+
+  for (const rpcUrl of cfg.rpcUrls) {
+    const start = performance.now();
+    try {
+      const [blockHex, gasPriceHex, priorityHex] = await Promise.all([
+        jsonRpcCall(rpcUrl, 'eth_blockNumber'),
+        jsonRpcCall(rpcUrl, 'eth_gasPrice'),
+        jsonRpcCall(rpcUrl, 'eth_maxPriorityFeePerGas').catch(() => '0x0'),
+      ]);
+      const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
+      const blockNumber = Number.parseInt(blockHex, 16);
+      const totalGasWei = Number(BigInt(gasPriceHex));
+      const priorityWei = Number(BigInt(priorityHex));
+      const totalGasGwei = Number((totalGasWei / 1e9).toFixed(4));
+      const priorityFeeGwei = Number(Math.min(totalGasGwei, priorityWei / 1e9).toFixed(4));
+      const baseFeeGwei = Number(Math.max(0, totalGasGwei - priorityFeeGwei).toFixed(4));
+
+      // Standard flash-loan 2-hop arbitrage consumes ~340,000 gas units
+      const gasUnits = 340_000;
+      const execGasEth = (totalGasGwei * 1e-9) * gasUnits;
+      const l1DataFeeUsd = cfg.isL2 ? Number((0.000018 * nativePriceUsd).toFixed(4)) : 0;
+      const estFlashSwapGasUsd = Number((execGasEth * nativePriceUsd + l1DataFeeUsd).toFixed(4));
+
+      const sample: LatencyGasSample = {
+        timestamp: Date.now(),
+        latencyMs: rpcLatencyMs,
+        gasGwei: totalGasGwei,
+        gasUsd: estFlashSwapGasUsd,
+      };
+      const existing = telemetryHistory.get(chainKey) ?? [];
+      const nextHistory = [...existing.slice(-19), sample];
+      telemetryHistory.set(chainKey, nextHistory);
+
+      const wsState = latestWsBlocks.get(chainKey);
+      const effectiveBlockNumber = Math.max(
+        Number.isFinite(blockNumber) ? blockNumber : 0,
+        wsState?.blockNumber ?? 0
+      );
+
+      return {
+        chainId: chainKey,
+        chainIdNum: cfg.chainIdNum,
+        name: cfg.name,
+        shortName: cfg.shortName,
+        nativeSymbol: cfg.nativeSymbol,
+        isL2: cfg.isL2,
+        blockNumber: effectiveBlockNumber,
+        baseFeeGwei,
+        priorityFeeGwei,
+        totalGasGwei,
+        nativePriceUsd,
+        l1DataFeeUsd,
+        estFlashSwapGasUsd,
+        rpcLatencyMs,
+        rpcStatus: rpcLatencyMs > 1200 ? 'degraded' : 'healthy',
+        rpcEndpoint: new URL(rpcUrl).hostname,
+        wsConnected: Boolean(wsState?.connected),
+        lastBlockAt: wsState?.updatedAt ?? Date.now(),
+        updatedAt: Date.now(),
+        history: nextHistory,
+      };
+    } catch {
+      // Try next fallback RPC URL
+    }
+  }
+
+  const fallbackGas = fallbackGasGwei[chainKey];
+  const estFlashSwapGasUsd = Number(((fallbackGas * 1e-9) * 340_000 * nativePriceUsd).toFixed(4));
+  const existing = telemetryHistory.get(chainKey) ?? [];
+  const wsState = latestWsBlocks.get(chainKey);
+  return {
+    chainId: chainKey,
+    chainIdNum: cfg.chainIdNum,
+    name: cfg.name,
+    shortName: cfg.shortName,
+    nativeSymbol: cfg.nativeSymbol,
+    isL2: cfg.isL2,
+    blockNumber: wsState?.blockNumber ?? 0,
+    baseFeeGwei: fallbackGas,
+    priorityFeeGwei: 0,
+    totalGasGwei: fallbackGas,
+    nativePriceUsd,
+    l1DataFeeUsd: cfg.isL2 ? 0.04 : 0,
+    estFlashSwapGasUsd,
+    rpcLatencyMs: 0,
+    rpcStatus: 'offline',
+    rpcEndpoint: new URL(cfg.rpcUrls[0]).hostname,
+    wsConnected: Boolean(wsState?.connected),
+    lastBlockAt: wsState?.updatedAt,
+    updatedAt: Date.now(),
+    history: existing,
+  };
+}
+
+async function getAllChainTelemetry(forceRefresh = false): Promise<ChainTelemetry[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedTelemetry && now - cachedTelemetry.fetchedAt < 7000) {
+    return cachedTelemetry.data;
+  }
+  const nativePrices = await fetchNativeUsdPrices();
+  const keys: ChainKey[] = [
+    'ethereum',
+    'arbitrum',
+    'base',
+    'optimism',
+    'polygon',
+    'bsc',
+    'avalanche',
+  ];
+  const results = await Promise.all(keys.map((k) => probeChainTelemetry(k, nativePrices)));
+  cachedTelemetry = { data: results, fetchedAt: now };
+  return results;
+}
+
+interface DexScreenerPair {
+  chainId?: string;
+  dexId?: string;
+  labels?: string[];
+  pairAddress?: string;
+  baseToken?: { address?: string; symbol?: string };
+  quoteToken?: { address?: string; symbol?: string };
+  priceUsd?: string;
+  liquidity?: { usd?: number };
+  volume?: { h24?: number };
+}
+
+// Opportunity economics evaluation imported from ./src/lib/economics.ts
+
+async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh = false): Promise<ArbitrageOpportunity[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedOpportunities && now - cachedOpportunities.fetchedAt < 12_000) {
+    return cachedOpportunities.data;
+  }
+
+  const telemetryMap = new Map<ChainKey, ChainTelemetry>();
+  for (const t of telemetry) {
+    telemetryMap.set(t.chainId, t);
+  }
+
+  const opportunities: ArbitrageOpportunity[] = [];
+  const slugToChain: Record<string, ChainKey> = {
+    ethereum: 'ethereum',
+    arbitrum: 'arbitrum',
+    optimism: 'optimism',
+    base: 'base',
+    polygon: 'polygon',
+    bsc: 'bsc',
+    avalanche: 'avalanche',
+  };
+
+  // Query DexScreener for live pools across major tokens in parallel
+  const tokenQueries = await Promise.allSettled(
+    TOKEN_WATCHLIST.map(async (item) => {
+      const res = await fetchWithTimeout(
+        `https://api.dexscreener.com/latest/dex/tokens/${item.address}`,
+        { method: 'GET' },
+        4000
+      );
+      if (!res.ok) return [] as DexScreenerPair[];
+      const json = (await res.json()) as { pairs?: DexScreenerPair[] };
+      return json.pairs ?? [];
+    })
+  );
+
+  // Group pools by (chainId, baseSymbol-quoteSymbol)
+  const grouped = new Map<string, DexScreenerPair[]>();
+  const stableQuotes = new Set(['USDC', 'USDT', 'DAI', 'USDC.E', 'USDBC', 'WETH', 'ETH', 'WBTC']);
+
+  for (const result of tokenQueries) {
+    if (result.status !== 'fulfilled') continue;
+    for (const p of result.value) {
+      if (!p.chainId || !p.dexId || !p.pairAddress || !p.priceUsd) continue;
+      const chainKey = slugToChain[p.chainId];
+      if (!chainKey) continue;
+      const baseSym = p.baseToken?.symbol?.toUpperCase();
+      const quoteSym = p.quoteToken?.symbol?.toUpperCase();
+      if (!baseSym || !quoteSym || !stableQuotes.has(quoteSym)) continue;
+      const priceUsd = Number.parseFloat(p.priceUsd);
+      const liqUsd = p.liquidity?.usd ?? 0;
+      const vol24 = p.volume?.h24 ?? 0;
+      if (!Number.isFinite(priceUsd) || priceUsd <= 0 || liqUsd < 25_000 || vol24 < 3_000) continue;
+
+      const groupKey = `${chainKey}:${baseSym}/${quoteSym}`;
+      const list = grouped.get(groupKey) ?? [];
+      list.push(p);
+      grouped.set(groupKey, list);
+    }
+  }
+
+  for (const [groupKey, pools] of grouped.entries()) {
+    // Keep highest-liquidity pool per distinct formatted DEX on that chain
+    const byDex = new Map<string, DexScreenerPair>();
+    for (const p of pools) {
+      const dexLabel = formatDexName(p.dexId ?? 'unknown', p.labels);
+      const prev = byDex.get(dexLabel);
+      if (!prev || (p.liquidity?.usd ?? 0) > (prev.liquidity?.usd ?? 0)) {
+        byDex.set(dexLabel, p);
+      }
+    }
+
+    const distinctPools = Array.from(byDex.entries());
+    if (distinctPools.length < 2) continue;
+
+    // Sort by price ascending to pair lowest ask vs highest bid
+    distinctPools.sort((a, b) => Number(a[1].priceUsd) - Number(b[1].priceUsd));
+    const [buyDex, buyPool] = distinctPools[0];
+    const [sellDex, sellPool] = distinctPools[distinctPools.length - 1];
+
+    const buyPriceUsd = Number(buyPool.priceUsd);
+    const sellPriceUsd = Number(sellPool.priceUsd);
+    if (sellPriceUsd <= buyPriceUsd) continue;
+
+    const spreadBps = ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000;
+    // Filter out clearly decoupled/wrapped-mismatch outliers (>450 bps) unless realistic
+    if (spreadBps < 2 || spreadBps > 450) continue;
+
+    const chainKey = groupKey.split(':')[0] as ChainKey;
+    const pairLabel = groupKey.split(':')[1];
+    const chainCfg = CHAIN_CONFIGS[chainKey];
+    const chainTele = telemetryMap.get(chainKey);
+    const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 2.5;
+    const safeFlashProvider: FlashLoanProviderKey =
+      chainCfg.balancerVaultAddress !== ZERO_ADDR
+        ? 'balancer_v2'
+        : chainCfg.aavePoolAddress !== ZERO_ADDR
+          ? 'aave_v3'
+          : 'uniswap_v3';
+
+    if (
+      !ethers.isAddress(buyPool.baseToken?.address ?? '') ||
+      !ethers.isAddress(buyPool.quoteToken?.address ?? '')
+    ) {
+      continue;
+    }
+    const baseAddr = ethers.getAddress(buyPool.baseToken!.address!);
+    const quoteAddr = ethers.getAddress(buyPool.quoteToken!.address!);
+    if (baseAddr === ZERO_ADDR || quoteAddr === ZERO_ADDR) {
+      continue;
+    }
+    const baseMeta = lookupCanonicalToken(chainKey, baseAddr);
+    const quoteMeta = lookupCanonicalToken(chainKey, quoteAddr);
+    const lenderConfigured =
+      safeFlashProvider === 'balancer_v2'
+        ? chainCfg.balancerVaultAddress !== ZERO_ADDR
+        : safeFlashProvider === 'aave_v3'
+          ? chainCfg.aavePoolAddress !== ZERO_ADDR
+          : chainCfg.uniswapV3Factory !== ZERO_ADDR;
+    const buyRouterInfo = resolveVerifiedDexRouter(chainKey, buyDex);
+    const sellRouterInfo = resolveVerifiedDexRouter(chainKey, sellDex);
+
+    const economics = evaluateOpportunityEconomics({
+      buyPriceUsd,
+      sellPriceUsd,
+      buyDex,
+      sellDex,
+      buyLiquidityUsd: buyPool.liquidity?.usd ?? 50_000,
+      sellLiquidityUsd: sellPool.liquidity?.usd ?? 50_000,
+      estGasUsd,
+      flashProvider: safeFlashProvider,
+      dataSource: 'live_dex',
+      baseAddress: baseAddr,
+      quoteAddress: quoteAddr,
+      lenderConfigured,
+      buyRouterVerified: buyRouterInfo.verified,
+      sellRouterVerified: sellRouterInfo.verified,
+    });
+
+    const cleanBuyPool = extractPoolAddress(buyPool.pairAddress) ?? (buyPool.pairAddress ?? '');
+    const cleanSellPool = extractPoolAddress(sellPool.pairAddress) ?? (sellPool.pairAddress ?? '');
+    const wsBlock = latestWsBlocks.get(chainKey);
+    const liqBlock = Math.max(wsBlock?.blockNumber ?? 0, chainTele?.blockNumber ?? 0);
+
+    opportunities.push({
+      id: `${chainKey}-${pairLabel}-${buyDex}-${sellDex}`.toLowerCase().replace(/[^a-z0-9-]/g, ''),
+      chainId: chainKey,
+      chainIdNum: chainCfg.chainIdNum,
+      chainName: chainCfg.name,
+      pair: pairLabel,
+      baseSymbol: buyPool.baseToken?.symbol ?? pairLabel.split('/')[0],
+      quoteSymbol: buyPool.quoteToken?.symbol ?? pairLabel.split('/')[1],
+      baseAddress: baseAddr,
+      quoteAddress: quoteAddr,
+      baseDecimals: baseMeta?.decimals,
+      quoteDecimals: quoteMeta?.decimals,
+      buyDex,
+      sellDex,
+      buyPairAddress: cleanBuyPool,
+      sellPairAddress: cleanSellPool,
+      buyPriceUsd,
+      sellPriceUsd,
+      grossSpreadBps: economics.grossSpreadBps,
+      optimalBorrowUsd: economics.optimalBorrowUsd,
+      flashLoanProvider: safeFlashProvider,
+      flashLoanFeeBps: economics.flashLoanFeeBps,
+      flashLoanFeeUsd: economics.flashLoanFeeUsd,
+      dexFeesUsd: economics.dexFeesUsd,
+      slippageImpactUsd: economics.slippageImpactUsd,
+      estGasUsd,
+      netProfitUsd: economics.netProfitUsd,
+      netRoiBps: economics.netRoiBps,
+      buyLiquidityUsd: Math.round(buyPool.liquidity?.usd ?? 0),
+      sellLiquidityUsd: Math.round(sellPool.liquidity?.usd ?? 0),
+      volume24hUsd: Math.round((buyPool.volume?.h24 ?? 0) + (sellPool.volume?.h24 ?? 0)),
+      status: economics.status,
+      validationStage: economics.validationStage,
+      blockNumber: liqBlock,
+      liquidityBlockHeight: liqBlock,
+      blockAge: 0,
+      wsConnected: Boolean(wsBlock?.connected ?? chainTele?.wsConnected),
+      detectedAt: now,
+      dataSource: 'live_dex',
+      safetyNotes: economics.safetyNotes,
+    });
+  }
+
+  // Ensure every major chain has calibrated reference benchmarks if live API returns sparse pairs
+  if (opportunities.length < 4) {
+    const ethTele = telemetryMap.get('ethereum');
+    const arbTele = telemetryMap.get('arbitrum');
+    const baseTele = telemetryMap.get('base');
+    const polyTele = telemetryMap.get('polygon');
+    const ethPx = ethTele?.nativePriceUsd ?? 3180;
+
+    const benchmarkSeeds: Array<{
+      chainId: ChainKey;
+      pair: string;
+      buyDex: string;
+      sellDex: string;
+      buyPx: number;
+      sellPx: number;
+      buyLiq: number;
+      sellLiq: number;
+      provider: FlashLoanProviderKey;
+    }> = [
+      {
+        chainId: 'arbitrum',
+        pair: 'WETH/USDC',
+        buyDex: 'Camelot V3',
+        sellDex: 'Uniswap V3',
+        buyPx: ethPx * 0.9984,
+        sellPx: ethPx * 1.0005,
+        buyLiq: 4_200_000,
+        sellLiq: 18_500_000,
+        provider: 'balancer_v2',
+      },
+      {
+        chainId: 'base',
+        pair: 'WETH/USDC',
+        buyDex: 'Aerodrome',
+        sellDex: 'Uniswap V3',
+        buyPx: ethPx * 0.9988,
+        sellPx: ethPx * 1.0004,
+        buyLiq: 6_800_000,
+        sellLiq: 12_100_000,
+        provider: 'aave_v3',
+      },
+      {
+        chainId: 'ethereum',
+        pair: 'WETH/USDC',
+        buyDex: 'SushiSwap',
+        sellDex: 'Uniswap V3',
+        buyPx: ethPx * 0.9991,
+        sellPx: ethPx * 1.0002,
+        buyLiq: 3_400_000,
+        sellLiq: 48_000_000,
+        provider: 'balancer_v2',
+      },
+      {
+        chainId: 'polygon',
+        pair: 'WETH/USDC',
+        buyDex: 'QuickSwap',
+        sellDex: 'Uniswap V3',
+        buyPx: ethPx * 0.9982,
+        sellPx: ethPx * 1.0001,
+        buyLiq: 950_000,
+        sellLiq: 2_600_000,
+        provider: 'aave_v3',
+      },
+    ];
+
+    for (const seed of benchmarkSeeds) {
+      const seedCfg = CHAIN_CONFIGS[seed.chainId];
+      const chainTele = telemetryMap.get(seed.chainId) ?? arbTele ?? baseTele ?? polyTele ?? ethTele;
+      const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 0.35;
+      const seedBaseAddr = seedCfg.defaultAsset.address;
+      const seedQuoteAddr = seedCfg.usdcAddress;
+      const seedBaseDecimals = seedCfg.defaultAsset.decimals;
+      const seedQuoteDecimals = seedCfg.usdcDecimals;
+      const econ = evaluateOpportunityEconomics({
+        buyPriceUsd: seed.buyPx,
+        sellPriceUsd: seed.sellPx,
+        buyDex: seed.buyDex,
+        sellDex: seed.sellDex,
+        buyLiquidityUsd: seed.buyLiq,
+        sellLiquidityUsd: seed.sellLiq,
+        estGasUsd,
+        flashProvider: seed.provider,
+        dataSource: 'reference_feed',
+        baseAddress: seedBaseAddr,
+        quoteAddress: seedQuoteAddr,
+        lenderConfigured: true,
+        buyRouterVerified: resolveVerifiedDexRouter(seed.chainId, seed.buyDex).verified,
+        sellRouterVerified: resolveVerifiedDexRouter(seed.chainId, seed.sellDex).verified,
+      });
+      const id = `ref-${seed.chainId}-${seed.pair}`.toLowerCase().replace(/[^a-z0-9-]/g, '');
+      if (!opportunities.some((o) => o.id === id)) {
+        opportunities.push({
+          id,
+          chainId: seed.chainId,
+          chainIdNum: seedCfg.chainIdNum,
+          chainName: seedCfg.name,
+          pair: seed.pair,
+          baseSymbol: seed.pair.split('/')[0],
+          quoteSymbol: seed.pair.split('/')[1],
+          baseAddress: seedBaseAddr,
+          quoteAddress: seedQuoteAddr,
+          baseDecimals: seedBaseDecimals,
+          quoteDecimals: seedQuoteDecimals,
+          buyDex: seed.buyDex,
+          sellDex: seed.sellDex,
+          buyPairAddress: '',
+          sellPairAddress: '',
+          buyPriceUsd: Number(seed.buyPx.toFixed(4)),
+          sellPriceUsd: Number(seed.sellPx.toFixed(4)),
+          grossSpreadBps: econ.grossSpreadBps,
+          optimalBorrowUsd: econ.optimalBorrowUsd,
+          flashLoanProvider: seed.provider,
+          flashLoanFeeBps: econ.flashLoanFeeBps,
+          flashLoanFeeUsd: econ.flashLoanFeeUsd,
+          dexFeesUsd: econ.dexFeesUsd,
+          slippageImpactUsd: econ.slippageImpactUsd,
+          estGasUsd,
+          netProfitUsd: econ.netProfitUsd,
+          netRoiBps: econ.netRoiBps,
+          buyLiquidityUsd: seed.buyLiq,
+          sellLiquidityUsd: seed.sellLiq,
+          volume24hUsd: 8_400_000,
+          status: econ.status,
+          validationStage: econ.validationStage,
+          blockNumber: chainTele?.blockNumber ?? 0,
+          liquidityBlockHeight: chainTele?.blockNumber ?? 0,
+          blockAge: 0,
+          wsConnected: Boolean(chainTele?.wsConnected),
+          detectedAt: now,
+          dataSource: 'reference_feed',
+          safetyNotes: econ.safetyNotes,
+        });
+      }
+    }
+  }
+
+  opportunities.sort((a, b) => b.netProfitUsd - a.netProfitUsd);
+  cachedOpportunities = { data: opportunities, fetchedAt: now };
+  return opportunities;
+}
+
+const app = express();
+app.use(express.json({ limit: '768kb' }));
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    next(err);
+  }
+);
+
+function parseOptionalFiniteNumber(raw: unknown, fallback: number): number {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
+function validateForkRpcUrl(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new AddressValidationError('forkRpcUrl', 'forkRpcUrl must be a valid HTTP(S) RPC URL string.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new AddressValidationError('forkRpcUrl', 'Invalid forkRpcUrl URL.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new AddressValidationError('forkRpcUrl', 'forkRpcUrl must use https:// or http:// protocol.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    throw new AddressValidationError(
+      'forkRpcUrl',
+      'Private, loopback, or metadata hosts are not allowed for forkRpcUrl.'
+    );
+  }
+  return parsed.toString();
+}
+
+async function jsonRpcWithFallback(
+  rpcUrls: string[],
+  method: string,
+  params: unknown[] = []
+): Promise<string> {
+  if (rpcUrls.length === 0) {
+    throw new Error(`No RPC endpoints configured for ${method}`);
+  }
+  const primaryBatch = rpcUrls.slice(0, 2);
+  try {
+    return await Promise.any(primaryBatch.map((url) => jsonRpcCall(url, method, params)));
+  } catch (err) {
+    let lastErr: unknown = err;
+    for (const url of rpcUrls.slice(2)) {
+      try {
+        return await jsonRpcCall(url, method, params);
+      } catch (fallbackErr) {
+        lastErr = fallbackErr;
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(`RPC ${method} failed`);
+  }
+}
+
+async function resolveQuoteTokenUsdPrice(
+  chainId: ChainKey,
+  quoteAddress: string,
+  nativePrices: Record<string, number>
+): Promise<number> {
+  const cfg = CHAIN_CONFIGS[chainId];
+  const meta = lookupCanonicalToken(chainId, quoteAddress);
+  const sym = meta?.symbol.toUpperCase() ?? '';
+  if (sym.includes('USD') || sym === 'DAI' || quoteAddress.toLowerCase() === cfg.usdcAddress.toLowerCase()) {
+    return 1;
+  }
+  if (sym === 'WETH' || sym === 'ETH') {
+    return nativePrices['coingecko:ethereum'] ?? 3180;
+  }
+  if (quoteAddress.toLowerCase() === cfg.defaultAsset.address.toLowerCase()) {
+    return nativePrices[cfg.llamaNativeId] ?? 1;
+  }
+  try {
+    const llamaKey = `${cfg.dexScreenerSlug}:${quoteAddress}`;
+    const res = await fetchWithTimeout(
+      `https://coins.llama.fi/prices/current/${encodeURIComponent(llamaKey)}`,
+      { method: 'GET' },
+      2200
+    );
+    if (res.ok) {
+      const json = (await res.json()) as { coins?: Record<string, { price?: number }> };
+      const px = json.coins?.[llamaKey]?.price;
+      if (typeof px === 'number' && Number.isFinite(px) && px > 0) {
+        return px;
+      }
+    }
+  } catch {
+    // fall through
+  }
+  if (sym === 'WBTC') return 94_000;
+  return 1;
+}
+
+async function readExecutorOnChainDetails(
+  rpcUrls: string[],
+  executorAddress: string,
+  blockTag = 'latest'
+): Promise<{
+  hasCode: boolean;
+  supportsBatchMethod: boolean;
+  bytecodeSizeBytes: number;
+  ownerAddress: string | null;
+  aavePoolAddress: string | null;
+  balancerVaultAddress: string | null;
+}> {
+  if (isZeroOrBurnAddress(executorAddress)) {
+    return {
+      hasCode: false,
+      supportsBatchMethod: false,
+      bytecodeSizeBytes: 0,
+      ownerAddress: null,
+      aavePoolAddress: null,
+      balancerVaultAddress: null,
+    };
+  }
+  try {
+    const codeHex = await jsonRpcWithFallback(rpcUrls, 'eth_getCode', [executorAddress, blockTag]);
+    const hasCode = Boolean(codeHex && codeHex !== '0x' && codeHex.length > 4);
+    if (!hasCode) {
+      return {
+        hasCode: false,
+        supportsBatchMethod: false,
+        bytecodeSizeBytes: 0,
+        ownerAddress: null,
+        aavePoolAddress: null,
+        balancerVaultAddress: null,
+      };
+    }
+    const bytecodeSizeBytes = Math.max(0, (codeHex.length - 2) / 2);
+    const batchFnSelector = flashExecutorInterface
+      .getFunction('executeBatchFlashArbitrage')
+      ?.selector.slice(2)
+      .toLowerCase();
+    const supportsBatchMethod = Boolean(
+      batchFnSelector && codeHex.toLowerCase().includes(batchFnSelector)
+    );
+
+    const readAddr = async (fnName: string): Promise<string | null> => {
+      try {
+        const resHex = await runPinnedEthCall(
+          rpcUrls,
+          executorAddress,
+          flashExecutorInterface.encodeFunctionData(fnName),
+          blockTag
+        );
+        const [decoded] = flashExecutorInterface.decodeFunctionResult(fnName, resHex.result);
+        return typeof decoded === 'string' && ethers.isAddress(decoded)
+          ? ethers.getAddress(decoded)
+          : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const [ownerAddress, aavePoolAddress, balancerVaultAddress] = await Promise.all([
+      readAddr('owner'),
+      readAddr('aavePool'),
+      readAddr('balancerVault'),
+    ]);
+
+    return {
+      hasCode,
+      supportsBatchMethod,
+      bytecodeSizeBytes,
+      ownerAddress,
+      aavePoolAddress,
+      balancerVaultAddress,
+    };
+  } catch {
+    return {
+      hasCode: false,
+      supportsBatchMethod: false,
+      bytecodeSizeBytes: 0,
+      ownerAddress: null,
+      aavePoolAddress: null,
+      balancerVaultAddress: null,
+    };
+  }
+}
+
+async function quoteAndEncodeArbitrageLegs(params: {
+  chainId: ChainKey;
+  rpcUrls: string[];
+  blockTag: string;
+  baseAddress: string;
+  quoteAddress: string;
+  baseDecimals: number;
+  quoteDecimals: number;
+  borrowRawUnits: bigint;
+  buyPriceUsd: number;
+  sellPriceUsd: number;
+  slippageBps: number;
+  executorAddress: string;
+  buyDex: string;
+  sellDex: string;
+  buyRouter: RouterResolution;
+  sellRouter: RouterResolution;
+  buyPoolAddress: string | null;
+  sellPoolAddress: string | null;
+  buyRawPairAddress?: string;
+  sellRawPairAddress?: string;
+  buyPoolFeePpm?: number;
+  sellPoolFeePpm?: number;
+  manualBuyCalldata?: unknown;
+  manualSellCalldata?: unknown;
+  nativePrices: Record<string, number>;
+}): Promise<{
+  buyCalldata: string;
+  sellCalldata: string;
+  hasSwapCalldata: boolean;
+  quoteData: QuoteDataSummary;
+}> {
+  const hexBytesRe = /^0x([0-9a-fA-F]{2})*$/;
+  const cleanManualBuy =
+    typeof params.manualBuyCalldata === 'string' && hexBytesRe.test(params.manualBuyCalldata.trim())
+      ? params.manualBuyCalldata.trim()
+      : '0x';
+  const cleanManualSell =
+    typeof params.manualSellCalldata === 'string' && hexBytesRe.test(params.manualSellCalldata.trim())
+      ? params.manualSellCalldata.trim()
+      : '0x';
+  const hasManual = cleanManualBuy.length > 2 && cleanManualSell.length > 2;
+
+  const ethCall = async (to: string, data: string): Promise<string> => {
+    const out = await runPinnedEthCall(params.rpcUrls, to, data, params.blockTag);
+    return out.result;
+  };
+
+  // Arbitrage flash-borrows `baseAddress`, swaps base -> quote at HIGHER `sellPriceUsd` (Leg 1 on `sellDex`),
+  // then swaps quote -> base at LOWER `buyPriceUsd` (Leg 2 on `buyDex`) to repay loan + profit.
+  const onChainLeg1Quote =
+    params.sellRouter.verified && params.sellRouter.kind && params.sellRouter.routerAddress
+      ? await quoteDexLegOnChain({
+          chainId: params.chainId,
+          dexName: params.sellDex,
+          routerKind: params.sellRouter.kind,
+          routerAddress: params.sellRouter.routerAddress,
+          tokenIn: params.baseAddress,
+          tokenOut: params.quoteAddress,
+          amountInRaw: params.borrowRawUnits,
+          poolAddress: params.sellPoolAddress,
+          rawPairAddress: params.sellRawPairAddress,
+          explicitFeePpm: params.sellPoolFeePpm,
+          ethCall,
+        })
+      : null;
+
+  const quotePriceUsd = await resolveQuoteTokenUsdPrice(
+    params.chainId,
+    params.quoteAddress,
+    params.nativePrices
+  );
+  const spotLeg1Ratio = params.sellPriceUsd / Math.max(quotePriceUsd, 1e-9);
+  const spotLeg2Ratio = Math.max(quotePriceUsd, 1e-9) / Math.max(params.buyPriceUsd, 1e-9);
+
+  const expectedQuoteOutRaw =
+    onChainLeg1Quote?.amountOutRaw ??
+    scaleTokenUnitsAcrossDecimals({
+      amountRaw: params.borrowRawUnits,
+      fromDecimals: params.baseDecimals,
+      toDecimals: params.quoteDecimals,
+      priceRatio: spotLeg1Ratio,
+    });
+  const minQuoteOutRaw = applySlippageFloor(expectedQuoteOutRaw, params.slippageBps);
+
+  // Query Leg 2 on-chain quoter (quoteAddress -> baseAddress) on `buyDex` using exact Leg 1 output
+  const onChainLeg2Quote =
+    params.buyRouter.verified &&
+    params.buyRouter.kind &&
+    params.buyRouter.routerAddress &&
+    expectedQuoteOutRaw > 0n
+      ? await quoteDexLegOnChain({
+          chainId: params.chainId,
+          dexName: params.buyDex,
+          routerKind: params.buyRouter.kind,
+          routerAddress: params.buyRouter.routerAddress,
+          tokenIn: params.quoteAddress,
+          tokenOut: params.baseAddress,
+          amountInRaw: expectedQuoteOutRaw,
+          poolAddress: params.buyPoolAddress,
+          rawPairAddress: params.buyRawPairAddress,
+          explicitFeePpm: params.buyPoolFeePpm,
+          ethCall,
+        })
+      : null;
+
+  const expectedBaseBackRaw =
+    onChainLeg2Quote?.amountOutRaw ??
+    scaleTokenUnitsAcrossDecimals({
+      amountRaw: expectedQuoteOutRaw,
+      fromDecimals: params.quoteDecimals,
+      toDecimals: params.baseDecimals,
+      priceRatio: spotLeg2Ratio,
+    });
+  const minBaseBackRaw = applySlippageFloor(expectedBaseBackRaw, params.slippageBps);
+
+  let buyCalldata = cleanManualBuy;
+  let sellCalldata = cleanManualSell;
+  const encodeNotes: string[] = [];
+
+  const swapRecipient =
+    ethers.isAddress(params.executorAddress) && ethers.getAddress(params.executorAddress) !== ethers.ZeroAddress
+      ? ethers.getAddress(params.executorAddress)
+      : DEAD_BURN_ADDRESS;
+
+  // Executor `buyCalldata` executes Leg 1 (base -> quote on sellRouter)
+  if (cleanManualBuy.length <= 2 && params.sellRouter.verified && params.sellRouter.kind) {
+    const encLeg1 = encodeDexLegSwapCalldata({
+      chainId: params.chainId,
+      routerKind: params.sellRouter.kind,
+      tokenIn: params.baseAddress,
+      tokenOut: params.quoteAddress,
+      recipient: swapRecipient,
+      amountInRaw: params.borrowRawUnits,
+      minAmountOutRaw: minQuoteOutRaw,
+      feePpm: onChainLeg1Quote?.feePpm ?? params.sellPoolFeePpm ?? 500,
+      stable: onChainLeg1Quote?.stable ?? false,
+      factoryAddress: onChainLeg1Quote?.factoryAddress ?? null,
+      balancerPoolId: onChainLeg1Quote?.balancerPoolId ?? null,
+      curveRouteParams: onChainLeg1Quote?.curveRouteParams ?? null,
+    });
+    if (encLeg1.ok) {
+      buyCalldata = encLeg1.calldata;
+    } else {
+      encodeNotes.push(`Leg 1 (${params.sellDex}): ${encLeg1.reason}`);
+    }
+  }
+
+  // Executor `sellCalldata` executes Leg 2 (quote -> base on buyRouter)
+  if (cleanManualSell.length <= 2 && params.buyRouter.verified && params.buyRouter.kind) {
+    const encLeg2 = encodeDexLegSwapCalldata({
+      chainId: params.chainId,
+      routerKind: params.buyRouter.kind,
+      tokenIn: params.quoteAddress,
+      tokenOut: params.baseAddress,
+      recipient: swapRecipient,
+      amountInRaw: expectedQuoteOutRaw,
+      minAmountOutRaw: minBaseBackRaw,
+      feePpm: onChainLeg2Quote?.feePpm ?? params.buyPoolFeePpm ?? 500,
+      stable: onChainLeg2Quote?.stable ?? false,
+      factoryAddress: onChainLeg2Quote?.factoryAddress ?? null,
+      balancerPoolId: onChainLeg2Quote?.balancerPoolId ?? null,
+      curveRouteParams: onChainLeg2Quote?.curveRouteParams ?? null,
+    });
+    if (encLeg2.ok) {
+      sellCalldata = encLeg2.calldata;
+    } else {
+      encodeNotes.push(`Leg 2 (${params.buyDex}): ${encLeg2.reason}`);
+    }
+  }
+
+  const hasSwapCalldata = buyCalldata.length > 2 && sellCalldata.length > 2;
+  const onChainQuoteVerified = Boolean(onChainLeg1Quote && onChainLeg2Quote);
+  const quoteSource: QuoteDataSummary['quoteSource'] = hasManual
+    ? 'manual_calldata'
+    : onChainQuoteVerified
+      ? 'onchain_quoter'
+      : 'spot_derived';
+
+  let detail = '';
+  if (hasManual) {
+    detail = 'Custom buyCalldata & sellCalldata supplied by caller.';
+  } else if (onChainQuoteVerified) {
+    detail = `Both legs verified live on-chain via DEX quoters (${params.sellDex} -> ${params.buyDex})${encodeNotes.length ? ` (${encodeNotes.join('; ')})` : ''}.`;
+  } else if (onChainLeg1Quote || onChainLeg2Quote) {
+    detail = `Partial on-chain quote (Leg 1 ${onChainLeg1Quote ? 'verified' : 'spot'}, Leg 2 ${onChainLeg2Quote ? 'verified' : 'spot'})${encodeNotes.length ? ` · ${encodeNotes.join('; ')}` : ''}.`;
+  } else if (encodeNotes.length > 0) {
+    detail = encodeNotes.join('; ');
+  } else {
+    detail = 'Spot-derived leg quotes encoded with slippage guards (on-chain quoter returned empty/reverted).';
+  }
+
+  return {
+    buyCalldata,
+    sellCalldata,
+    hasSwapCalldata,
+    quoteData: {
+      quoteSource,
+      onChainQuoteVerified,
+      buyPoolAddress: params.buyPoolAddress,
+      sellPoolAddress: params.sellPoolAddress,
+      buyFeePpm: onChainLeg2Quote?.feePpm ?? null,
+      sellFeePpm: onChainLeg1Quote?.feePpm ?? null,
+      expectedQuoteOut: ethers.formatUnits(expectedQuoteOutRaw, params.quoteDecimals),
+      minQuoteOut: ethers.formatUnits(minQuoteOutRaw, params.quoteDecimals),
+      expectedBaseBack: ethers.formatUnits(expectedBaseBackRaw, params.baseDecimals),
+      minBaseBack: ethers.formatUnits(minBaseBackRaw, params.baseDecimals),
+      detail,
+    },
+  };
+}
+
+app.get('/api/chains/telemetry', async (req, res) => {
+  try {
+    const force = req.query.force === '1';
+    const data = await getAllChainTelemetry(force);
+    res.json({ chains: data, timestamp: Date.now() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to fetch chain telemetry' });
+  }
+});
+
+app.get('/api/opportunities', async (req, res) => {
+  try {
+    const force = req.query.force === '1';
+    const telemetry = await getAllChainTelemetry(force);
+    const opportunities = await scanLiveOpportunities(telemetry, force);
+    const teleMap = new Map(telemetry.map((t) => [t.chainId, t]));
+    const enriched = opportunities.map((opp) => {
+      const ws = latestWsBlocks.get(opp.chainId);
+      const t = teleMap.get(opp.chainId);
+      const currentBlock = Math.max(opp.blockNumber || 0, t?.blockNumber || 0, ws?.blockNumber || 0);
+      const liqBlock = opp.liquidityBlockHeight > 0 ? opp.liquidityBlockHeight : currentBlock;
+      const blockAge = currentBlock > 0 && liqBlock > 0 ? Math.max(0, currentBlock - liqBlock) : 0;
+      return {
+        ...opp,
+        blockNumber: currentBlock,
+        liquidityBlockHeight: liqBlock,
+        blockAge,
+        wsConnected: Boolean(ws?.connected ?? t?.wsConnected),
+      };
+    });
+    res.json({
+      opportunities: enriched,
+      chains: telemetry,
+      timestamp: Date.now(),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to scan opportunities' });
+  }
+});
+
+app.get('/api/scanner/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  const sendEvent = (payload: Record<string, unknown>) => {
+    try {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    } catch {
+      // ignore closed stream write
+    }
+  };
+
+  const latestBlocksSnapshot: Record<string, { blockNumber: number; wsConnected: boolean; rpcLatencyMs: number }> = {};
+  for (const [k, v] of latestWsBlocks.entries()) {
+    latestBlocksSnapshot[k] = {
+      blockNumber: v.blockNumber,
+      wsConnected: v.connected,
+      rpcLatencyMs: v.latencyMs,
+    };
+  }
+
+  sendEvent({
+    type: 'connected',
+    wsBlockStreamsActive: activeWsProviders.size,
+    privateRpcCount: privateRpcChains.length,
+    latestBlocks: latestBlocksSnapshot,
+    timestamp: Date.now(),
+  });
+
+  const listener: ScannerSseListener = (evt) => sendEvent(evt);
+  scannerSseListeners.add(listener);
+
+  const heartbeat = setInterval(() => {
+    sendEvent({ type: 'heartbeat', timestamp: Date.now() });
+  }, 15_000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    scannerSseListeners.delete(listener);
+  });
+});
+
+app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Partial<LivePreflightRequest>;
+    if (!body.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Invalid or unsupported chainId.' });
+      return;
+    }
+    const cfg = CHAIN_CONFIGS[body.chainId];
+    const executorAddress = validateRequiredAddress(body.executorAddress, 'executorAddress', {
+      disallowBurn: true,
+    });
+    const callerAddress = validateRequiredAddress(body.callerAddress, 'callerAddress', {
+      disallowBurn: true,
+    });
+    const calldataHex = typeof body.calldataHex === 'string' ? body.calldataHex.trim() : '';
+    if (!/^0x([0-9a-fA-F]{2}){4,}$/.test(calldataHex) || calldataHex.length > 98304) {
+      res.status(400).json({ error: 'Valid encoded calldataHex is required for live pre-flight.' });
+      return;
+    }
+
+    const customRpcUrl = validateForkRpcUrl(body.customRpcUrl);
+    const rpcUrls = customRpcUrl ? [customRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
+    const policy = getServerExecutionPolicy();
+
+    const [nativePrices, telemetryList] = await Promise.all([
+      fetchNativeUsdPrices(),
+      getAllChainTelemetry(false),
+    ]);
+    const chainTele = telemetryList.find((t) => t.chainId === body.chainId);
+    const nativePriceUsd = chainTele?.nativePriceUsd ?? nativePrices[cfg.llamaNativeId] ?? 3000;
+
+    let activeRpc = rpcUrls[0];
+    let blockNumber = 0;
+    let syncing = false;
+    let gasPriceWei = 0n;
+    let signerBalanceWei = 0n;
+    let codeHex = '0x';
+    let rpcReachable = false;
+
+    for (const rpcUrl of rpcUrls) {
+      try {
+        const [blockHex, syncingRes, gasHex, balHex, fetchedCode] = await Promise.all([
+          jsonRpcCall(rpcUrl, 'eth_blockNumber'),
+          fetchWithTimeout(
+            rpcUrl,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_syncing', params: [] }),
+            },
+            3200
+          ).then((r) => r.json() as Promise<{ result?: boolean | Record<string, unknown> }>),
+          jsonRpcCall(rpcUrl, 'eth_gasPrice').catch(() => '0x0'),
+          jsonRpcCall(rpcUrl, 'eth_getBalance', [callerAddress, 'latest']).catch(() => '0x0'),
+          jsonRpcCall(rpcUrl, 'eth_getCode', [executorAddress, 'latest']).catch(() => '0x'),
+        ]);
+        blockNumber = Number.parseInt(blockHex, 16);
+        syncing = Boolean(syncingRes && syncingRes.result !== false && syncingRes.result !== undefined);
+        gasPriceWei = BigInt(gasHex || '0x0');
+        signerBalanceWei = BigInt(balHex || '0x0');
+        codeHex = fetchedCode || '0x';
+        activeRpc = rpcUrl;
+        rpcReachable = Number.isFinite(blockNumber) && blockNumber > 0;
+        break;
+      } catch {
+        // try next RPC
+      }
+    }
+
+    const executorHasCode = Boolean(codeHex && codeHex !== '0x' && codeHex.length > 4);
+    const bytecodeSizeBytes = executorHasCode ? Math.max(0, (codeHex.length - 2) / 2) : 0;
+
+    let ethCallPassed = false;
+    let ethCallRevertReason: string | null = null;
+    let estimatedGasUnits = 345_000n;
+
+    if (rpcReachable && executorHasCode) {
+      try {
+        await jsonRpcCall(activeRpc, 'eth_call', [
+          { from: callerAddress, to: executorAddress, data: calldataHex },
+          'latest',
+        ]);
+        ethCallPassed = true;
+        try {
+          const estHex = await jsonRpcCall(activeRpc, 'eth_estimateGas', [
+            { from: callerAddress, to: executorAddress, data: calldataHex },
+          ]);
+          const parsedEst = BigInt(estHex || '0x0');
+          if (parsedEst > 21_000n) {
+            estimatedGasUnits = (parsedEst * 120n) / 100n;
+          }
+        } catch {
+          // keep conservative default gas estimate if estimateGas varies slightly
+        }
+      } catch (err) {
+        ethCallPassed = false;
+        const msg = err instanceof Error ? err.message : 'Execution reverted';
+        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
+        const decoded = hexMatch
+          ? decodeEvmRevertData(hexMatch[0])
+          : decodeEvmRevertData(encodeErrorString(msg));
+        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+      }
+    }
+
+    const maxFeePerGasWei =
+      gasPriceWei > 0n
+        ? (gasPriceWei * 125n) / 100n
+        : ethers.parseUnits(Math.max(0.02, chainTele?.totalGasGwei ?? 1).toFixed(6), 'gwei');
+    const maxFeePerGasGwei = Number(ethers.formatUnits(maxFeePerGasWei, 'gwei'));
+    const requiredGasCostWei = estimatedGasUnits * maxFeePerGasWei;
+    const signerHasEnoughGas = rpcReachable && signerBalanceWei >= requiredGasCostWei;
+    const signerBalanceNative = Number(ethers.formatEther(signerBalanceWei));
+    const requiredGasNative = Number(ethers.formatEther(requiredGasCostWei));
+
+    const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
+    const estimatedGasCostUsd = Number(
+      (requiredGasNative * nativePriceUsd + l1DataFeeUsd).toFixed(4)
+    );
+
+    const profitGate = evaluateLiveProfitGate({
+      grossSpreadUsd: Number(body.grossSpreadUsd ?? 0),
+      dexFeeUsd: Number(body.dexFeeUsd ?? 0),
+      flashLoanFeeUsd: Number(body.flashLoanFeeUsd ?? 0),
+      mevBribeUsd: Number(body.mevBribeUsd ?? 0),
+      estimatedGasCostUsd,
+      borrowUsd: Number(body.borrowUsd ?? 0),
+      slippageBps: Number(body.slippageBps ?? 25),
+    });
+
+    const maxGasGwei =
+      typeof body.maxGasGwei === 'number' && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0
+        ? body.maxGasGwei
+        : null;
+    const currentGasGwei = Number(ethers.formatUnits(gasPriceWei > 0n ? gasPriceWei : maxFeePerGasWei, 'gwei'));
+    const gasCeilingOk = maxGasGwei === null || currentGasGwei <= maxGasGwei;
+
+    const dailyLossLimitUsd =
+      typeof body.dailyLossLimitUsd === 'number' &&
+      Number.isFinite(body.dailyLossLimitUsd) &&
+      body.dailyLossLimitUsd > 0
+        ? body.dailyLossLimitUsd
+        : null;
+    const todayLiveLossUsd = Math.max(0, Number(body.todayLiveLossUsd ?? 0));
+    const dailyLossOk = dailyLossLimitUsd === null || todayLiveLossUsd < dailyLossLimitUsd;
+
+    const checks: LivePreflightCheck[] = [
+      {
+        id: 'kill_switch',
+        label: 'Emergency Pause / Kill Switch',
+        passed: body.emergencyPaused !== true,
+        detail:
+          body.emergencyPaused === true
+            ? 'Emergency Kill Switch is ENGAGED — live execution is paused.'
+            : 'Active (not paused).',
+      },
+      {
+        id: 'server_policy',
+        label: 'Server Live Execution Policy',
+        passed: policy.liveExecutionEnabled,
+        detail: policy.liveExecutionEnabled
+          ? 'LIVE_EXECUTION_ENABLED=true on server.'
+          : policy.reason,
+      },
+      {
+        id: 'rpc_synced',
+        label: 'RPC Synced & Reachable',
+        passed: rpcReachable && !syncing,
+        detail: !rpcReachable
+          ? `Could not reach a synced RPC endpoint on ${cfg.name}.`
+          : syncing
+            ? `RPC node at ${new URL(activeRpc).hostname} reports eth_syncing=true.`
+            : `Synced at block #${blockNumber.toLocaleString()} via ${new URL(activeRpc).hostname}.`,
+      },
+      {
+        id: 'executor_bytecode',
+        label: 'Executor Bytecode (eth_getCode)',
+        passed: executorHasCode,
+        detail: executorHasCode
+          ? `${bytecodeSizeBytes.toLocaleString()} bytes deployed at ${executorAddress}.`
+          : `No contract bytecode at ${executorAddress} on ${cfg.name}. Deploy FlashArbitrageExecutor first — Live Mode will not simulate.`,
+      },
+      {
+        id: 'signer_gas_balance',
+        label: 'Signer Native Gas Balance',
+        passed: signerHasEnoughGas,
+        detail: signerHasEnoughGas
+          ? `${signerBalanceNative.toFixed(5)} ${cfg.nativeSymbol} available (needs ~${requiredGasNative.toFixed(5)} ${cfg.nativeSymbol}).`
+          : `Insufficient ${cfg.nativeSymbol} gas balance: ${signerBalanceNative.toFixed(5)} available, needs at least ${requiredGasNative.toFixed(5)} ${cfg.nativeSymbol}.`,
+      },
+      {
+        id: 'max_gas_ceiling',
+        label: 'Max Gas Ceiling Guard',
+        passed: gasCeilingOk,
+        detail:
+          maxGasGwei === null
+            ? `No custom gas ceiling set (${currentGasGwei.toFixed(3)} Gwei).`
+            : gasCeilingOk
+              ? `Current ${currentGasGwei.toFixed(3)} Gwei <= ${maxGasGwei} Gwei limit.`
+              : `Blocked: current gas ${currentGasGwei.toFixed(3)} Gwei exceeds max limit of ${maxGasGwei} Gwei.`,
+      },
+      {
+        id: 'daily_loss_limit',
+        label: 'Daily Loss Limit Guard',
+        passed: dailyLossOk,
+        detail:
+          dailyLossLimitUsd === null
+            ? 'No daily loss cap set.'
+            : dailyLossOk
+              ? `Daily live loss $${todayLiveLossUsd.toFixed(2)} < $${dailyLossLimitUsd.toFixed(2)} cap.`
+              : `Blocked: today's live loss ($${todayLiveLossUsd.toFixed(2)}) reached daily cap ($${dailyLossLimitUsd.toFixed(2)}).`,
+      },
+      {
+        id: 'eth_call_simulation',
+        label: 'On-Chain eth_call + estimateGas',
+        passed: ethCallPassed,
+        detail: ethCallPassed
+          ? `eth_call succeeded & estimateGas=${estimatedGasUnits.toString()} units.`
+          : ethCallRevertReason
+            ? `eth_call reverted: ${ethCallRevertReason}`
+            : 'eth_call skipped or failed because executor bytecode or RPC is unavailable.',
+      },
+      {
+        id: 'profit_gate',
+        label: 'Net-Profit Gate (> Gas + Slippage)',
+        passed: profitGate.passed,
+        detail: profitGate.reason,
+      },
+    ];
+
+    const firstFailed = checks.find((c) => !c.passed) ?? null;
+    const report: LivePreflightReport = {
+      ready: firstFailed === null,
+      chainId: cfg.id,
+      chainIdNum: cfg.chainIdNum,
+      rpcEndpoint: new URL(activeRpc).hostname,
+      blockNumber,
+      syncing,
+      executorHasCode,
+      bytecodeSizeBytes,
+      signerBalanceNative,
+      signerBalanceWei: signerBalanceWei.toString(),
+      estimatedGasUnits: estimatedGasUnits.toString(),
+      maxFeePerGasGwei,
+      estimatedGasCostUsd,
+      expectedProfitBeforeGasUsd: profitGate.expectedProfitBeforeGasUsd,
+      slippageBufferUsd: profitGate.slippageBufferUsd,
+      expectedNetAfterGasAndSlippageUsd: Number(
+        (profitGate.expectedProfitBeforeGasUsd - profitGate.estimatedGasCostUsd - profitGate.slippageBufferUsd).toFixed(4)
+      ),
+      ethCallPassed,
+      ethCallRevertReason,
+      blockingReason: firstFailed ? `${firstFailed.label}: ${firstFailed.detail}` : null,
+      checks,
+      checkedAt: Date.now(),
+    };
+    res.json(report);
+  } catch (err) {
+    if (err instanceof AddressValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Live pre-flight check failed' });
+  }
+});
+
+app.get('/api/execution-policy', (_req, res) => {
+  res.json({
+    ...getServerExecutionPolicy(),
+    privateRpcChains,
+    wsBlockStreamsActive: activeWsProviders.size,
+    executorAddresses: envExecutorAddresses,
+  });
+});
+
+app.post('/api/execute', (_req, res) => {
+  const policy = getServerExecutionPolicy();
+  res.status(403).json({
+    error: policy.reason,
+    liveExecutionEnabled: policy.liveExecutionEnabled,
+    simulationOnly: policy.simulationOnly,
+  });
+});
+
+app.get('/api/executor/artifact', async (req, res) => {
+  try {
+    const chainIdParam = (typeof req.query.chainId === 'string' ? req.query.chainId : 'arbitrum') as ChainKey;
+    if (!(chainIdParam in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Unsupported chainId.' });
+      return;
+    }
+    const cfg = CHAIN_CONFIGS[chainIdParam];
+    const encodedConstructorArgsHex = ethers.AbiCoder.defaultAbiCoder().encode(
+      ['address', 'address'],
+      [cfg.aavePoolAddress, cfg.balancerVaultAddress]
+    );
+    const deployDataHex = ethers.concat([FLASH_EXECUTOR_BYTECODE, encodedConstructorArgsHex]);
+    const creationBytecodeBytes = Math.max(0, (deployDataHex.length - 2) / 2);
+
+    let estimatedDeployGas: number | null = null;
+    try {
+      const gasHex = await jsonRpcWithFallback(cfg.rpcUrls, 'eth_estimateGas', [{ data: deployDataHex }]);
+      const gasNum = Number(BigInt(gasHex));
+      if (Number.isFinite(gasNum) && gasNum > 0) estimatedDeployGas = gasNum;
+    } catch {
+      estimatedDeployGas = 1_450_000;
+    }
+
+    const forgeCommand = `forge create contracts/FlashArbitrageExecutor.sol:FlashArbitrageExecutor --rpc-url <RPC_URL> --constructor-args ${cfg.aavePoolAddress} ${cfg.balancerVaultAddress}`;
+
+    const result: ExecutorDeployArtifactResult = {
+      contractName: 'FlashArbitrageExecutor',
+      solcVersion: FLASH_EXECUTOR_SOLC_VERSION,
+      chainId: cfg.id,
+      chainIdNum: cfg.chainIdNum,
+      chainName: cfg.name,
+      explorerUrl: cfg.explorerUrl,
+      constructorArgs: {
+        aavePool: cfg.aavePoolAddress,
+        balancerVault: cfg.balancerVaultAddress,
+      },
+      encodedConstructorArgsHex,
+      deployDataHex,
+      creationBytecodeBytes,
+      estimatedDeployGas,
+      abiJson: JSON.stringify(FLASH_EXECUTOR_ABI, null, 2),
+      forgeCommand,
+      simulationOnly: !getServerExecutionPolicy().liveExecutionEnabled,
+    };
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to build deployment artifact' });
+  }
+});
+
+app.get('/api/executor/verify', async (req, res) => {
+  try {
+    const chainIdParam = (typeof req.query.chainId === 'string' ? req.query.chainId : 'arbitrum') as ChainKey;
+    if (!(chainIdParam in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Unsupported chainId.' });
+      return;
+    }
+    const cfg = CHAIN_CONFIGS[chainIdParam];
+    const rawAddress = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+    const isValidFormat = ethers.isAddress(rawAddress);
+    const normalizedAddr = isValidFormat ? ethers.getAddress(rawAddress) : rawAddress;
+    const isBurnOrZero = !isValidFormat || isZeroOrBurnAddress(normalizedAddr);
+
+    if (!isValidFormat || isBurnOrZero) {
+      const result: ExecutorDeploymentVerifyResult = {
+        chainId: cfg.id,
+        chainIdNum: cfg.chainIdNum,
+        chainName: cfg.name,
+        address: normalizedAddr,
+        isValidFormat,
+        isBurnOrZero,
+        hasCode: false,
+        bytecodeSizeBytes: 0,
+        ownerAddress: null,
+        aavePoolAddress: null,
+        balancerVaultAddress: null,
+        expectedAavePoolAddress: cfg.aavePoolAddress,
+        expectedBalancerVaultAddress: cfg.balancerVaultAddress,
+        aavePoolMatches: false,
+        balancerVaultMatches: false,
+        verified: false,
+        rpcEndpoint: new URL(cfg.rpcUrls[0]).hostname,
+        blockNumber: 0,
+        notes: [
+          !isValidFormat
+            ? 'Invalid EVM address format.'
+            : 'Burn or zero address cannot hold deployed executor bytecode.',
+        ],
+      };
+      res.json(result);
+      return;
+    }
+
+    let blockNumber = 0;
+    let activeRpc = cfg.rpcUrls[0];
+    for (const url of cfg.rpcUrls) {
+      try {
+        const hex = await jsonRpcCall(url, 'eth_blockNumber');
+        blockNumber = Number.parseInt(hex, 16);
+        activeRpc = url;
+        break;
+      } catch {
+        // try fallback
+      }
+    }
+    const blockTag = blockNumber > 0 ? `0x${blockNumber.toString(16)}` : 'latest';
+    const details = await readExecutorOnChainDetails(cfg.rpcUrls, normalizedAddr, blockTag);
+
+    const aavePoolMatches =
+      Boolean(details.aavePoolAddress) &&
+      details.aavePoolAddress!.toLowerCase() === cfg.aavePoolAddress.toLowerCase();
+    const balancerVaultMatches =
+      Boolean(details.balancerVaultAddress) &&
+      details.balancerVaultAddress!.toLowerCase() === cfg.balancerVaultAddress.toLowerCase();
+    const verified =
+      details.hasCode &&
+      Boolean(details.ownerAddress) &&
+      (aavePoolMatches || balancerVaultMatches);
+
+    const notes: string[] = [];
+    if (!details.hasCode) {
+      notes.push(`No contract bytecode found at ${normalizedAddr} on ${cfg.name}.`);
+    } else {
+      notes.push(`Verified ${details.bytecodeSizeBytes.toLocaleString()} bytes of runtime bytecode at block #${blockNumber.toLocaleString()}.`);
+      if (details.ownerAddress) {
+        notes.push(`Contract owner(): ${details.ownerAddress}`);
+      } else {
+        notes.push('Contract did not respond to FlashArbitrageExecutor.owner() — verify ABI compatibility.');
+      }
+      if (!aavePoolMatches && cfg.aavePoolAddress !== ZERO_ADDR) {
+        notes.push(`aavePool() mismatch: got ${details.aavePoolAddress ?? 'null'}, expected ${cfg.aavePoolAddress}.`);
+      }
+      if (!balancerVaultMatches && cfg.balancerVaultAddress !== ZERO_ADDR) {
+        notes.push(`balancerVault() mismatch: got ${details.balancerVaultAddress ?? 'null'}, expected ${cfg.balancerVaultAddress}.`);
+      }
+    }
+
+    const result: ExecutorDeploymentVerifyResult = {
+      chainId: cfg.id,
+      chainIdNum: cfg.chainIdNum,
+      chainName: cfg.name,
+      address: normalizedAddr,
+      isValidFormat: true,
+      isBurnOrZero: false,
+      hasCode: details.hasCode,
+      bytecodeSizeBytes: details.bytecodeSizeBytes,
+      ownerAddress: details.ownerAddress,
+      aavePoolAddress: details.aavePoolAddress,
+      balancerVaultAddress: details.balancerVaultAddress,
+      expectedAavePoolAddress: cfg.aavePoolAddress,
+      expectedBalancerVaultAddress: cfg.balancerVaultAddress,
+      aavePoolMatches,
+      balancerVaultMatches,
+      verified,
+      rpcEndpoint: new URL(activeRpc).hostname,
+      blockNumber,
+      notes,
+    };
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Executor verification failed' });
+  }
+});
+
+const ERC20_READ_IFACE = new ethers.Interface([
+  'function balanceOf(address owner) view returns (uint256)',
+  'function decimals() view returns (uint8)',
+  'function symbol() view returns (string)',
+]);
+
+function decodeTokenSymbolHex(rawHex: string): string {
+  if (!rawHex || rawHex === '0x') return 'TOKEN';
+  try {
+    const [sym] = ERC20_READ_IFACE.decodeFunctionResult('symbol', rawHex);
+    if (typeof sym === 'string' && sym.trim()) return sym.trim().slice(0, 16);
+  } catch {
+    // Fallback for non-standard bytes32 symbol() (e.g., MKR)
+    try {
+      if (rawHex.length === 66) {
+        const parsed = ethers.decodeBytes32String(rawHex).trim();
+        if (parsed) return parsed.slice(0, 16);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return 'TOKEN';
+}
+
+app.get('/api/executor/balances', async (req, res) => {
+  try {
+    const chainIdParam = (typeof req.query.chainId === 'string' ? req.query.chainId : 'ethereum') as ChainKey;
+    if (!(chainIdParam in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Unsupported chainId.' });
+      return;
+    }
+    const cfg = CHAIN_CONFIGS[chainIdParam];
+    const rawAddress = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+    const isValidFormat = ethers.isAddress(rawAddress);
+    const normalizedAddr = isValidFormat ? ethers.getAddress(rawAddress) : rawAddress;
+    const isBurnOrZero = !isValidFormat || isZeroOrBurnAddress(normalizedAddr);
+
+    if (!isValidFormat || isBurnOrZero) {
+      const emptyReport: ExecutorBalancesReport = {
+        chainId: cfg.id,
+        chainIdNum: cfg.chainIdNum,
+        effectiveChainIdNum: cfg.chainIdNum,
+        chainName: cfg.name,
+        explorerUrl: cfg.explorerUrl,
+        executorAddress: normalizedAddr,
+        isValidFormat,
+        isBurnOrZero,
+        hasCode: false,
+        ownerAddress: null,
+        nativeSymbol: cfg.nativeSymbol,
+        nativeBalanceRaw: '0',
+        nativeBalance: 0,
+        nativeBalanceUsd: 0,
+        tokens: [],
+        rpcEndpoint: new URL(cfg.rpcUrls[0]).hostname,
+        blockNumber: 0,
+        updatedAt: Date.now(),
+      };
+      res.json(emptyReport);
+      return;
+    }
+
+    let blockNumber = 0;
+    let effectiveChainIdNum = cfg.chainIdNum;
+    let activeRpc = cfg.rpcUrls[0];
+    for (const url of cfg.rpcUrls) {
+      try {
+        const [blockHex, chainHex] = await Promise.all([
+          jsonRpcCall(url, 'eth_blockNumber'),
+          jsonRpcCall(url, 'eth_chainId').catch(() => `0x${cfg.chainIdNum.toString(16)}`),
+        ]);
+        blockNumber = Number.parseInt(blockHex, 16);
+        const parsedChain = Number.parseInt(chainHex, 16);
+        if (Number.isInteger(parsedChain) && parsedChain > 0) {
+          effectiveChainIdNum = parsedChain;
+        }
+        activeRpc = url;
+        break;
+      } catch {
+        // try fallback
+      }
+    }
+
+    const blockTag = blockNumber > 0 ? `0x${blockNumber.toString(16)}` : 'latest';
+    const orderedRpcs = [activeRpc, ...cfg.rpcUrls.filter((u) => u !== activeRpc)];
+
+    const [details, nativeWeiHex, nativePrices] = await Promise.all([
+      readExecutorOnChainDetails(orderedRpcs, normalizedAddr, blockTag),
+      jsonRpcWithFallback(orderedRpcs, 'eth_getBalance', [normalizedAddr, blockTag]).catch(() => '0x0'),
+      fetchNativeUsdPrices().catch(() => ({} as Record<string, number>)),
+    ]);
+
+    const nativeBalanceWei = BigInt(nativeWeiHex || '0x0');
+    const nativeBalance = Number(ethers.formatEther(nativeBalanceWei));
+    const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 0;
+    const nativeBalanceUsd = Number((nativeBalance * nativePriceUsd).toFixed(2));
+
+    const canonicalMap = CANONICAL_TOKENS[cfg.id] ?? {};
+    const tokenEntries: Array<{
+      address: string;
+      symbol: string;
+      decimals: number | null;
+      source: 'canonical' | 'custom';
+    }> = Object.entries(canonicalMap).map(([addr, meta]) => ({
+      address: ethers.getAddress(addr),
+      symbol: meta.symbol,
+      decimals: meta.decimals,
+      source: 'canonical',
+    }));
+
+    const extraTokensRaw =
+      typeof req.query.extraTokens === 'string' ? req.query.extraTokens.split(',') : [];
+    for (const candidate of extraTokensRaw.slice(0, 10)) {
+      const trimmed = candidate.trim();
+      if (!ethers.isAddress(trimmed)) continue;
+      const checksum = ethers.getAddress(trimmed);
+      if (checksum === ethers.ZeroAddress) continue;
+      if (tokenEntries.some((t) => t.address.toLowerCase() === checksum.toLowerCase())) continue;
+      const known = lookupCanonicalToken(cfg.id, checksum);
+      tokenEntries.push({
+        address: checksum,
+        symbol: known?.symbol ?? '',
+        decimals: known?.decimals ?? null,
+        source: known ? 'canonical' : 'custom',
+      });
+    }
+
+    const paddedExecutor = normalizedAddr.toLowerCase().replace('0x', '').padStart(64, '0');
+    const balanceOfCalldata = `0x70a08231${paddedExecutor}`;
+
+    const tokens = (
+      await Promise.all(
+        tokenEntries.map(async (entry): Promise<ExecutorTokenBalance | null> => {
+          try {
+            const rawHex = await jsonRpcCall(
+              activeRpc,
+              'eth_call',
+              [{ to: entry.address, data: balanceOfCalldata }, blockTag]
+            ).catch(() => '0x0');
+
+            if (!rawHex || rawHex === '0x') {
+              return entry.source === 'custom'
+                ? {
+                    address: entry.address,
+                    symbol: entry.symbol || 'TOKEN',
+                    decimals: entry.decimals ?? 18,
+                    rawBalance: '0',
+                    formattedBalance: '0',
+                    balanceNum: 0,
+                    usdValue: null,
+                    source: entry.source,
+                  }
+                : null;
+            }
+
+            let decimals = entry.decimals;
+            let symbol = entry.symbol;
+            if (decimals === null || !symbol) {
+              const [decHex, symHex] = await Promise.all([
+                decimals === null
+                  ? jsonRpcCall(
+                      activeRpc,
+                      'eth_call',
+                      [{ to: entry.address, data: '0x313ce567' }, blockTag]
+                    ).catch(() => '0x12')
+                  : Promise.resolve(''),
+                !symbol
+                  ? jsonRpcCall(
+                      activeRpc,
+                      'eth_call',
+                      [{ to: entry.address, data: '0x95d89b41' }, blockTag]
+                    ).catch(() => '0x')
+                  : Promise.resolve(''),
+              ]);
+              if (decimals === null) {
+                const parsedDec = Number.parseInt(decHex || '0x12', 16);
+                decimals = Number.isInteger(parsedDec) && parsedDec >= 0 && parsedDec <= 36 ? parsedDec : 18;
+              }
+              if (!symbol) {
+                symbol = decodeTokenSymbolHex(symHex);
+              }
+            }
+
+            const rawBal = BigInt(rawHex);
+            const formattedBalance = ethers.formatUnits(rawBal, decimals);
+            const balanceNum = Number(formattedBalance);
+            const upper = symbol.toUpperCase();
+            let usdValue: number | null = null;
+            if (upper.includes('USD') || upper === 'DAI' || upper === 'BUSD') {
+              usdValue = Number(balanceNum.toFixed(2));
+            } else if (upper === 'WETH' || upper === 'ETH' || upper === 'WETH.E') {
+              usdValue = Number((balanceNum * (nativePrices['coingecko:ethereum'] ?? 3180)).toFixed(2));
+            } else if (upper === 'WBTC' || upper === 'BTCB' || upper === 'WBTC.E') {
+              usdValue = Number((balanceNum * 94_000).toFixed(2));
+            } else if (upper === cfg.nativeSymbol.toUpperCase() || upper === `W${cfg.nativeSymbol.toUpperCase()}`) {
+              usdValue = Number((balanceNum * nativePriceUsd).toFixed(2));
+            }
+
+            return {
+              address: entry.address,
+              symbol,
+              decimals,
+              rawBalance: rawBal.toString(),
+              formattedBalance,
+              balanceNum,
+              usdValue,
+              source: entry.source,
+            };
+          } catch {
+            return null;
+          }
+        })
+      )
+    ).filter((item): item is ExecutorTokenBalance => item !== null);
+
+    tokens.sort((a, b) => {
+      const aHas = BigInt(a.rawBalance) > 0n ? 1 : 0;
+      const bHas = BigInt(b.rawBalance) > 0n ? 1 : 0;
+      if (aHas !== bHas) return bHas - aHas;
+      return (b.usdValue ?? 0) - (a.usdValue ?? 0);
+    });
+
+    const explorerUrl =
+      effectiveChainIdNum === 11155111
+        ? 'https://sepolia.etherscan.io'
+        : cfg.explorerUrl;
+    const chainName =
+      effectiveChainIdNum === 11155111 && cfg.id === 'ethereum'
+        ? 'Ethereum Sepolia'
+        : cfg.name;
+
+    const report: ExecutorBalancesReport = {
+      chainId: cfg.id,
+      chainIdNum: cfg.chainIdNum,
+      effectiveChainIdNum,
+      chainName,
+      explorerUrl,
+      executorAddress: normalizedAddr,
+      isValidFormat: true,
+      isBurnOrZero: false,
+      hasCode: details.hasCode,
+      ownerAddress: details.ownerAddress,
+      nativeSymbol: cfg.nativeSymbol,
+      nativeBalanceRaw: nativeBalanceWei.toString(),
+      nativeBalance: Number(nativeBalance.toFixed(6)),
+      nativeBalanceUsd,
+      tokens,
+      rpcEndpoint: new URL(activeRpc).hostname,
+      blockNumber,
+      updatedAt: Date.now(),
+    };
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to inspect executor balances' });
+  }
+});
+
+// ---- Flashbots Protect & MEV Blocker Private RPC Endpoints ----
+app.get('/api/flashbots/status', async (req, res) => {
+  try {
+    const includeSepolia =
+      req.query.chainIdNum === '11155111' || req.query.includeSepolia === 'true';
+    const targets = [
+      FLASHBOTS_MAINNET_FAST,
+      FLASHBOTS_MAINNET_STANDARD,
+      MEV_BLOCKER_MAINNET,
+      ...(includeSepolia ? [FLASHBOTS_SEPOLIA] : []),
+    ];
+
+    const endpoints: FlashbotsEndpointStatus[] = await Promise.all(
+      targets.map(async (target): Promise<FlashbotsEndpointStatus> => {
+        const startedAt = Date.now();
+        try {
+          const blockHex = await jsonRpcCall(target.rpcUrl, 'eth_blockNumber', []);
+          const latencyMs = Date.now() - startedAt;
+          const blockNumber = Number.parseInt(blockHex, 16);
+          return {
+            id: target.id,
+            label: target.label,
+            rpcUrl: target.rpcUrl,
+            chainIdNum: target.chainIdNum,
+            healthy: Number.isFinite(blockNumber) && blockNumber > 0,
+            latencyMs,
+            blockNumber: Number.isFinite(blockNumber) ? blockNumber : null,
+          };
+        } catch {
+          return {
+            id: target.id,
+            label: target.label,
+            rpcUrl: target.rpcUrl,
+            chainIdNum: target.chainIdNum,
+            healthy: false,
+            latencyMs: null,
+            blockNumber: null,
+          };
+        }
+      })
+    );
+
+    const report: FlashbotsStatusReport = {
+      checkedAt: Date.now(),
+      endpoints,
+    };
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to check Flashbots Protect status',
+    });
+  }
+});
+
+app.post('/api/flashbots/send-raw', requireFirebaseAuth, async (req, res) => {
+  try {
+    const policy = getServerExecutionPolicy();
+    if (!policy.liveExecutionEnabled) {
+      res.status(403).json({ error: new ExecutionDisabledError().message });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      signedTxHex?: unknown;
+      mode?: unknown;
+      chainIdNum?: unknown;
+    };
+
+    if (!isValidSignedRawTxHex(body.signedTxHex)) {
+      res.status(400).json({
+        error: 'Invalid signedTxHex payload. Expected 0x-prefixed hex-encoded signed transaction bytes.',
+      });
+      return;
+    }
+
+    const chainIdNum =
+      typeof body.chainIdNum === 'number' && Number.isInteger(body.chainIdNum)
+        ? body.chainIdNum
+        : 1;
+    if (chainIdNum !== 1 && chainIdNum !== 11155111) {
+      res.status(400).json({
+        error: 'Flashbots private submission supports Ethereum Mainnet (1) and Sepolia (11155111) only.',
+      });
+      return;
+    }
+
+    const mode: MevProtectionMode =
+      body.mode === 'flashbots' ||
+      body.mode === 'flashbots_fast' ||
+      body.mode === 'mev_blocker'
+        ? body.mode
+        : body.mode === 'public_mempool'
+          ? 'public_mempool'
+          : 'flashbots_fast';
+
+    if (mode === 'public_mempool') {
+      res.status(400).json({
+        error: 'Refusing public_mempool mode on /api/flashbots/send-raw; select flashbots_fast, flashbots, or mev_blocker.',
+      });
+      return;
+    }
+
+    const target = resolveFlashbotsRpcTarget(mode, chainIdNum);
+    if (!target) {
+      res.status(400).json({
+        error: `No Flashbots/MEV-Blocker endpoint configured for mode ${mode} on chain ${chainIdNum}.`,
+      });
+      return;
+    }
+
+    const rawHex = body.signedTxHex.trim();
+    const rpcResult = await jsonRpcCall(target.rpcUrl, 'eth_sendRawTransaction', [rawHex]);
+    const txHash = isValidTxHash(rpcResult) ? rpcResult : ethers.keccak256(rawHex);
+    const statusUrl = target.protectStatusBaseUrl
+      ? getFlashbotsProtectTxUrl(txHash, chainIdNum)
+      : null;
+
+    res.json({
+      txHash,
+      mode: target.mode,
+      endpoint: target.rpcUrl,
+      endpointLabel: target.label,
+      chainIdNum,
+      protected: true,
+      statusUrl,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to submit signed transaction to Flashbots RPC',
+    });
+  }
+});
+
+app.get('/api/flashbots/tx/:txHash', async (req, res) => {
+  try {
+    const rawHash = req.params.txHash;
+    if (!isValidTxHash(rawHash)) {
+      res.status(400).json({ error: 'Invalid transaction hash format.' });
+      return;
+    }
+    const txHash = rawHash.trim();
+    const chainIdNum = req.query.chainIdNum === '11155111' ? 11155111 : 1;
+    const statusUrl = getFlashbotsProtectTxUrl(txHash, chainIdNum);
+
+    try {
+      const upstream = await fetchWithTimeout(
+        statusUrl,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        3500
+      );
+      if (!upstream.ok) {
+        const fallback: FlashbotsTxStatus = {
+          txHash,
+          chainIdNum,
+          status: 'UNKNOWN',
+          statusUrl,
+        };
+        res.json(fallback);
+        return;
+      }
+
+      const data = (await upstream.json()) as {
+        status?: unknown;
+        fastMode?: unknown;
+        maxBlockNumber?: unknown;
+        seenInMempool?: unknown;
+      };
+      const rawStatus = typeof data.status === 'string' ? data.status.toUpperCase() : 'UNKNOWN';
+      const normalizedStatus: FlashbotsTxStatus['status'] =
+        rawStatus === 'PENDING' ||
+        rawStatus === 'INCLUDED' ||
+        rawStatus === 'FAILED' ||
+        rawStatus === 'CANCELLED'
+          ? rawStatus
+          : 'UNKNOWN';
+
+      const payload: FlashbotsTxStatus = {
+        txHash,
+        chainIdNum,
+        status: normalizedStatus,
+        ...(typeof data.fastMode === 'boolean' ? { fastMode: data.fastMode } : {}),
+        ...(typeof data.maxBlockNumber === 'number' && Number.isFinite(data.maxBlockNumber)
+          ? { maxBlockNumber: data.maxBlockNumber }
+          : {}),
+        ...(typeof data.seenInMempool === 'boolean' ? { seenInMempool: data.seenInMempool } : {}),
+        statusUrl,
+      };
+      res.json(payload);
+    } catch {
+      const fallback: FlashbotsTxStatus = {
+        txHash,
+        chainIdNum,
+        status: 'UNKNOWN',
+        statusUrl,
+      };
+      res.json(fallback);
+    }
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to query Flashbots Protect status',
+    });
+  }
+});
+
+app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = req.body as Partial<SimulationRequest>;
+    if (!body || !body.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Invalid or unsupported chainId.' });
+      return;
+    }
+
+    const cfg = CHAIN_CONFIGS[body.chainId];
+
+    // Strict address validation — never fall back to Aave pool or arbitrary defaults on invalid input
+    const safeAsset = validateRequiredAddress(body.baseAddress, 'baseAddress');
+    const safeQuote = validateRequiredAddress(body.quoteAddress, 'quoteAddress');
+    const targetContract = validateOptionalAddress(
+      body.executorAddress,
+      'executorAddress',
+      DEAD_BURN_ADDRESS
+    );
+
+    const borrowUsd = Number(body.borrowUsd);
+    const buyPriceUsd = Number(body.buyPriceUsd);
+    const sellPriceUsd = Number(body.sellPriceUsd);
+    const rawBuyLiq = parseOptionalFiniteNumber(body.buyLiquidityUsd, 100_000);
+    const rawSellLiq = parseOptionalFiniteNumber(body.sellLiquidityUsd, 100_000);
+    const rawSlippageBps = parseOptionalFiniteNumber(body.slippageBps, 25);
+    const rawGasMult = parseOptionalFiniteNumber(body.gasMultiplier, 1.15);
+
+    if (
+      !Number.isFinite(borrowUsd) ||
+      borrowUsd < 500 ||
+      borrowUsd > 10_000_000 ||
+      !Number.isFinite(buyPriceUsd) ||
+      buyPriceUsd <= 0 ||
+      !Number.isFinite(sellPriceUsd) ||
+      sellPriceUsd <= 0 ||
+      !Number.isFinite(rawBuyLiq) ||
+      rawBuyLiq <= 0 ||
+      !Number.isFinite(rawSellLiq) ||
+      rawSellLiq <= 0 ||
+      !Number.isFinite(rawSlippageBps) ||
+      rawSlippageBps < 0 ||
+      !Number.isFinite(rawGasMult) ||
+      rawGasMult <= 0
+    ) {
+      res.status(400).json({ error: 'Invalid numeric simulation parameters.' });
+      return;
+    }
+
+    const buyLiquidityUsd = Math.max(10_000, rawBuyLiq);
+    const sellLiquidityUsd = Math.max(10_000, rawSellLiq);
+    const slippageBps = Math.min(500, Math.max(0, rawSlippageBps));
+    const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
+    const flashLoanProvider: FlashLoanProviderKey =
+      body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS
+        ? body.flashLoanProvider
+        : 'balancer_v2';
+    const mevProtection: MevProtectionMode =
+      body.mevProtection === 'flashbots_fast' ||
+      body.mevProtection === 'flashbots' ||
+      body.mevProtection === 'mev_blocker' ||
+      body.mevProtection === 'public_mempool'
+        ? body.mevProtection
+        : 'flashbots_fast';
+
+    const fetchDecimalsFromRpc = async (tokenAddr: string): Promise<number | null> => {
+      try {
+        const resHex = await runPinnedEthCall(cfg.rpcUrls, tokenAddr, '0x313ce567', 'latest');
+        const dec = Number(BigInt(resHex.result));
+        return Number.isInteger(dec) ? dec : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const [baseDecResult, quoteDecResult, telemetry, nativePrices] = await Promise.all([
+      resolveTokenDecimals({
+        chainId: body.chainId,
+        address: safeAsset,
+        tokenLabel: 'baseToken',
+        providedDecimals: body.baseDecimals,
+        fetchOnChainDecimals: fetchDecimalsFromRpc,
+      }),
+      resolveTokenDecimals({
+        chainId: body.chainId,
+        address: safeQuote,
+        tokenLabel: 'quoteToken',
+        providedDecimals: body.quoteDecimals,
+        fetchOnChainDecimals: fetchDecimalsFromRpc,
+      }),
+      getAllChainTelemetry(false),
+      fetchNativeUsdPrices(),
+    ]);
+
+    const baseDecimals = baseDecResult.decimals;
+    const quoteDecimals = quoteDecResult.decimals;
+    const chainTele = telemetry.find((t) => t.chainId === body.chainId);
+
+    const grossSpreadBps = ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000;
+    const grossSpreadUsd = (borrowUsd * grossSpreadBps) / 10_000;
+    const grossReturnUsd = borrowUsd + grossSpreadUsd;
+
+    const buyDexName = body.buyDex || 'Uniswap V3';
+    const sellDexName = body.sellDex || 'SushiSwap';
+    const buyFeeBps = getDexFeeBps(buyDexName);
+    const sellFeeBps = getDexFeeBps(sellDexName);
+    const dexFeeUsd = (borrowUsd * (buyFeeBps + sellFeeBps)) / 10_000;
+    const flashLoanFeeUsd = (borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000;
+
+    // Constant-product price impact estimate
+    const priceImpactFraction =
+      borrowUsd / (2 * buyLiquidityUsd) + borrowUsd / (2 * sellLiquidityUsd);
+    const priceImpactBps = Number((priceImpactFraction * 10_000).toFixed(2));
+    const slippageImpactUsd = borrowUsd * priceImpactFraction;
+
+    const estimatedGasUnits = 345_000;
+    const baseGasGwei = chainTele?.baseFeeGwei ?? 10;
+    const priorityGasGwei = Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
+    const maxFeePerGasGwei = Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
+    const nativePriceUsd = chainTele?.nativePriceUsd ?? 3180;
+    const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
+    const gasCostUsd = Number(
+      (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
+    );
+
+    const mevBribeUsd =
+      mevProtection === 'flashbots_fast'
+        ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.06).toFixed(2))
+        : mevProtection === 'flashbots'
+          ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.08).toFixed(2))
+          : mevProtection === 'mev_blocker'
+            ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.04).toFixed(2))
+            : 0;
+
+    const netProfitUsd = Number(
+      (grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - gasCostUsd - mevBribeUsd).toFixed(2)
+    );
+    const netRoiBps = Number(((netProfitUsd / borrowUsd) * 10_000).toFixed(2));
+
+    const unitNetEdge =
+      (grossSpreadBps - buyFeeBps - sellFeeBps - FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000;
+    const breakEvenBorrowUsd =
+      unitNetEdge > 0 ? Math.round((gasCostUsd / unitNetEdge) * 1.05) : 0;
+
+    // Token-decimal-accurate borrow & minProfit denomination (both in borrowed base asset raw units)
+    const borrowParsed = parseUsdToTokenUnits({
+      usdAmount: borrowUsd,
+      tokenPriceUsd: buyPriceUsd,
+      decimals: baseDecimals,
+    });
+    const minProfitUsdTarget = Math.max(0, netProfitUsd * 0.7);
+    const minProfitParsed = parseUsdToTokenUnits({
+      usdAmount: minProfitUsdTarget,
+      tokenPriceUsd: buyPriceUsd,
+      decimals: baseDecimals,
+      allowZero: true,
+    });
+
+    // Lender, DEX router, quote, and deployment checks
+    const lenderSupportedByContract = isSupportedExecutorLender(flashLoanProvider);
+    const lenderAddressOnChain =
+      flashLoanProvider === 'aave_v3'
+        ? cfg.aavePoolAddress
+        : flashLoanProvider === 'balancer_v2'
+          ? cfg.balancerVaultAddress
+          : flashLoanProvider === 'uniswap_v3'
+            ? cfg.uniswapV3Factory
+            : ZERO_ADDR;
+    const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
+    const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
+
+    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDexName);
+    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDexName);
+    const routersValid = buyRouter.verified && sellRouter.verified;
+
+    const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
+    const sellPoolAddress = extractPoolAddress(body.sellPairAddress);
+
+    const serverPolicy = getServerExecutionPolicy();
+    const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
+    const effectiveMode: 'simulation' | 'live' =
+      serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
+
+    const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
+      chainId: body.chainId,
+      rpcUrls: cfg.rpcUrls,
+      blockTag: 'latest',
+      baseAddress: safeAsset,
+      quoteAddress: safeQuote,
+      baseDecimals,
+      quoteDecimals,
+      borrowRawUnits: borrowParsed.rawUnits,
+      buyPriceUsd,
+      sellPriceUsd,
+      slippageBps,
+      executorAddress: targetContract,
+      buyDex: buyDexName,
+      sellDex: sellDexName,
+      buyRouter,
+      sellRouter,
+      buyPoolAddress,
+      sellPoolAddress,
+      buyRawPairAddress: body.buyPairAddress,
+      sellRawPairAddress: body.sellPairAddress,
+      buyPoolFeePpm: body.buyPoolFeePpm,
+      sellPoolFeePpm: body.sellPoolFeePpm,
+      manualBuyCalldata: body.buyCalldata,
+      manualSellCalldata: body.sellCalldata,
+      nativePrices,
+    });
+
+    const { buyCalldata, sellCalldata, hasSwapCalldata, quoteData } = legQuoteAndCalldata;
+
+    const quoteDataSource = body.dataSource === 'reference_feed' ? 'reference_feed' : 'live_dex';
+    const hasQuotePairAddresses = Boolean(buyPoolAddress && sellPoolAddress);
+    const quoteValid = sellPriceUsd > buyPriceUsd && Number.isFinite(grossSpreadBps);
+
+    const expectedPool =
+      flashLoanProvider === 'uniswap_v3'
+        ? (buyPoolAddress ?? sellPoolAddress ?? ZERO_ADDR)
+        : lenderAddressOnChain;
+
+    let calldataHex = '0x';
+    let calldataEncoded = false;
+    if (lenderValid && routersValid && (flashLoanProvider !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)) {
+      try {
+        calldataHex = encodeExecuteFlashArbitrage({
+          lender: flashLoanProvider,
+          asset: safeAsset,
+          quoteAsset: safeQuote,
+          amount: borrowParsed.rawUnits,
+          buyRouter: sellRouter.routerAddress!,
+          sellRouter: buyRouter.routerAddress!,
+          buyCalldata,
+          sellCalldata,
+          minProfit: minProfitParsed.rawUnits,
+          expectedPool,
+        });
+        calldataEncoded = true;
+      } catch {
+        calldataHex = '0x';
+        calldataEncoded = false;
+      }
+    }
+
+    const explicitCaller =
+      typeof body.callerAddress === 'string' && body.callerAddress.trim() !== ''
+        ? validateRequiredAddress(body.callerAddress, 'callerAddress')
+        : null;
+
+    const executorAddressValid = !isZeroOrBurnAddress(targetContract);
+    const executorDetails = executorAddressValid
+      ? await readExecutorOnChainDetails(cfg.rpcUrls, targetContract, 'latest')
+      : {
+          hasCode: false,
+          bytecodeSizeBytes: 0,
+          ownerAddress: null,
+          aavePoolAddress: null,
+          balancerVaultAddress: null,
+        };
+    const executorHasCode = executorDetails.hasCode;
+    let ethCallPassed = false;
+    let ethCallRevertReason: string | null = null;
+
+    if (executorHasCode && calldataEncoded && hasSwapCalldata) {
+      const simCaller = explicitCaller ?? executorDetails.ownerAddress ?? targetContract;
+      try {
+        await jsonRpcWithFallback(cfg.rpcUrls, 'eth_call', [
+          { from: simCaller, to: targetContract, data: calldataHex },
+          'latest',
+        ]);
+        ethCallPassed = true;
+      } catch (err) {
+        ethCallPassed = false;
+        const msg = err instanceof Error ? err.message : 'Execution reverted';
+        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
+        const decoded = hexMatch ? decodeEvmRevertData(hexMatch[0]) : decodeEvmRevertData(encodeErrorString(msg));
+        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+      }
+    }
+
+    const slippageWithinCap = priceImpactBps <= slippageBps;
+    const poolDepthSafe = borrowUsd <= Math.min(buyLiquidityUsd, sellLiquidityUsd) * 0.12;
+
+    const validationSummary = buildValidationStageSummary({
+      quoteDataSource,
+      quoteValid,
+      tokensValid: true,
+      lenderValid,
+      routersValid,
+      economicProfitable: netProfitUsd > 0,
+      slippageWithinCap,
+      poolDepthSafe,
+      calldataEncoded,
+      hasSwapCalldata,
+      executorAddressValid,
+      executorHasCode,
+      ethCallPassed,
+    });
+
+    const checks: SafetyCheckItem[] = [
+      {
+        label: 'Net Profit After Costs',
+        status: netProfitUsd > 0 ? 'pass' : 'fail',
+        detail:
+          netProfitUsd > 0
+            ? `+$${netProfitUsd.toFixed(2)} estimated profit (${minProfitParsed.tokenAmountFixed} minProfit tokens)`
+            : `-$${Math.abs(netProfitUsd).toFixed(2)} projected loss; route unprofitable`,
+      },
+      {
+        label: 'Price Impact vs Slippage Cap',
+        status:
+          priceImpactBps <= slippageBps
+            ? 'pass'
+            : priceImpactBps <= slippageBps * 1.35
+              ? 'warn'
+              : 'fail',
+        detail: `${priceImpactBps.toFixed(1)} bps impact vs ${slippageBps} bps max tolerance`,
+      },
+      {
+        label: 'Pool Depth Ratio',
+        status:
+          borrowUsd <= Math.min(buyLiquidityUsd, sellLiquidityUsd) * 0.05
+            ? 'pass'
+            : poolDepthSafe
+              ? 'warn'
+              : 'fail',
+        detail: `Borrow is ${((borrowUsd / Math.min(buyLiquidityUsd, sellLiquidityUsd)) * 100).toFixed(2)}% of shallowest pool`,
+      },
+      {
+        label: 'Token Addresses & Decimals',
+        status: 'pass',
+        detail: `Base ${baseDecimals} dec (${baseDecResult.source}), Quote ${quoteDecimals} dec (${quoteDecResult.source})`,
+      },
+      {
+        label: 'Flash-Loan Lender Support',
+        status: lenderValid ? 'pass' : 'fail',
+        detail: !lenderSupportedByContract
+          ? `${flashLoanProvider} is not supported by FlashArbitrageExecutor.sol`
+          : lenderConfiguredOnChain
+            ? `${flashLoanProvider} configured at ${lenderAddressOnChain.slice(0, 10)}...`
+            : `${flashLoanProvider} is not deployed on ${cfg.name}`,
+      },
+      {
+        label: 'DEX Router Verification',
+        status: routersValid ? 'pass' : 'fail',
+        detail: routersValid
+          ? `${buyRouter.matchedDex} (${buyRouter.routerAddress!.slice(0, 8)}...) & ${sellRouter.matchedDex} (${sellRouter.routerAddress!.slice(0, 8)}...)`
+          : `${!buyRouter.verified ? buyRouter.reason : ''} ${!sellRouter.verified ? sellRouter.reason : ''}`.trim(),
+      },
+      {
+        label: 'Quote Data & Swap Calldata',
+        status:
+          quoteDataSource === 'reference_feed'
+            ? 'warn'
+            : !hasSwapCalldata
+              ? 'warn'
+              : quoteData.onChainQuoteVerified || hasQuotePairAddresses
+                ? 'pass'
+                : 'warn',
+        detail:
+          quoteDataSource === 'reference_feed'
+            ? `Reference feed estimate only (encoded ${buyCalldata.length > 2 && sellCalldata.length > 2 ? 'preview swap calldata' : 'pending'}; live DEX quote required)`
+            : quoteData.detail,
+      },
+      {
+        label: 'Executor Contract Deployment',
+        status: executorHasCode
+          ? ethCallPassed
+            ? 'pass'
+            : 'warn'
+          : effectiveMode === 'simulation'
+            ? executorAddressValid
+              ? 'pass'
+              : 'warn'
+            : 'fail',
+        detail: executorHasCode
+          ? ethCallPassed
+            ? `Deployed bytecode verified (${executorDetails.ownerAddress ? `owner ${executorDetails.ownerAddress.slice(0, 8)}...` : 'owner'}) and eth_call succeeded`
+            : ethCallRevertReason
+              ? `Deployed bytecode found; eth_call reverted: ${ethCallRevertReason}`
+              : `Deployed bytecode found (${executorDetails.bytecodeSizeBytes} bytes); supply valid leg swap calldata to verify eth_call`
+          : effectiveMode === 'simulation'
+            ? executorAddressValid
+              ? `Simulated executor configured at ${targetContract} on ${cfg.name} (Simulation Mode — paper dry-runs & quote simulation active; deploy on-chain for live eth_call)`
+              : `Using Simulation Mode placeholder (${targetContract}); configure a Simulated Executor or deploy FlashArbitrageExecutor.sol in Contracts & Import`
+            : !executorAddressValid
+              ? `Unverified executor address (${targetContract}); deploy FlashArbitrageExecutor.sol on ${cfg.name} before Live execution`
+              : `No deployed contract bytecode found at ${targetContract} on ${cfg.name} (required for Live mode)`,
+      },
+      {
+        label: 'MEV Protection Routing',
+        status: mevProtection === 'public_mempool' ? 'warn' : 'pass',
+        detail:
+          mevProtection === 'public_mempool'
+            ? 'Public mempool exposes tx to sandwich frontrunning'
+            : `Private orderflow via ${formatMevProtectionLabel(mevProtection)}`,
+      },
+      {
+        label: 'RPC Node Health',
+        status: chainTele?.rpcStatus === 'healthy' ? 'pass' : 'warn',
+        detail: `${chainTele?.rpcEndpoint ?? 'RPC'} responding in ${chainTele?.rpcLatencyMs ?? 0} ms`,
+      },
+    ];
+
+    const executable = validationSummary.verifiedContractAndDeployment && checks.every((c) => c.status !== 'fail');
+
+    const result: SimulationResult = {
+      executable,
+      simulationOnly: effectiveMode !== 'live',
+      executionMode: effectiveMode,
+      chainId: body.chainId,
+      chainIdNum: cfg.chainIdNum,
+      baseDecimals,
+      quoteDecimals,
+      borrowAmountTokens: borrowParsed.tokenAmount,
+      minProfitTokens: minProfitParsed.tokenAmount,
+      borrowUsd,
+      grossReturnUsd: Number(grossReturnUsd.toFixed(2)),
+      grossSpreadUsd: Number(grossSpreadUsd.toFixed(2)),
+      grossSpreadBps: Number(grossSpreadBps.toFixed(2)),
+      dexFeeUsd: Number(dexFeeUsd.toFixed(2)),
+      flashLoanFeeUsd: Number(flashLoanFeeUsd.toFixed(2)),
+      slippageImpactUsd: Number(slippageImpactUsd.toFixed(2)),
+      gasCostUsd,
+      l1DataFeeUsd,
+      mevBribeUsd,
+      netProfitUsd,
+      netRoiBps,
+      breakEvenBorrowUsd,
+      priceImpactBps,
+      estimatedGasUnits,
+      maxFeePerGasGwei,
+      maxPriorityFeeGwei: Number(priorityGasGwei.toFixed(4)),
+      blockNumber: chainTele?.blockNumber ?? 0,
+      calldataHex,
+      buyCalldata,
+      sellCalldata,
+      quoteData,
+      ethCallRevertReason,
+      targetContract,
+      checks,
+      validationSummary,
+      simulatedAt: Date.now(),
+    };
+
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AddressValidationError || err instanceof TokenDecimalError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Simulation failed' });
+  }
+});
+
+app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = (req.body ?? {}) as Partial<BatchSimulationRequest>;
+    if (!body.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Invalid or unsupported chainId.' });
+      return;
+    }
+    const chainId = body.chainId;
+    const cfg = CHAIN_CONFIGS[chainId];
+
+    if (!Array.isArray(body.items) || body.items.length < 2 || body.items.length > MAX_BATCH_OPPORTUNITIES) {
+      res.status(400).json({
+        error: `Batch execution requires between 2 and ${MAX_BATCH_OPPORTUNITIES} opportunities on ${cfg.name}.`,
+      });
+      return;
+    }
+
+    const targetContract = validateOptionalAddress(
+      body.executorAddress,
+      'executorAddress',
+      DEAD_BURN_ADDRESS
+    );
+    const explicitCaller =
+      typeof body.callerAddress === 'string' && body.callerAddress.trim() !== ''
+        ? validateRequiredAddress(body.callerAddress, 'callerAddress')
+        : null;
+
+    const rawSlippageBps = parseOptionalFiniteNumber(body.slippageBps, 25);
+    const rawGasMult = parseOptionalFiniteNumber(body.gasMultiplier, 1.15);
+    const slippageBps = Math.min(500, Math.max(0, rawSlippageBps));
+    const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
+
+    const flashLoanProvider: FlashLoanProviderKey =
+      body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS
+        ? body.flashLoanProvider
+        : 'balancer_v2';
+    const mevProtection: MevProtectionMode =
+      body.mevProtection === 'flashbots_fast' ||
+      body.mevProtection === 'flashbots' ||
+      body.mevProtection === 'mev_blocker' ||
+      body.mevProtection === 'public_mempool'
+        ? body.mevProtection
+        : 'flashbots_fast';
+
+    const serverPolicy = getServerExecutionPolicy();
+    const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
+    const effectiveMode: 'simulation' | 'live' =
+      serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
+
+    const [telemetry, nativePrices] = await Promise.all([
+      getAllChainTelemetry(false),
+      fetchNativeUsdPrices(),
+    ]);
+    const chainTele = telemetry.find((t) => t.chainId === chainId);
+    const currentHeadBlock = Math.max(
+      chainTele?.blockNumber ?? 0,
+      latestWsBlocks.get(chainId)?.blockNumber ?? 0
+    );
+
+    // Server-side non-conflicting & freshness validation across all batch items
+    const conflictValidationItems: ArbitrageOpportunity[] = body.items.map((item, idx) => ({
+      id: String(item.opportunityId || `batch-item-${idx}`),
+      chainId,
+      chainIdNum: cfg.chainIdNum,
+      chainName: cfg.name,
+      pair: String(item.pair || `${item.baseSymbol}/${item.quoteSymbol}`),
+      baseSymbol: String(item.baseSymbol || 'BASE'),
+      quoteSymbol: String(item.quoteSymbol || 'QUOTE'),
+      baseAddress: String(item.baseAddress || ''),
+      quoteAddress: String(item.quoteAddress || ''),
+      buyDex: String(item.buyDex || ''),
+      sellDex: String(item.sellDex || ''),
+      buyPairAddress: String(item.buyPairAddress ?? ''),
+      sellPairAddress: String(item.sellPairAddress ?? ''),
+      buyPriceUsd: Number(item.buyPriceUsd || 0),
+      sellPriceUsd: Number(item.sellPriceUsd || 0),
+      grossSpreadBps:
+        Number(item.buyPriceUsd) > 0
+          ? ((Number(item.sellPriceUsd) - Number(item.buyPriceUsd)) / Number(item.buyPriceUsd)) * 10_000
+          : 0,
+      optimalBorrowUsd: Number(item.borrowUsd || 0),
+      flashLoanProvider,
+      flashLoanFeeBps: FLASH_LOAN_FEES_BPS[flashLoanProvider],
+      flashLoanFeeUsd: 0,
+      dexFeesUsd: 0,
+      slippageImpactUsd: 0,
+      estGasUsd: 0,
+      netProfitUsd: Math.max(
+        0.01,
+        Number(item.borrowUsd || 0) *
+          (Number(item.buyPriceUsd) > 0
+            ? (Number(item.sellPriceUsd) - Number(item.buyPriceUsd)) / Number(item.buyPriceUsd)
+            : 0)
+      ),
+      netRoiBps: 0,
+      buyLiquidityUsd: Number(item.buyLiquidityUsd ?? 100_000),
+      sellLiquidityUsd: Number(item.sellLiquidityUsd ?? 100_000),
+      volume24hUsd: 0,
+      status: 'estimated_profitable',
+      blockNumber: Number(item.blockNumber ?? currentHeadBlock),
+      liquidityBlockHeight: Number(item.liquidityBlockHeight ?? item.blockNumber ?? currentHeadBlock),
+      detectedAt: Date.now(),
+      dataSource: item.dataSource === 'reference_feed' ? 'reference_feed' : 'live_dex',
+      safetyNotes: [],
+    }));
+
+    const batchCheck = validateNonConflictingBatch(conflictValidationItems, {
+      [chainId]: currentHeadBlock,
+    });
+    if (!batchCheck.valid) {
+      res.status(400).json({ error: batchCheck.errors.join(' ') });
+      return;
+    }
+
+    const fetchDecimalsFromRpc = async (tokenAddr: string): Promise<number | null> => {
+      try {
+        const resHex = await runPinnedEthCall(cfg.rpcUrls, tokenAddr, '0x313ce567', 'latest');
+        const dec = Number(BigInt(resHex.result));
+        return Number.isInteger(dec) ? dec : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const lenderSupportedByContract = isSupportedExecutorLender(flashLoanProvider);
+    const lenderAddressOnChain =
+      flashLoanProvider === 'aave_v3'
+        ? cfg.aavePoolAddress
+        : flashLoanProvider === 'balancer_v2'
+          ? cfg.balancerVaultAddress
+          : flashLoanProvider === 'uniswap_v3'
+            ? cfg.uniswapV3Factory
+            : ZERO_ADDR;
+    const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
+    const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
+
+    const batchCalls: EncodeFlashArbitrageParams[] = [];
+    const itemSummaries: BatchSimulationItemSummary[] = [];
+
+    let totalBorrowUsd = 0;
+    let totalGrossSpreadUsd = 0;
+    let totalDexFeesUsd = 0;
+    let totalFlashLoanFeesUsd = 0;
+    let totalSlippageImpactUsd = 0;
+    let totalMevBribeUsd = 0;
+    let earliestLiquidityBlockHeight: number | null = null;
+
+    for (const rawItem of body.items) {
+      const safeAsset = validateRequiredAddress(rawItem.baseAddress, 'baseAddress');
+      const safeQuote = validateRequiredAddress(rawItem.quoteAddress, 'quoteAddress');
+      const borrowUsd = Number(rawItem.borrowUsd);
+      const buyPriceUsd = Number(rawItem.buyPriceUsd);
+      const sellPriceUsd = Number(rawItem.sellPriceUsd);
+      if (
+        !Number.isFinite(borrowUsd) ||
+        borrowUsd < 500 ||
+        borrowUsd > 10_000_000 ||
+        !Number.isFinite(buyPriceUsd) ||
+        buyPriceUsd <= 0 ||
+        !Number.isFinite(sellPriceUsd) ||
+        sellPriceUsd <= 0
+      ) {
+        res.status(400).json({ error: `Invalid numeric parameters for batch item ${rawItem.pair}.` });
+        return;
+      }
+
+      const buyLiquidityUsd = Math.max(10_000, parseOptionalFiniteNumber(rawItem.buyLiquidityUsd, 100_000));
+      const sellLiquidityUsd = Math.max(10_000, parseOptionalFiniteNumber(rawItem.sellLiquidityUsd, 100_000));
+
+      const [baseDecResult, quoteDecResult] = await Promise.all([
+        resolveTokenDecimals({
+          chainId,
+          address: safeAsset,
+          tokenLabel: 'baseToken',
+          providedDecimals: rawItem.baseDecimals,
+          fetchOnChainDecimals: fetchDecimalsFromRpc,
+        }),
+        resolveTokenDecimals({
+          chainId,
+          address: safeQuote,
+          tokenLabel: 'quoteToken',
+          providedDecimals: rawItem.quoteDecimals,
+          fetchOnChainDecimals: fetchDecimalsFromRpc,
+        }),
+      ]);
+
+      const grossSpreadBps = ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000;
+      const grossSpreadUsd = (borrowUsd * grossSpreadBps) / 10_000;
+      const buyDexName = rawItem.buyDex || 'Uniswap V3';
+      const sellDexName = rawItem.sellDex || 'SushiSwap';
+      const dexFeeUsd =
+        (borrowUsd * (getDexFeeBps(buyDexName) + getDexFeeBps(sellDexName))) / 10_000;
+      const flashLoanFeeUsd = (borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000;
+      const priceImpactFraction =
+        borrowUsd / (2 * buyLiquidityUsd) + borrowUsd / (2 * sellLiquidityUsd);
+      const slippageImpactUsd = borrowUsd * priceImpactFraction;
+      const itemNetBeforeGasUsd = grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd;
+      const mevBribeUsd =
+        mevProtection === 'flashbots_fast'
+          ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.06).toFixed(2))
+          : mevProtection === 'flashbots'
+            ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.08).toFixed(2))
+            : mevProtection === 'mev_blocker'
+              ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.04).toFixed(2))
+              : 0;
+
+      const borrowParsed = parseUsdToTokenUnits({
+        usdAmount: borrowUsd,
+        tokenPriceUsd: buyPriceUsd,
+        decimals: baseDecResult.decimals,
+      });
+      const minProfitUsdTarget = Math.max(0, (itemNetBeforeGasUsd - mevBribeUsd) * 0.65);
+      const minProfitParsed = parseUsdToTokenUnits({
+        usdAmount: minProfitUsdTarget,
+        tokenPriceUsd: buyPriceUsd,
+        decimals: baseDecResult.decimals,
+        allowZero: true,
+      });
+
+      const buyRouter = resolveVerifiedDexRouter(chainId, buyDexName);
+      const sellRouter = resolveVerifiedDexRouter(chainId, sellDexName);
+      const routersValid = buyRouter.verified && sellRouter.verified;
+      const buyPoolAddress = extractPoolAddress(rawItem.buyPairAddress);
+      const sellPoolAddress = extractPoolAddress(rawItem.sellPairAddress);
+
+      const legQuote = await quoteAndEncodeArbitrageLegs({
+        chainId,
+        rpcUrls: cfg.rpcUrls,
+        blockTag: 'latest',
+        baseAddress: safeAsset,
+        quoteAddress: safeQuote,
+        baseDecimals: baseDecResult.decimals,
+        quoteDecimals: quoteDecResult.decimals,
+        borrowRawUnits: borrowParsed.rawUnits,
+        buyPriceUsd,
+        sellPriceUsd,
+        slippageBps,
+        executorAddress: targetContract,
+        buyDex: buyDexName,
+        sellDex: sellDexName,
+        buyRouter,
+        sellRouter,
+        buyPoolAddress,
+        sellPoolAddress,
+        buyRawPairAddress: rawItem.buyPairAddress,
+        sellRawPairAddress: rawItem.sellPairAddress,
+        buyPoolFeePpm: rawItem.buyPoolFeePpm,
+        sellPoolFeePpm: rawItem.sellPoolFeePpm,
+        nativePrices,
+      });
+
+      const expectedPool =
+        flashLoanProvider === 'uniswap_v3'
+          ? (buyPoolAddress ?? sellPoolAddress ?? ZERO_ADDR)
+          : lenderAddressOnChain;
+
+      let itemEncoded = false;
+      let itemError: string | null = null;
+      if (
+        lenderValid &&
+        routersValid &&
+        (flashLoanProvider !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)
+      ) {
+        batchCalls.push({
+          lender: flashLoanProvider,
+          asset: safeAsset,
+          quoteAsset: safeQuote,
+          amount: borrowParsed.rawUnits,
+          buyRouter: sellRouter.routerAddress!,
+          sellRouter: buyRouter.routerAddress!,
+          buyCalldata: legQuote.buyCalldata,
+          sellCalldata: legQuote.sellCalldata,
+          minProfit: minProfitParsed.rawUnits,
+          expectedPool,
+        });
+        itemEncoded = true;
+      } else {
+        itemError = !lenderValid
+          ? `${flashLoanProvider} unavailable on ${cfg.name}`
+          : `${!buyRouter.verified ? buyRouter.reason : ''} ${!sellRouter.verified ? sellRouter.reason : ''}`.trim();
+      }
+
+      const itemLiqBlock =
+        typeof rawItem.liquidityBlockHeight === 'number' && rawItem.liquidityBlockHeight > 0
+          ? rawItem.liquidityBlockHeight
+          : typeof rawItem.blockNumber === 'number' && rawItem.blockNumber > 0
+            ? rawItem.blockNumber
+            : null;
+      if (itemLiqBlock !== null) {
+        earliestLiquidityBlockHeight =
+          earliestLiquidityBlockHeight === null
+            ? itemLiqBlock
+            : Math.min(earliestLiquidityBlockHeight, itemLiqBlock);
+      }
+
+      totalBorrowUsd += borrowUsd;
+      totalGrossSpreadUsd += grossSpreadUsd;
+      totalDexFeesUsd += dexFeeUsd;
+      totalFlashLoanFeesUsd += flashLoanFeeUsd;
+      totalSlippageImpactUsd += slippageImpactUsd;
+      totalMevBribeUsd += mevBribeUsd;
+
+      const stage = buildValidationStageSummary({
+        quoteDataSource: rawItem.dataSource === 'reference_feed' ? 'reference_feed' : 'live_dex',
+        quoteValid: sellPriceUsd > buyPriceUsd,
+        tokensValid: true,
+        lenderValid,
+        routersValid,
+        economicProfitable: itemNetBeforeGasUsd - mevBribeUsd > 0,
+        slippageWithinCap: priceImpactFraction * 10_000 <= slippageBps,
+        poolDepthSafe: borrowUsd <= Math.min(buyLiquidityUsd, sellLiquidityUsd) * 0.12,
+        calldataEncoded: itemEncoded,
+        hasSwapCalldata: legQuote.hasSwapCalldata,
+        executorAddressValid: !isZeroOrBurnAddress(targetContract),
+        executorHasCode: false,
+        ethCallPassed: false,
+      }).stage;
+
+      itemSummaries.push({
+        opportunityId: rawItem.opportunityId,
+        pair: rawItem.pair,
+        route: `${buyDexName} -> ${sellDexName}`,
+        borrowUsd,
+        grossSpreadUsd: Number(grossSpreadUsd.toFixed(2)),
+        dexFeeUsd: Number(dexFeeUsd.toFixed(2)),
+        flashLoanFeeUsd: Number(flashLoanFeeUsd.toFixed(2)),
+        slippageImpactUsd: Number(slippageImpactUsd.toFixed(2)),
+        mevBribeUsd,
+        netBeforeGasUsd: Number((itemNetBeforeGasUsd - mevBribeUsd).toFixed(2)),
+        estimatedNetContributionUsd: Number((itemNetBeforeGasUsd - mevBribeUsd).toFixed(2)),
+        calldataEncoded: itemEncoded,
+        hasSwapCalldata: legQuote.hasSwapCalldata,
+        onChainQuoteVerified: legQuote.quoteData.onChainQuoteVerified,
+        validationStage: stage,
+        liquidityBlockHeight: itemLiqBlock,
+        errorReason: itemError,
+      });
+    }
+
+    let batchCalldataHex = '0x';
+    let batchCalldataEncoded = false;
+    if (batchCalls.length === body.items.length) {
+      try {
+        batchCalldataHex = encodeExecuteBatchFlashArbitrage(batchCalls);
+        batchCalldataEncoded = true;
+      } catch {
+        batchCalldataHex = '0x';
+        batchCalldataEncoded = false;
+      }
+    }
+
+    const executorAddressValid = !isZeroOrBurnAddress(targetContract);
+    const executorDetails = executorAddressValid
+      ? await readExecutorOnChainDetails(cfg.rpcUrls, targetContract, 'latest')
+      : {
+          hasCode: false,
+          supportsBatchMethod: false,
+          bytecodeSizeBytes: 0,
+          ownerAddress: null,
+          aavePoolAddress: null,
+          balancerVaultAddress: null,
+        };
+
+    // Multi-call amortizes 21,000 base tx fee + warm storage reads across calls
+    const individualGasUnitsBaseline = body.items.length * 345_000;
+    let estimatedGasUnits = 115_000 + body.items.length * 248_000;
+    let ethCallPassed = false;
+    let ethCallRevertReason: string | null = null;
+
+    if (
+      executorDetails.hasCode &&
+      executorDetails.supportsBatchMethod &&
+      batchCalldataEncoded &&
+      itemSummaries.every((item) => item.hasSwapCalldata)
+    ) {
+      const simCaller = explicitCaller ?? executorDetails.ownerAddress ?? targetContract;
+      try {
+        await jsonRpcWithFallback(cfg.rpcUrls, 'eth_call', [
+          { from: simCaller, to: targetContract, data: batchCalldataHex },
+          'latest',
+        ]);
+        ethCallPassed = true;
+        try {
+          const estHex = await jsonRpcWithFallback(cfg.rpcUrls, 'eth_estimateGas', [
+            { from: simCaller, to: targetContract, data: batchCalldataHex },
+          ]);
+          const parsedGas = Number(BigInt(estHex || '0x0'));
+          if (Number.isFinite(parsedGas) && parsedGas > 50_000) {
+            estimatedGasUnits = Math.round(parsedGas * 1.15);
+          }
+        } catch {
+          // keep conservative multi-call estimate
+        }
+      } catch (err) {
+        ethCallPassed = false;
+        const msg = err instanceof Error ? err.message : 'Batch execution reverted';
+        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
+        const decoded = hexMatch
+          ? decodeEvmRevertData(hexMatch[0])
+          : decodeEvmRevertData(encodeErrorString(msg));
+        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+      }
+    }
+
+    const baseGasGwei = chainTele?.baseFeeGwei ?? 10;
+    const priorityGasGwei = Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
+    const maxFeePerGasGwei = Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
+    const nativePriceUsd = chainTele?.nativePriceUsd ?? nativePrices[cfg.llamaNativeId] ?? 3180;
+    const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
+
+    const gasCostUsd = Number(
+      (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
+    );
+    const baselineGasCostUsd = Number(
+      (((baseGasGwei + priorityGasGwei) * 1e-9 * individualGasUnitsBaseline * nativePriceUsd) + l1DataFeeUsd * body.items.length).toFixed(4)
+    );
+    const gasSavingsUsd = Number(Math.max(0, baselineGasCostUsd - gasCostUsd).toFixed(4));
+    const gasSavingsPct =
+      baselineGasCostUsd > 0
+        ? Number(((gasSavingsUsd / baselineGasCostUsd) * 100).toFixed(1))
+        : 0;
+
+    const netProfitUsd = Number(
+      (
+        totalGrossSpreadUsd -
+        totalDexFeesUsd -
+        totalFlashLoanFeesUsd -
+        totalSlippageImpactUsd -
+        totalMevBribeUsd -
+        gasCostUsd
+      ).toFixed(2)
+    );
+
+    const profitGate = evaluateLiveProfitGate({
+      grossSpreadUsd: totalGrossSpreadUsd,
+      dexFeeUsd: totalDexFeesUsd,
+      flashLoanFeeUsd: totalFlashLoanFeesUsd,
+      mevBribeUsd: totalMevBribeUsd,
+      estimatedGasCostUsd: gasCostUsd,
+      borrowUsd: totalBorrowUsd,
+      slippageBps,
+    });
+
+    const safetyChecks: SafetyCheckItem[] = [
+      {
+        label: 'Non-Conflicting Pool & Chain Audit',
+        status: 'pass',
+        detail: `${body.items.length} disjoint routes on ${cfg.name} (no shared pools or stale quotes)`,
+      },
+      {
+        label: 'Batch Net Profit & Gas Gate',
+        status: profitGate.passed ? 'pass' : netProfitUsd > 0 ? 'warn' : 'fail',
+        detail: profitGate.passed
+          ? `+$${netProfitUsd.toFixed(2)} net batch profit (saves ${gasSavingsPct}% gas vs ${body.items.length} txs)`
+          : profitGate.reason,
+      },
+      {
+        label: 'Multi-Call Executor Support',
+        status: executorDetails.hasCode
+          ? executorDetails.supportsBatchMethod
+            ? ethCallPassed
+              ? 'pass'
+              : 'warn'
+            : 'fail'
+          : effectiveMode === 'simulation' && executorAddressValid
+            ? 'pass'
+            : 'fail',
+        detail: executorDetails.hasCode
+          ? executorDetails.supportsBatchMethod
+            ? ethCallPassed
+              ? `Deployed executor supports executeBatchFlashArbitrage() and eth_call passed`
+              : ethCallRevertReason ?? 'Deployed executor supports executeBatchFlashArbitrage()'
+            : `Executor at ${targetContract} lacks executeBatchFlashArbitrage() selector — redeploy updated FlashArbitrageExecutor.sol`
+          : effectiveMode === 'simulation'
+            ? `Simulation executor ${targetContract} ready for paper multi-call dry-run`
+            : `No deployed bytecode at ${targetContract} on ${cfg.name}`,
+      },
+    ];
+
+    const executable =
+      batchCalldataEncoded &&
+      itemSummaries.every((i) => i.calldataEncoded && i.hasSwapCalldata) &&
+      executorDetails.hasCode &&
+      executorDetails.supportsBatchMethod &&
+      ethCallPassed &&
+      profitGate.passed;
+
+    const result: BatchSimulationResult = {
+      chainId,
+      chainIdNum: cfg.chainIdNum,
+      chainName: cfg.name,
+      executionMode: effectiveMode,
+      targetContract,
+      flashLoanProvider,
+      itemCount: body.items.length,
+      items: itemSummaries,
+      batchCalldataHex,
+      batchCalldataEncoded,
+      totalBorrowUsd: Number(totalBorrowUsd.toFixed(2)),
+      totalGrossSpreadUsd: Number(totalGrossSpreadUsd.toFixed(2)),
+      totalDexFeesUsd: Number(totalDexFeesUsd.toFixed(2)),
+      totalFlashLoanFeesUsd: Number(totalFlashLoanFeesUsd.toFixed(2)),
+      totalSlippageImpactUsd: Number(totalSlippageImpactUsd.toFixed(2)),
+      totalMevBribeUsd: Number(totalMevBribeUsd.toFixed(2)),
+      estimatedGasUnits,
+      individualGasUnitsBaseline,
+      gasSavingsPct,
+      gasSavingsUsd,
+      baseGasGwei,
+      priorityGasGwei: Number(priorityGasGwei.toFixed(4)),
+      maxFeePerGasGwei,
+      nativePriceUsd,
+      l1DataFeeUsd,
+      gasCostUsd,
+      netProfitUsd,
+      slippageBufferUsd: profitGate.slippageBufferUsd,
+      executorHasCode: executorDetails.hasCode,
+      supportsBatchMethod: executorDetails.supportsBatchMethod,
+      ethCallPassed,
+      ethCallRevertReason,
+      executable,
+      blockNumber: currentHeadBlock || null,
+      earliestLiquidityBlockHeight,
+      safetyChecks,
+      simulatedAt: Date.now(),
+    };
+
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AddressValidationError || err instanceof TokenDecimalError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Batch simulation failed' });
+  }
+});
+
+app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = req.body as Partial<BacktestRequest>;
+    const chains: ChainKey[] =
+      Array.isArray(body.chains) && body.chains.length > 0
+        ? body.chains.filter((c): c is ChainKey => c in CHAIN_CONFIGS)
+        : ['arbitrum', 'base'];
+    if (chains.length === 0) {
+      res.status(400).json({ error: 'Select at least one valid chain.' });
+      return;
+    }
+
+    const pair = typeof body.pair === 'string' && body.pair.trim() ? body.pair.trim().toUpperCase() : 'WETH/USDC';
+    const strategyType: BacktestStrategyType = body.strategyType || 'cross_dex_spatial';
+    const lookbackDays: 7 | 30 | 90 = body.lookbackDays === 7 || body.lookbackDays === 90 ? body.lookbackDays : 30;
+    const rawMaxBorrow = parseOptionalFiniteNumber(body.maxBorrowUsd, 50_000);
+    const rawMinNetProfit = parseOptionalFiniteNumber(body.minNetProfitUsd, 12);
+    const rawMaxSlippage = parseOptionalFiniteNumber(body.maxSlippageBps, 25);
+    const rawGasCeiling = parseOptionalFiniteNumber(body.gasCeilingGwei, 35);
+    const rawLatency = parseOptionalFiniteNumber(body.executionLatencyMs, 180);
+
+    if (
+      !Number.isFinite(rawMaxBorrow) ||
+      rawMaxBorrow <= 0 ||
+      !Number.isFinite(rawMinNetProfit) ||
+      rawMinNetProfit < 0 ||
+      !Number.isFinite(rawMaxSlippage) ||
+      rawMaxSlippage < 0 ||
+      !Number.isFinite(rawGasCeiling) ||
+      rawGasCeiling <= 0 ||
+      !Number.isFinite(rawLatency) ||
+      rawLatency <= 0
+    ) {
+      res.status(400).json({ error: 'Invalid numeric backtest parameters.' });
+      return;
+    }
+
+    const maxBorrowUsd = Math.min(2_000_000, Math.max(1_000, rawMaxBorrow));
+    const minNetProfitUsd = Math.max(0, rawMinNetProfit);
+    const maxSlippageBps = Math.min(300, Math.max(1, rawMaxSlippage));
+    const gasCeilingGwei = Math.max(0.01, rawGasCeiling);
+    const executionLatencyMs = Math.min(3000, Math.max(15, rawLatency));
+    const flashLoanProvider: FlashLoanProviderKey =
+      body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS
+        ? body.flashLoanProvider
+        : 'balancer_v2';
+
+    // Map pair to DefiLlama historical chart coin ID
+    const llamaCoin = pair.startsWith('WBTC')
+      ? 'coingecko:bitcoin'
+      : pair.startsWith('ARB')
+        ? 'coingecko:arbitrum'
+        : pair.startsWith('OP')
+          ? 'coingecko:optimism'
+          : pair.startsWith('POL') || pair.startsWith('MATIC')
+            ? 'coingecko:matic-network'
+            : 'coingecko:ethereum';
+
+    let priceSeries: Array<{ timestamp: number; price: number }> = [];
+    let dataSource: 'historical_market' | 'calibrated_replay' = 'historical_market';
+
+    try {
+      const startSec = Math.floor(Date.now() / 1000) - lookbackDays * 86_400;
+      const span = lookbackDays === 7 ? 42 : lookbackDays === 30 ? 60 : 90;
+      const chartRes = await fetchWithTimeout(
+        `https://coins.llama.fi/chart/${encodeURIComponent(llamaCoin)}?start=${startSec}&span=${span}`,
+        { method: 'GET' },
+        4500
+      );
+      if (chartRes.ok) {
+        const chartJson = (await chartRes.json()) as {
+          coins?: Record<string, { prices?: Array<{ timestamp: number; price: number }> }>;
+        };
+        const raw = chartJson.coins?.[llamaCoin]?.prices;
+        if (Array.isArray(raw) && raw.length >= 12) {
+          priceSeries = raw.map((pt) => ({ timestamp: pt.timestamp * 1000, price: pt.price }));
+        }
+      }
+    } catch {
+      // Fallback handled below
+    }
+
+    if (priceSeries.length < 12) {
+      dataSource = 'calibrated_replay';
+      const count = lookbackDays === 7 ? 42 : lookbackDays === 30 ? 60 : 90;
+      const basePx = pair.startsWith('WBTC') ? 94500 : 3180;
+      const now = Date.now();
+      const stepMs = (lookbackDays * 86_400_000) / count;
+      priceSeries = Array.from({ length: count }, (_, idx) => {
+        const wave = Math.sin(idx * 0.45) * 0.032 + Math.cos(idx * 0.19) * 0.021;
+        return {
+          timestamp: now - (count - idx) * stepMs,
+          price: Number((basePx * (1 + wave)).toFixed(2)),
+        };
+      });
+    }
+
+    const telemetry = await getAllChainTelemetry(false);
+    const teleMap = new Map(telemetry.map((t) => [t.chainId, t]));
+
+    const strategyMultiplier =
+      strategyType === 'liquidation_backrun'
+        ? 1.45
+        : strategyType === 'triangular_cycle'
+          ? 1.18
+          : strategyType === 'stablecoin_depeg'
+            ? 0.85
+            : 1.0;
+
+    let cumulativeNetUsd = 0;
+    let cumulativeGrossUsd = 0;
+    let cumulativeGasUsd = 0;
+    let cumulativeFlashFeesUsd = 0;
+    let peakEquityUsd = 0;
+    let maxDrawdownPct = 0;
+    let filledTrades = 0;
+    let winningTrades = 0;
+    let totalWinsUsd = 0;
+    let totalLossesUsd = 0;
+    let missedByLatency = 0;
+    let skippedByGas = 0;
+
+    const equityCurve: BacktestEquityPoint[] = [];
+    const trades: BacktestTradeRecord[] = [];
+    const returnsPerWindow: number[] = [];
+
+    for (let i = 1; i < priceSeries.length; i++) {
+      const prev = priceSeries[i - 1];
+      const curr = priceSeries[i];
+      const absReturnPct = Math.abs((curr.price - prev.price) / Math.max(prev.price, 0.01));
+      const chainId = chains[i % chains.length];
+      const chainTele = teleMap.get(chainId);
+
+      // Historical volatility drives cross-DEX spread width
+      const grossSpreadBps = Number(
+        Math.min(185, Math.max(8, absReturnPct * 10_000 * 0.34 * strategyMultiplier + 11)).toFixed(2)
+      );
+
+      // Simulate gas regime variance around current measured chain gas
+      const measuredGasGwei = chainTele?.totalGasGwei ?? 12;
+      const windowGasGwei = Number((measuredGasGwei * (0.75 + ((i * 37) % 100) / 110)).toFixed(3));
+      const gasUsd = Number(
+        Math.max(
+          0.02,
+          (chainTele?.estFlashSwapGasUsd ?? 0.6) * (windowGasGwei / Math.max(measuredGasGwei, 0.001))
+        ).toFixed(2)
+      );
+
+      const flashFeeUsd = Number(
+        ((maxBorrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000).toFixed(2)
+      );
+      const dexFeeUsd = Number(((maxBorrowUsd * 12) / 10_000).toFixed(2));
+      const simulatedSlippageBps = Math.min(maxSlippageBps + 12, 7 + absReturnPct * 420);
+      const slippageUsd = Number(((maxBorrowUsd * simulatedSlippageBps) / 10_000).toFixed(2));
+      const grossUsd = (maxBorrowUsd * grossSpreadBps) / 10_000;
+      const netProfitUsd = Number((grossUsd - flashFeeUsd - dexFeeUsd - slippageUsd - gasUsd).toFixed(2));
+
+      // Latency race probability: higher execution latency misses fast MEV windows
+      const raceThresholdMs = chainId === 'ethereum' ? 650 : 280;
+      const simulatedWindowMs = raceThresholdMs + ((i * 73) % 340);
+
+      let outcome: BacktestTradeRecord['outcome'] = 'filled';
+      let realizedNet = netProfitUsd;
+      let realizedGas = gasUsd;
+
+      if (windowGasGwei > gasCeilingGwei) {
+        outcome = 'skipped_gas';
+        skippedByGas++;
+        realizedNet = 0;
+        realizedGas = 0;
+      } else if (executionLatencyMs > simulatedWindowMs) {
+        outcome = 'missed_latency';
+        missedByLatency++;
+        realizedNet = 0;
+        realizedGas = 0;
+      } else if (simulatedSlippageBps > maxSlippageBps) {
+        outcome = 'reverted_slippage';
+        realizedNet = Number((-gasUsd).toFixed(2));
+        totalLossesUsd += gasUsd;
+        cumulativeNetUsd += realizedNet;
+        cumulativeGasUsd += gasUsd;
+      } else if (netProfitUsd >= minNetProfitUsd) {
+        outcome = 'filled';
+        filledTrades++;
+        winningTrades++;
+        totalWinsUsd += netProfitUsd;
+        cumulativeNetUsd += netProfitUsd;
+        cumulativeGrossUsd += grossUsd;
+        cumulativeGasUsd += gasUsd;
+        cumulativeFlashFeesUsd += flashFeeUsd;
+      } else {
+        outcome = 'skipped_gas';
+        skippedByGas++;
+        realizedNet = 0;
+        realizedGas = 0;
+      }
+
+      if (cumulativeNetUsd > peakEquityUsd) {
+        peakEquityUsd = cumulativeNetUsd;
+      }
+      const ddUsd = Math.max(0, peakEquityUsd - cumulativeNetUsd);
+      const ddPct = peakEquityUsd > 0 ? Number(((ddUsd / Math.max(maxBorrowUsd * 0.1, peakEquityUsd)) * 100).toFixed(2)) : 0;
+      if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
+
+      returnsPerWindow.push(realizedNet / maxBorrowUsd);
+
+      const d = new Date(curr.timestamp);
+      const label = `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+      equityCurve.push({
+        timestamp: curr.timestamp,
+        label,
+        cumulativeNetUsd: Number(cumulativeNetUsd.toFixed(2)),
+        cumulativeGasUsd: Number(cumulativeGasUsd.toFixed(2)),
+        drawdownPct: ddPct,
+        assetPriceUsd: Number(curr.price.toFixed(2)),
+      });
+
+      const dexRoute =
+        chainId === 'base'
+          ? 'Aerodrome -> Uniswap V3'
+          : chainId === 'arbitrum'
+            ? 'Camelot V3 -> Uniswap V3'
+            : 'SushiSwap -> Uniswap V3';
+
+      trades.push({
+        id: `bt-${i}`,
+        timestamp: curr.timestamp,
+        chainId,
+        pair,
+        route: dexRoute,
+        borrowUsd: maxBorrowUsd,
+        grossSpreadBps,
+        flashFeeUsd: outcome === 'filled' ? flashFeeUsd : 0,
+        gasUsd: realizedGas,
+        slippageUsd: outcome === 'filled' ? slippageUsd : 0,
+        netProfitUsd: realizedNet,
+        latencyMs: executionLatencyMs,
+        outcome,
+      });
+    }
+
+    const avgRet =
+      returnsPerWindow.reduce((acc, r) => acc + r, 0) / Math.max(1, returnsPerWindow.length);
+    const variance =
+      returnsPerWindow.reduce((acc, r) => acc + (r - avgRet) ** 2, 0) /
+      Math.max(1, returnsPerWindow.length);
+    const stdDev = Math.sqrt(variance);
+    const sharpeRatio = stdDev > 0 ? Number(((avgRet / stdDev) * Math.sqrt(252)).toFixed(2)) : 0;
+
+    const totalAttempted = filledTrades + trades.filter((t) => t.outcome === 'reverted_slippage').length;
+    const winRatePct =
+      totalAttempted > 0 ? Number(((winningTrades / totalAttempted) * 100).toFixed(1)) : 0;
+    const profitFactor =
+      totalLossesUsd > 0
+        ? Number((totalWinsUsd / totalLossesUsd).toFixed(2))
+        : totalWinsUsd > 0
+          ? 99.9
+          : 0;
+
+    const result: BacktestResult = {
+      request: {
+        chains,
+        pair,
+        strategyType,
+        lookbackDays,
+        maxBorrowUsd,
+        minNetProfitUsd,
+        maxSlippageBps,
+        gasCeilingGwei,
+        executionLatencyMs,
+        flashLoanProvider,
+      },
+      dataSource,
+      totalNetProfitUsd: Number(cumulativeNetUsd.toFixed(2)),
+      totalGrossProfitUsd: Number(cumulativeGrossUsd.toFixed(2)),
+      totalGasSpentUsd: Number(cumulativeGasUsd.toFixed(2)),
+      totalFlashFeesUsd: Number(cumulativeFlashFeesUsd.toFixed(2)),
+      totalTradesAttempted: trades.length,
+      filledTrades,
+      winRatePct,
+      profitFactor,
+      maxDrawdownPct,
+      sharpeRatio,
+      missedByLatency,
+      skippedByGas,
+      avgNetPerTradeUsd:
+        filledTrades > 0 ? Number((cumulativeNetUsd / filledTrades).toFixed(2)) : 0,
+      equityCurve,
+      trades: trades.slice().reverse(),
+    };
+
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Backtest engine error' });
+  }
+});
+
+app.post('/api/strategy/parse', requireFirebaseAuth, (req, res) => {
+  try {
+    const body = req.body as { fileName?: unknown; content?: unknown };
+    if (typeof body?.fileName !== 'string' || typeof body?.content !== 'string') {
+      res.status(400).json({ error: 'Provide fileName and text content.' });
+      return;
+    }
+    if (body.content.length > 512_000) {
+      res.status(400).json({ error: 'File exceeds 512KB limit.' });
+      return;
+    }
+
+    const fileName = body.fileName.slice(0, 120);
+    const content = body.content;
+    const ext = fileName.split('.').pop()?.toLowerCase() || 'txt';
+
+    const detectedChains: ChainKey[] = [];
+    const chainKeywords: Array<[RegExp, ChainKey]> = [
+      [/\b(ethereum|mainnet|etherscan)\b/i, 'ethereum'],
+      [/\b(arbitrum|arb1|arbiscan)\b/i, 'arbitrum'],
+      [/\b(optimism|op_mainnet)\b/i, 'optimism'],
+      [/\b(base|basescan|aerodrome)\b/i, 'base'],
+      [/\b(polygon|matic|quickswap)\b/i, 'polygon'],
+      [/\b(bsc|binance|pancake)\b/i, 'bsc'],
+      [/\b(avalanche|avax|traderjoe)\b/i, 'avalanche'],
+    ];
+    for (const [regex, key] of chainKeywords) {
+      if (regex.test(content)) detectedChains.push(key);
+    }
+
+    const pairMatches = content.match(/\b[A-Z]{2,6}\/[A-Z]{2,6}\b/g) ?? [];
+    const detectedPairs = Array.from(new Set(pairMatches)).slice(0, 8);
+
+    const addressMatches = content.match(/0x[a-fA-F0-9]{40}/g) ?? [];
+    const executorAddress = addressMatches.find((addr) => addr !== '0x0000000000000000000000000000000000000000');
+
+    const fnMatches = Array.from(
+      content.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g),
+      (m) => m[1]
+    ).slice(0, 10);
+
+    let minNetProfitUsd: number | undefined;
+    let maxBorrowUsd: number | undefined;
+    let maxSlippageBps: number | undefined;
+    let gasCeilingGwei: number | undefined;
+    let flashLoanProvider: FlashLoanProviderKey | undefined;
+    let strategyType: BacktestStrategyType | undefined;
+
+    if (ext === 'json') {
+      try {
+        const parsed = JSON.parse(content) as Record<string, unknown>;
+        if (typeof parsed.minNetProfitUsd === 'number') minNetProfitUsd = parsed.minNetProfitUsd;
+        if (typeof parsed.maxBorrowUsd === 'number') maxBorrowUsd = parsed.maxBorrowUsd;
+        if (typeof parsed.maxSlippageBps === 'number') maxSlippageBps = parsed.maxSlippageBps;
+        if (typeof parsed.gasCeilingGwei === 'number') gasCeilingGwei = parsed.gasCeilingGwei;
+        if (
+          typeof parsed.flashLoanProvider === 'string' &&
+          parsed.flashLoanProvider in FLASH_LOAN_FEES_BPS
+        ) {
+          flashLoanProvider = parsed.flashLoanProvider as FlashLoanProviderKey;
+        }
+      } catch {
+        // Fallback to regex extraction below
+      }
+    }
+
+    if (minNetProfitUsd === undefined) {
+      const m = content.match(/min(?:Net)?Profit(?:Usd)?["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+      if (m) minNetProfitUsd = Number(m[1]);
+    }
+    if (maxBorrowUsd === undefined) {
+      const m = content.match(/(?:max)?borrow(?:Amount|Usd)?["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+      if (m) maxBorrowUsd = Number(m[1]);
+    }
+    if (maxSlippageBps === undefined) {
+      const m = content.match(/slippage(?:Bps)?["']?\s*[:=]\s*(\d+)/i);
+      if (m) maxSlippageBps = Number(m[1]);
+    }
+    if (gasCeilingGwei === undefined) {
+      const m = content.match(/gas(?:Ceiling|Limit|Max)?(?:Gwei)?["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+      if (m) gasCeilingGwei = Number(m[1]);
+    }
+
+    if (/balancer/i.test(content)) flashLoanProvider = 'balancer_v2';
+    else if (/aave/i.test(content)) flashLoanProvider = 'aave_v3';
+    else if (/uniswap.*flash/i.test(content)) flashLoanProvider = 'uniswap_v3';
+    else if (/spark|maker/i.test(content)) flashLoanProvider = 'spark_dai';
+
+    if (/triangular/i.test(content)) strategyType = 'triangular_cycle';
+    else if (/depeg|stable/i.test(content)) strategyType = 'stablecoin_depeg';
+    else if (/liquidat/i.test(content)) strategyType = 'liquidation_backrun';
+    else if (/spatial|cross.?dex/i.test(content)) strategyType = 'cross_dex_spatial';
+
+    const result: ImportedStrategyConfig = {
+      fileName,
+      fileType: ext.toUpperCase(),
+      detectedChains: detectedChains.length > 0 ? detectedChains : ['arbitrum', 'base'],
+      detectedPairs: detectedPairs.length > 0 ? detectedPairs : ['WETH/USDC'],
+      minNetProfitUsd,
+      maxBorrowUsd,
+      maxSlippageBps,
+      gasCeilingGwei,
+      flashLoanProvider,
+      executorAddress,
+      strategyType,
+      contractFunctions: fnMatches,
+      rawSummary: `${content.split('\n').length} lines · ${(content.length / 1024).toFixed(1)} KB parsed in memory`,
+    };
+
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Strategy parsing failed' });
+  }
+});
+
+// ---------------- Stage 4: Live Lender Verification (Aave V3, Balancer V2, Uniswap V3) ----------------
+
+async function runPinnedEthCall(
+  rpcUrls: string[],
+  to: string,
+  data: string,
+  blockTag: string
+): Promise<{ result: string; rpcUrl: string }> {
+  let lastErr: unknown = null;
+  for (const url of rpcUrls) {
+    try {
+      const result = await jsonRpcCall(url, 'eth_call', [{ to, data }, blockTag]);
+      return { result, rpcUrl: url };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('RPC eth_call failed');
+}
+
+async function verifyLiveLenders(params: {
+  chainId: ChainKey;
+  assetAddress?: string;
+  assetSymbol?: string;
+  assetDecimals?: unknown;
+  quoteAddress?: string;
+  customRpcUrl?: string | null;
+}): Promise<LiveLenderReport> {
+  const cfg = CHAIN_CONFIGS[params.chainId];
+  const rpcUrls = params.customRpcUrl ? [params.customRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
+  const assetAddress = validateOptionalAddress(
+    params.assetAddress,
+    'assetAddress',
+    cfg.defaultAsset.address
+  );
+  const quoteAddress = validateOptionalAddress(
+    params.quoteAddress,
+    'quoteAddress',
+    cfg.usdcAddress
+  );
+
+  // Pin block number on first healthy RPC
+  let blockNumber = 0;
+  let activeRpc = rpcUrls[0];
+  for (const url of rpcUrls) {
+    try {
+      const hex = await jsonRpcCall(url, 'eth_blockNumber');
+      blockNumber = Number.parseInt(hex, 16);
+      activeRpc = url;
+      break;
+    } catch {
+      // try next
+    }
+  }
+  const blockTag = blockNumber > 0 ? `0x${blockNumber.toString(16)}` : 'latest';
+
+  const resolvedDecimals = await resolveTokenDecimals({
+    chainId: params.chainId,
+    address: assetAddress,
+    tokenLabel: 'asset',
+    providedDecimals: params.assetDecimals,
+    fetchOnChainDecimals: async (tokenAddr) => {
+      try {
+        const resHex = await runPinnedEthCall(rpcUrls, tokenAddr, '0x313ce567', blockTag);
+        const dec = Number(BigInt(resHex.result));
+        return Number.isInteger(dec) ? dec : null;
+      } catch {
+        return null;
+      }
+    },
+  });
+  const assetDecimals = resolvedDecimals.decimals;
+  const knownMeta = lookupCanonicalToken(params.chainId, assetAddress);
+  const assetSymbol = (params.assetSymbol || knownMeta?.symbol || cfg.defaultAsset.symbol).slice(0, 14);
+
+  // Fetch USD price of asset for USD liquidity conversion
+  const nativePrices = await fetchNativeUsdPrices();
+  let assetPriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
+  if (assetSymbol.toUpperCase().includes('USDC') || assetSymbol.toUpperCase().includes('USDT') || assetSymbol.toUpperCase().includes('DAI')) {
+    assetPriceUsd = 1;
+  } else {
+    try {
+      const llamaKey = `${cfg.dexScreenerSlug}:${assetAddress}`;
+      const pRes = await fetchWithTimeout(
+        `https://coins.llama.fi/prices/current/${encodeURIComponent(llamaKey)}`,
+        { method: 'GET' },
+        2500
+      );
+      if (pRes.ok) {
+        const pj = (await pRes.json()) as { coins?: Record<string, { price?: number }> };
+        const px = pj.coins?.[llamaKey]?.price;
+        if (typeof px === 'number' && px > 0) assetPriceUsd = px;
+      }
+    } catch {
+      // keep native price fallback
+    }
+  }
+
+  const paddedAsset = assetAddress.toLowerCase().replace('0x', '').padStart(64, '0');
+  const balanceOfCall = `0x70a08231${paddedAsset}`;
+
+  // 1. Aave V3 Check
+  const checkAave = async (): Promise<LiveLenderItem> => {
+    if (cfg.aavePoolAddress === ZERO_ADDR) {
+      return {
+        provider: 'aave_v3',
+        providerLabel: 'Aave V3 Pool',
+        status: 'unconfigured',
+        contractAddress: ZERO_ADDR,
+        feeBps: null,
+        feePctLabel: 'N/A',
+        availableLiquidityTokens: null,
+        availableLiquidityUsd: null,
+        reserveActive: null,
+        reserveFrozen: null,
+        reservePaused: null,
+        flashLoanEnabled: null,
+        notes: [`No canonical Aave V3 Pool configured on ${cfg.name}.`],
+      };
+    }
+
+    try {
+      const [premCall, reserveCall] = await Promise.all([
+        runPinnedEthCall(rpcUrls, cfg.aavePoolAddress, '0x074b2e43', blockTag), // FLASHLOAN_PREMIUM_TOTAL()
+        runPinnedEthCall(rpcUrls, cfg.aavePoolAddress, `0x35ea6a75${paddedAsset}`, blockTag), // getReserveData(address)
+      ]);
+      const feeBps = Number(BigInt(premCall.result));
+      const decoded = decodeAaveReserveData(reserveCall.result);
+
+      if (decoded.aTokenAddress === ZERO_ADDR) {
+        return {
+          provider: 'aave_v3',
+          providerLabel: 'Aave V3 Pool',
+          status: 'inactive_or_paused',
+          contractAddress: cfg.aavePoolAddress,
+          feeBps,
+          feePctLabel: `${(feeBps / 100).toFixed(2)}%`,
+          availableLiquidityTokens: 0,
+          availableLiquidityUsd: 0,
+          reserveActive: false,
+          reserveFrozen: false,
+          reservePaused: false,
+          flashLoanEnabled: false,
+          notes: [`${assetSymbol} is not listed as an active Aave V3 reserve on ${cfg.name}.`],
+        };
+      }
+
+      const balCall = await runPinnedEthCall(
+        rpcUrls,
+        assetAddress,
+        `0x70a08231${decoded.aTokenAddress.toLowerCase().replace('0x', '').padStart(64, '0')}`,
+        blockTag
+      );
+      const rawBal = BigInt(balCall.result);
+      const liqTokens = Number(ethers.formatUnits(rawBal, assetDecimals));
+      const liqUsd = Number((liqTokens * assetPriceUsd).toFixed(2));
+
+      const status =
+        !decoded.isActive || decoded.isPaused || !decoded.flashLoanEnabled
+          ? 'inactive_or_paused'
+          : liqUsd < 1000
+            ? 'insufficient_liquidity'
+            : 'verified';
+
+      const notes: string[] = [
+        `FLASHLOAN_PREMIUM_TOTAL() read at block #${blockNumber}: ${feeBps} bps (${(feeBps / 100).toFixed(2)}%).`,
+        `aToken ${decoded.aTokenAddress.slice(0, 8)}...${decoded.aTokenAddress.slice(-4)} holds ${liqTokens.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${assetSymbol}.`,
+      ];
+      if (decoded.isPaused) notes.push('Reserve is currently PAUSED on-chain.');
+      if (decoded.isFrozen) notes.push('Reserve is FROZEN (repayments/liquidations only).');
+
+      return {
+        provider: 'aave_v3',
+        providerLabel: 'Aave V3 Pool',
+        status,
+        contractAddress: cfg.aavePoolAddress,
+        detailAddressLabel: 'aToken',
+        detailAddress: decoded.aTokenAddress,
+        feeBps,
+        feePctLabel: `${(feeBps / 100).toFixed(2)}%`,
+        availableLiquidityTokens: Number(liqTokens.toFixed(4)),
+        availableLiquidityUsd: liqUsd,
+        reserveActive: decoded.isActive,
+        reserveFrozen: decoded.isFrozen,
+        reservePaused: decoded.isPaused,
+        flashLoanEnabled: decoded.flashLoanEnabled,
+        notes,
+      };
+    } catch (err) {
+      return {
+        provider: 'aave_v3',
+        providerLabel: 'Aave V3 Pool',
+        status: 'rpc_error',
+        contractAddress: cfg.aavePoolAddress,
+        feeBps: null,
+        feePctLabel: 'Unknown',
+        availableLiquidityTokens: null,
+        availableLiquidityUsd: null,
+        reserveActive: null,
+        reserveFrozen: null,
+        reservePaused: null,
+        flashLoanEnabled: null,
+        notes: [err instanceof Error ? err.message : 'Aave V3 eth_call failed'],
+      };
+    }
+  };
+
+  // 2. Balancer V2 Vault Check
+  const checkBalancer = async (): Promise<LiveLenderItem> => {
+    if (cfg.balancerVaultAddress === ZERO_ADDR) {
+      return {
+        provider: 'balancer_v2',
+        providerLabel: 'Balancer V2 Vault',
+        status: 'unconfigured',
+        contractAddress: ZERO_ADDR,
+        feeBps: null,
+        feePctLabel: 'N/A',
+        availableLiquidityTokens: null,
+        availableLiquidityUsd: null,
+        reserveActive: null,
+        reserveFrozen: null,
+        reservePaused: null,
+        flashLoanEnabled: null,
+        notes: [`Balancer V2 Vault is not deployed on ${cfg.name}.`],
+      };
+    }
+
+    try {
+      const paddedVault = cfg.balancerVaultAddress.toLowerCase().replace('0x', '').padStart(64, '0');
+      const [collectorCall, balCall] = await Promise.all([
+        runPinnedEthCall(rpcUrls, cfg.balancerVaultAddress, ethers.id('getProtocolFeesCollector()').slice(0, 10), blockTag),
+        runPinnedEthCall(rpcUrls, assetAddress, `0x70a08231${paddedVault}`, blockTag),
+      ]);
+      const collectorAddr = ethers.getAddress('0x' + collectorCall.result.slice(-40));
+      const feeCall = await runPinnedEthCall(
+        rpcUrls,
+        collectorAddr,
+        ethers.id('getFlashLoanFeePercentage()').slice(0, 10),
+        blockTag
+      );
+      const feeBps = Number(balancerFeeWeiToBps(BigInt(feeCall.result)).toFixed(4));
+
+      const liqTokens = Number(ethers.formatUnits(BigInt(balCall.result), assetDecimals));
+      const liqUsd = Number((liqTokens * assetPriceUsd).toFixed(2));
+      const status = liqUsd >= 1000 ? 'verified' : 'insufficient_liquidity';
+
+      return {
+        provider: 'balancer_v2',
+        providerLabel: 'Balancer V2 Vault',
+        status,
+        contractAddress: cfg.balancerVaultAddress,
+        detailAddressLabel: 'FeesCollector',
+        detailAddress: collectorAddr,
+        feeBps,
+        feePctLabel: `${(feeBps / 100).toFixed(3)}%`,
+        availableLiquidityTokens: Number(liqTokens.toFixed(4)),
+        availableLiquidityUsd: liqUsd,
+        reserveActive: true,
+        reserveFrozen: false,
+        reservePaused: false,
+        flashLoanEnabled: liqTokens > 0,
+        notes: [
+          `ProtocolFeesCollector.getFlashLoanFeePercentage() verified: ${feeBps} bps.`,
+          `Vault holds ${liqTokens.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${assetSymbol} at block #${blockNumber}.`,
+        ],
+      };
+    } catch (err) {
+      return {
+        provider: 'balancer_v2',
+        providerLabel: 'Balancer V2 Vault',
+        status: 'rpc_error',
+        contractAddress: cfg.balancerVaultAddress,
+        feeBps: null,
+        feePctLabel: 'Unknown',
+        availableLiquidityTokens: null,
+        availableLiquidityUsd: null,
+        reserveActive: null,
+        reserveFrozen: null,
+        reservePaused: null,
+        flashLoanEnabled: null,
+        notes: [err instanceof Error ? err.message : 'Balancer Vault eth_call failed'],
+      };
+    }
+  };
+
+  // 3. Uniswap V3 Pool Flash Check (checks all 4 standard fee tiers against quote USDC)
+  const checkUniswapV3 = async (): Promise<LiveLenderItem> => {
+    const tiers = [100, 500, 3000, 10000];
+    const paddedQuote = quoteAddress.toLowerCase().replace('0x', '').padStart(64, '0');
+    const tokenPairOther =
+      assetAddress.toLowerCase() === quoteAddress.toLowerCase()
+        ? cfg.defaultAsset.address.toLowerCase() === assetAddress.toLowerCase()
+          ? '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2'
+          : cfg.defaultAsset.address
+        : quoteAddress;
+    const paddedOther = tokenPairOther.toLowerCase().replace('0x', '').padStart(64, '0');
+
+    try {
+      const poolLookups = await Promise.all(
+        tiers.map(async (tier) => {
+          const feeHex = tier.toString(16).padStart(64, '0');
+          const res = await runPinnedEthCall(
+            rpcUrls,
+            cfg.uniswapV3Factory,
+            `0x1698ee82${paddedAsset}${paddedOther}${feeHex}`, // getPool(tokenA,tokenB,fee)
+            blockTag
+          );
+          const poolAddr = ethers.getAddress('0x' + res.result.slice(-40));
+          return { tier, poolAddr };
+        })
+      );
+
+      const deployed = poolLookups.filter((p) => p.poolAddr !== ZERO_ADDR);
+      if (deployed.length === 0) {
+        return {
+          provider: 'uniswap_v3',
+          providerLabel: 'Uniswap V3 Flash',
+          status: 'inactive_or_paused',
+          contractAddress: cfg.uniswapV3Factory,
+          feeBps: null,
+          feePctLabel: 'N/A',
+          availableLiquidityTokens: 0,
+          availableLiquidityUsd: 0,
+          reserveActive: false,
+          reserveFrozen: false,
+          reservePaused: false,
+          flashLoanEnabled: false,
+          notes: [`No Uniswap V3 ${assetSymbol}/quote pool found across 1/5/30/100 bps tiers on ${cfg.name}.`],
+        };
+      }
+
+      const poolDetails = await Promise.all(
+        deployed.map(async (p) => {
+          const paddedPool = p.poolAddr.toLowerCase().replace('0x', '').padStart(64, '0');
+          const [balRes, liqRes] = await Promise.all([
+            runPinnedEthCall(rpcUrls, assetAddress, `0x70a08231${paddedPool}`, blockTag),
+            runPinnedEthCall(rpcUrls, p.poolAddr, '0x1a686502', blockTag), // liquidity()
+          ]);
+          const balTokens = Number(ethers.formatUnits(BigInt(balRes.result), assetDecimals));
+          const activeLiq = BigInt(liqRes.result);
+          return { ...p, balTokens, activeLiq };
+        })
+      );
+
+      poolDetails.sort((a, b) => b.balTokens - a.balTokens);
+      const best = poolDetails[0];
+      const feeBps = uniswapFeeTierToBps(best.tier);
+      const liqUsd = Number((best.balTokens * assetPriceUsd).toFixed(2));
+      const status = best.activeLiq > 0n && liqUsd >= 1000 ? 'verified' : 'insufficient_liquidity';
+
+      return {
+        provider: 'uniswap_v3',
+        providerLabel: 'Uniswap V3 Flash',
+        status,
+        contractAddress: best.poolAddr,
+        detailAddressLabel: 'Factory',
+        detailAddress: cfg.uniswapV3Factory,
+        feeBps,
+        feePctLabel: `${(feeBps / 100).toFixed(2)}%`,
+        availableLiquidityTokens: Number(best.balTokens.toFixed(4)),
+        availableLiquidityUsd: liqUsd,
+        reserveActive: best.activeLiq > 0n,
+        reserveFrozen: false,
+        reservePaused: false,
+        flashLoanEnabled: best.activeLiq > 0n,
+        notes: [
+          `Best flash pool ${best.poolAddr.slice(0, 8)}...${best.poolAddr.slice(-4)} (${feeBps} bps flash fee, ${deployed.length} tiers deployed).`,
+          `Pool holds ${best.balTokens.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${assetSymbol} (${liqUsd.toLocaleString()} USD) at block #${blockNumber}.`,
+        ],
+      };
+    } catch (err) {
+      return {
+        provider: 'uniswap_v3',
+        providerLabel: 'Uniswap V3 Flash',
+        status: 'rpc_error',
+        contractAddress: cfg.uniswapV3Factory,
+        feeBps: null,
+        feePctLabel: 'Unknown',
+        availableLiquidityTokens: null,
+        availableLiquidityUsd: null,
+        reserveActive: null,
+        reserveFrozen: null,
+        reservePaused: null,
+        flashLoanEnabled: null,
+        notes: [err instanceof Error ? err.message : 'Uniswap V3 eth_call failed'],
+      };
+    }
+  };
+
+  void balanceOfCall;
+  void paddedQuoteSafe(quoteAddress);
+
+  const lenders = await Promise.all([checkAave(), checkBalancer(), checkUniswapV3()]);
+  return {
+    chainId: cfg.id,
+    chainIdNum: cfg.chainIdNum,
+    chainName: cfg.name,
+    assetAddress,
+    assetSymbol,
+    assetDecimals,
+    assetPriceUsd: Number(assetPriceUsd.toFixed(4)),
+    quoteAddress,
+    blockNumber,
+    rpcEndpoint: new URL(activeRpc).hostname,
+    checkedAt: Date.now(),
+    lenders,
+  };
+}
+
+function paddedQuoteSafe(addr: string): string {
+  return addr.toLowerCase().replace('0x', '').padStart(64, '0');
+}
+
+app.get('/api/lenders/verify', async (req, res) => {
+  try {
+    const chainIdParam = (typeof req.query.chainId === 'string' ? req.query.chainId : 'arbitrum') as ChainKey;
+    if (!(chainIdParam in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Unsupported chainId.' });
+      return;
+    }
+    const assetAddress = typeof req.query.assetAddress === 'string' ? req.query.assetAddress : undefined;
+    const assetSymbol = typeof req.query.assetSymbol === 'string' ? req.query.assetSymbol : undefined;
+    const rawDecimals = typeof req.query.assetDecimals === 'string' ? req.query.assetDecimals.trim() : '';
+    const assetDecimals = rawDecimals !== '' ? Number(rawDecimals) : undefined;
+    const quoteAddress = typeof req.query.quoteAddress === 'string' ? req.query.quoteAddress : undefined;
+
+    const report = await verifyLiveLenders({
+      chainId: chainIdParam,
+      assetAddress,
+      assetSymbol,
+      assetDecimals,
+      quoteAddress,
+    });
+    res.json(report);
+  } catch (err) {
+    if (err instanceof AddressValidationError || err instanceof TokenDecimalError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Live lender check failed' });
+  }
+});
+
+// ---------------- Stage 4: Fork-Based Full Simulation with Revert Reasons ----------------
+
+app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = req.body as Partial<ForkSimulationRequest>;
+    if (!body || !body.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Invalid or unsupported chainId.' });
+      return;
+    }
+    const cfg = CHAIN_CONFIGS[body.chainId];
+    const customForkRpcUrl = validateForkRpcUrl(body.forkRpcUrl);
+    const activeRpcUrls = customForkRpcUrl ? [customForkRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
+    const lender: 'aave_v3' | 'balancer_v2' | 'uniswap_v3' =
+      body.lender === 'aave_v3' || body.lender === 'balancer_v2' || body.lender === 'uniswap_v3'
+        ? body.lender
+        : 'balancer_v2';
+    const rawBorrowUsd = parseOptionalFiniteNumber(body.borrowUsd, 25_000);
+    const rawBuyPrice = parseOptionalFiniteNumber(body.buyPriceUsd, 3175);
+    const rawSellPrice = parseOptionalFiniteNumber(body.sellPriceUsd, 3183);
+    const rawBuyLiq = parseOptionalFiniteNumber(body.buyLiquidityUsd, 1_800_000);
+    const rawSellLiq = parseOptionalFiniteNumber(body.sellLiquidityUsd, 4_200_000);
+    const rawSlippage = parseOptionalFiniteNumber(body.slippageBps, 25);
+    const rawMinProfit = parseOptionalFiniteNumber(body.minProfitUsd, 10);
+
+    if (
+      !Number.isFinite(rawBorrowUsd) ||
+      rawBorrowUsd <= 0 ||
+      !Number.isFinite(rawBuyPrice) ||
+      rawBuyPrice <= 0 ||
+      !Number.isFinite(rawSellPrice) ||
+      rawSellPrice <= 0 ||
+      !Number.isFinite(rawBuyLiq) ||
+      rawBuyLiq <= 0 ||
+      !Number.isFinite(rawSellLiq) ||
+      rawSellLiq <= 0 ||
+      !Number.isFinite(rawSlippage) ||
+      rawSlippage < 0 ||
+      !Number.isFinite(rawMinProfit) ||
+      rawMinProfit < 0
+    ) {
+      res.status(400).json({ error: 'Invalid numeric fork simulation parameters.' });
+      return;
+    }
+
+    const borrowUsd = Math.min(10_000_000, Math.max(500, rawBorrowUsd));
+    const buyPriceUsd = Math.max(0.0001, rawBuyPrice);
+    const sellPriceUsd = Math.max(0.0001, rawSellPrice);
+    const buyLiquidityUsd = Math.max(10_000, rawBuyLiq);
+    const sellLiquidityUsd = Math.max(10_000, rawSellLiq);
+    const slippageBps = Math.min(500, Math.max(0, rawSlippage));
+    const minProfitUsd = Math.max(0, rawMinProfit);
+    const faultInjection = body.faultInjection || 'none';
+
+    const assetAddress = validateOptionalAddress(
+      body.assetAddress,
+      'assetAddress',
+      cfg.defaultAsset.address
+    );
+    const quoteAddress = validateOptionalAddress(
+      body.quoteAddress,
+      'quoteAddress',
+      cfg.usdcAddress
+    );
+    const executorAddress = validateOptionalAddress(
+      body.executorAddress,
+      'executorAddress',
+      DEAD_BURN_ADDRESS
+    );
+    const explicitCallerAddress =
+      typeof body.callerAddress === 'string' && body.callerAddress.trim() !== ''
+        ? validateRequiredAddress(body.callerAddress, 'callerAddress')
+        : null;
+
+    // 1. Live lender + pinned block verification on allowlisted chain RPC (or validated fork RPC)
+    const startT = performance.now();
+    const [lenderReport, nativePrices] = await Promise.all([
+      verifyLiveLenders({
+        chainId: body.chainId,
+        assetAddress,
+        assetSymbol: body.assetSymbol,
+        assetDecimals: body.assetDecimals,
+        quoteAddress,
+        customRpcUrl: customForkRpcUrl,
+      }),
+      fetchNativeUsdPrices(),
+    ]);
+    const lenderItem = lenderReport.lenders.find((l) => l.provider === lender);
+
+    // 2. Check deployed executor bytecode & owner() via eth_getCode / eth_call at pinned block
+    const blockTag = lenderReport.blockNumber > 0 ? `0x${lenderReport.blockNumber.toString(16)}` : 'latest';
+    const executorAddressValid = !isZeroOrBurnAddress(executorAddress);
+    const executorDetails = executorAddressValid
+      ? await readExecutorOnChainDetails(activeRpcUrls, executorAddress, blockTag)
+      : {
+          hasCode: false,
+          bytecodeSizeBytes: 0,
+          ownerAddress: null,
+          aavePoolAddress: null,
+          balancerVaultAddress: null,
+        };
+    const executorHasCode = executorDetails.hasCode;
+    const callerAddress = explicitCallerAddress ?? executorDetails.ownerAddress ?? executorAddress;
+
+    // 3. Resolve quote decimals, query live DEX quoters, encode swap leg calldata, and build ArbParams
+    const quoteDecResult = await resolveTokenDecimals({
+      chainId: body.chainId,
+      address: quoteAddress,
+      tokenLabel: 'quoteToken',
+      fetchOnChainDecimals: async (tokenAddr) => {
+        try {
+          const resHex = await runPinnedEthCall(activeRpcUrls, tokenAddr, '0x313ce567', blockTag);
+          const dec = Number(BigInt(resHex.result));
+          return Number.isInteger(dec) ? dec : null;
+        } catch {
+          return null;
+        }
+      },
+    });
+    const assetDecimals = lenderReport.assetDecimals;
+    const quoteDecimals = quoteDecResult.decimals;
+
+    const borrowParsed = parseUsdToTokenUnits({
+      usdAmount: borrowUsd,
+      tokenPriceUsd: lenderReport.assetPriceUsd,
+      decimals: assetDecimals,
+    });
+    const minProfitParsed = parseUsdToTokenUnits({
+      usdAmount: minProfitUsd,
+      tokenPriceUsd: lenderReport.assetPriceUsd,
+      decimals: assetDecimals,
+      allowZero: true,
+    });
+    const amountWei = borrowParsed.rawUnits;
+    const minProfitWei = minProfitParsed.rawUnits;
+    const borrowTokens = borrowParsed.tokenAmount;
+
+    const buyDexName = body.buyDex || 'Uniswap V3';
+    const sellDexName = body.sellDex || 'SushiSwap';
+    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDexName);
+    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDexName);
+    const routersValid = buyRouter.verified && sellRouter.verified;
+
+    const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
+    const sellPoolAddress = extractPoolAddress(body.sellPairAddress);
+
+    const serverPolicy = getServerExecutionPolicy();
+    const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
+    const effectiveMode: 'simulation' | 'live' =
+      serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
+
+    const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
+      chainId: body.chainId,
+      rpcUrls: activeRpcUrls,
+      blockTag,
+      baseAddress: assetAddress,
+      quoteAddress,
+      baseDecimals: assetDecimals,
+      quoteDecimals,
+      borrowRawUnits: amountWei,
+      buyPriceUsd,
+      sellPriceUsd,
+      slippageBps,
+      executorAddress,
+      buyDex: buyDexName,
+      sellDex: sellDexName,
+      buyRouter,
+      sellRouter,
+      buyPoolAddress,
+      sellPoolAddress,
+      buyRawPairAddress: body.buyPairAddress,
+      sellRawPairAddress: body.sellPairAddress,
+      buyPoolFeePpm: body.buyPoolFeePpm,
+      sellPoolFeePpm: body.sellPoolFeePpm,
+      manualBuyCalldata: body.buyCalldata,
+      manualSellCalldata: body.sellCalldata,
+      nativePrices,
+    });
+    const { buyCalldata, sellCalldata, hasSwapCalldata, quoteData } = legQuoteAndCalldata;
+
+    const expectedPool =
+      lender === 'uniswap_v3'
+        ? lenderItem?.contractAddress ?? ZERO_ADDR
+        : lenderItem?.contractAddress ?? cfg.aavePoolAddress;
+
+    let calldataHex = '0x';
+    let calldataEncoded = false;
+    if (routersValid && (lender !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)) {
+      try {
+        calldataHex = encodeExecuteFlashArbitrage({
+          lender,
+          asset: assetAddress,
+          quoteAsset: quoteAddress,
+          amount: amountWei,
+          buyRouter: sellRouter.routerAddress!,
+          sellRouter: buyRouter.routerAddress!,
+          buyCalldata,
+          sellCalldata,
+          minProfit: minProfitWei,
+          expectedPool,
+        });
+        calldataEncoded = true;
+      } catch {
+        calldataHex = '0x';
+        calldataEncoded = false;
+      }
+    }
+
+    // 4. If user supplied a real deployed executor contract, run eth_call directly on-chain
+    let ethCallResult: ForkSimulationResult['ethCallResult'] = 'no_deployed_executor';
+    let onChainRevertHex: string | null = null;
+    if (executorHasCode && calldataEncoded && faultInjection === 'none') {
+      try {
+        await jsonRpcWithFallback(activeRpcUrls, 'eth_call', [
+          {
+            from: callerAddress,
+            to: executorAddress,
+            data: calldataHex,
+          },
+          blockTag,
+        ]);
+        ethCallResult = 'passed';
+      } catch (err) {
+        ethCallResult = 'reverted';
+        const msg = err instanceof Error ? err.message : '';
+        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
+        onChainRevertHex = hexMatch ? hexMatch[0] : encodeErrorString(msg || 'Execution reverted');
+      }
+    }
+
+    // 5. Simulate atomic 6-step flash-loan execution trace & economics
+    const lenderFeeBps = lenderItem?.feeBps ?? (lender === 'balancer_v2' ? 0 : 5);
+    const lenderLiqUsd = lenderItem?.availableLiquidityUsd ?? null;
+    const lenderVerified = lenderItem?.status === 'verified';
+    const grossSpreadBps = ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000;
+    const grossSpreadUsd = (borrowUsd * grossSpreadBps) / 10_000;
+    const dexFeesUsd = (borrowUsd * (getDexFeeBps(buyDexName) + getDexFeeBps(sellDexName))) / 10_000;
+    const flashFeeUsd = (borrowUsd * lenderFeeBps) / 10_000;
+    const priceImpactFrac = borrowUsd / (2 * buyLiquidityUsd) + borrowUsd / (2 * sellLiquidityUsd);
+    const priceImpactBps = priceImpactFrac * 10_000;
+    const slippageUsd = borrowUsd * priceImpactFrac;
+
+    const telemetry = await getAllChainTelemetry(false);
+    const chainTele = telemetry.find((t) => t.chainId === body.chainId);
+    const gasUsd = chainTele?.estFlashSwapGasUsd ?? 0.5;
+    const netProfitUsd = Number((grossSpreadUsd - dexFeesUsd - flashFeeUsd - slippageUsd - gasUsd).toFixed(2));
+    const balanceDeltaTokens = Number((netProfitUsd / Math.max(lenderReport.assetPriceUsd, 0.01)).toFixed(6));
+
+    // Determine exact revert scenario if any invariant fails or fault is injected
+    let rawRevertHex: string | null = onChainRevertHex;
+    let failedAtStep = 0;
+
+    if (faultInjection === 'aave_reserve_paused') {
+      failedAtStep = 1;
+      rawRevertHex = encodeErrorString('29');
+    } else if (faultInjection === 'insufficient_lender_liquidity') {
+      failedAtStep = 1;
+      rawRevertHex =
+        lender === 'balancer_v2'
+          ? encodeErrorString('BAL#507')
+          : lender === 'aave_v3'
+            ? encodeErrorString('36')
+            : encodeErrorString('IIA');
+    } else if (faultInjection === 'unauthorized_callback') {
+      failedAtStep = 2;
+      rawRevertHex = encodeExecutorError('UnauthorizedCallback', [
+        '0x0000000000000000000000000000000000001337',
+        lenderItem?.contractAddress || cfg.aavePoolAddress,
+      ]);
+    } else if (faultInjection === 'slippage_exceeded') {
+      failedAtStep = 4;
+      rawRevertHex = encodeErrorString('Too little received (Uniswap V3 ST)');
+    } else if (faultInjection === 'insufficient_profit') {
+      failedAtStep = 6;
+      const ratio = 1 + Math.max(-0.05, netProfitUsd / borrowUsd);
+      const finalRaw = scaleBigIntByRatio(amountWei, ratio) || 1n;
+      const requiredRaw = amountWei + (amountWei * BigInt(Math.round(lenderFeeBps))) / 10_000n + minProfitWei;
+      rawRevertHex = encodeExecutorError('InsufficientArbitrageProfit', [
+        finalRaw,
+        requiredRaw > finalRaw ? requiredRaw : finalRaw + 1n,
+      ]);
+    } else if (!lenderItem || lenderItem.status === 'unconfigured' || lenderItem.status === 'inactive_or_paused') {
+      failedAtStep = 1;
+      rawRevertHex =
+        lender === 'aave_v3'
+          ? encodeErrorString(lenderItem?.reservePaused ? '29' : '50')
+          : encodeErrorString('Lender unavailable or paused on target network');
+    } else if (lenderLiqUsd !== null && borrowUsd > lenderLiqUsd) {
+      failedAtStep = 1;
+      rawRevertHex =
+        lender === 'balancer_v2'
+          ? encodeErrorString('BAL#507')
+          : lender === 'aave_v3'
+            ? encodeErrorString('36')
+            : encodeErrorString('IIA');
+    } else if (!routersValid) {
+      failedAtStep = 3;
+      rawRevertHex = encodeErrorString(
+        !buyRouter.verified ? buyRouter.reason : sellRouter.reason
+      );
+    } else if (priceImpactBps > slippageBps) {
+      failedAtStep = 4;
+      rawRevertHex = encodeErrorString('Too little received (Uniswap V3 ST)');
+    } else if (netProfitUsd < minProfitUsd) {
+      failedAtStep = 6;
+      const ratio = 1 + Math.max(-0.05, netProfitUsd / borrowUsd);
+      const finalRaw = scaleBigIntByRatio(amountWei, ratio) || 1n;
+      const requiredRaw = amountWei + (amountWei * BigInt(Math.round(lenderFeeBps))) / 10_000n + minProfitWei;
+      rawRevertHex = encodeExecutorError('InsufficientArbitrageProfit', [
+        finalRaw,
+        requiredRaw > finalRaw ? requiredRaw : finalRaw + 1n,
+      ]);
+    } else if (onChainRevertHex) {
+      failedAtStep = 2;
+    }
+
+    const revertInfo = rawRevertHex ? decodeEvmRevertData(rawRevertHex) : null;
+    const validationSummary = buildValidationStageSummary({
+      quoteDataSource: 'live_dex',
+      quoteValid: sellPriceUsd > buyPriceUsd,
+      tokensValid: true,
+      lenderValid: lenderVerified,
+      routersValid,
+      economicProfitable: netProfitUsd >= minProfitUsd && netProfitUsd > 0,
+      slippageWithinCap: priceImpactBps <= slippageBps,
+      poolDepthSafe: borrowUsd <= Math.min(buyLiquidityUsd, sellLiquidityUsd) * 0.12,
+      calldataEncoded,
+      hasSwapCalldata,
+      executorAddressValid,
+      executorHasCode,
+      ethCallPassed: ethCallResult === 'passed',
+    });
+
+    const success = !revertInfo && validationSummary.verifiedContractAndDeployment;
+
+    const baseSteps: Array<{ op: string; contract: string; gas: number; okDetail: string }> = [
+      {
+        op: '1. FlashBorrow',
+        contract: lenderItem?.contractAddress || cfg.balancerVaultAddress,
+        gas: 64_200,
+        okDetail: `Borrowed $${borrowUsd.toLocaleString()} (${borrowTokens.toFixed(4)} ${lenderReport.assetSymbol}, ${assetDecimals} dec) at ${lenderFeeBps} bps fee.`,
+      },
+      {
+        op: '2. CallbackAuth',
+        contract: executorAddress,
+        gas: 18_400,
+        okDetail: `Verified msg.sender == ${lender.toUpperCase()} lender contract & nonReentrant lock.`,
+      },
+      {
+        op: `3. Leg 1 SellBase (${sellDexName})`,
+        contract: sellRouter.routerAddress ?? ZERO_ADDR,
+        gas: 112_800,
+        okDetail: `Swapped ${lenderReport.assetSymbol} -> quote via ${sellRouter.matchedDex ?? sellDexName} (out ${quoteData.expectedQuoteOut}, min ${quoteData.minQuoteOut}; ${buyCalldata.length > 2 ? `${(buyCalldata.length - 2) / 2}B calldata` : 'unencoded'}).`,
+      },
+      {
+        op: `4. Leg 2 BuyBase (${buyDexName})`,
+        contract: buyRouter.routerAddress ?? ZERO_ADDR,
+        gas: 108_500,
+        okDetail: `Swapped quote -> ${lenderReport.assetSymbol} via ${buyRouter.matchedDex ?? buyDexName} (out ${quoteData.expectedBaseBack}, min ${quoteData.minBaseBack}; ${sellCalldata.length > 2 ? `${(sellCalldata.length - 2) / 2}B calldata` : 'unencoded'}).`,
+      },
+      {
+        op: '5. RepayLender',
+        contract: lenderItem?.contractAddress || cfg.balancerVaultAddress,
+        gas: 28_100,
+        okDetail: `Repaid principal + $${flashFeeUsd.toFixed(2)} flash-loan fee.`,
+      },
+      {
+        op: '6. MinProfitInvariant',
+        contract: executorAddress,
+        gas: 13_400,
+        okDetail: `Post-repay net profit +$${netProfitUsd.toFixed(2)} >= $${minProfitUsd.toFixed(2)} threshold.`,
+      },
+    ];
+
+    const trace: ForkTraceStep[] = baseSteps.map((s, idx) => {
+      const stepNum = idx + 1;
+      if (failedAtStep > 0 && stepNum === failedAtStep) {
+        return {
+          step: stepNum,
+          operation: s.op,
+          contract: s.contract,
+          status: 'reverted',
+          gasUsed: Math.round(s.gas * 0.65),
+          detail: revertInfo?.reason || 'Reverted at this frame',
+        };
+      }
+      if (failedAtStep > 0 && stepNum > failedAtStep) {
+        return {
+          step: stepNum,
+          operation: s.op,
+          contract: s.contract,
+          status: 'skipped',
+          gasUsed: 0,
+          detail: 'Skipped due to earlier atomic revert',
+        };
+      }
+      return {
+        step: stepNum,
+        operation: s.op,
+        contract: s.contract,
+        status: 'ok',
+        gasUsed: s.gas,
+        detail: s.okDetail,
+      };
+    });
+
+    const estimatedGasUsed = trace.reduce((acc, s) => acc + s.gasUsed, 0);
+    const result: ForkSimulationResult = {
+      success,
+      simulationOnly: effectiveMode !== 'live',
+      executionMode: effectiveMode,
+      simulationMode: customForkRpcUrl ? 'custom_fork_rpc' : 'pinned_block_rpc_eth_call',
+      chainId: body.chainId,
+      chainIdNum: cfg.chainIdNum,
+      assetDecimals,
+      pinnedBlock: lenderReport.blockNumber,
+      rpcEndpoint: lenderReport.rpcEndpoint,
+      rpcLatencyMs: Math.max(8, Math.round(performance.now() - startT)),
+      executorHasCode,
+      isSimulatedExecutor: executorAddressValid && !executorHasCode,
+      ethCallResult,
+      lenderVerifiedLiquidityUsd: lenderLiqUsd,
+      lenderFeeBps,
+      estimatedGasUsed,
+      netProfitUsd,
+      balanceDeltaTokens,
+      calldataHex,
+      buyCalldata,
+      sellCalldata,
+      quoteData,
+      trace,
+      validationSummary,
+      revertInfo,
+      simulatedAt: Date.now(),
+    };
+
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AddressValidationError || err instanceof TokenDecimalError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Fork simulation failed' });
+  }
+});
+
+// ---------------- Stage 4: Contract Tests Runner ----------------
+
+async function runContractTestSuite(): Promise<ContractTestSuiteResult> {
+  const solPath = path.resolve(__dirname, 'contracts', 'FlashArbitrageExecutor.sol');
+  const soliditySource = fs.existsSync(solPath) ? fs.readFileSync(solPath, 'utf8') : '';
+  const start = performance.now();
+
+  let stdout = '';
+  let exitOk = true;
+  try {
+    const out = await execFileAsync('npx', ['tsx', '--test', 'tests/flashArbitrage.test.ts'], {
+      cwd: __dirname,
+      timeout: 30_000,
+    });
+    stdout = out.stdout;
+  } catch (err) {
+    exitOk = false;
+    const e = err as { stdout?: string; stderr?: string };
+    stdout = `${e.stdout || ''}\n${e.stderr || ''}`;
+  }
+
+  const tests: ContractTestCaseResult[] = [];
+  const lines = stdout.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    const match = line.match(/^(ok|not ok)\s+\d+\s+-\s+(.+)$/);
+    if (match) {
+      const passed = match[1] === 'ok';
+      const fullName = match[2].trim();
+      const [suite, ...rest] = fullName.split(':');
+      let durationMs = 1;
+      for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
+        const dm = lines[j].match(/duration_ms:\s*([\d.]+)/);
+        if (dm) {
+          durationMs = Number(Number(dm[1]).toFixed(2));
+          break;
+        }
+      }
+      tests.push({
+        suite: rest.length > 0 ? suite.trim() : 'Contract Suite',
+        name: rest.length > 0 ? rest.join(':').trim() : fullName,
+        passed,
+        durationMs,
+      });
+    }
+  }
+
+  const passedCount = tests.filter((t) => t.passed).length;
+  const failedCount = tests.length - passedCount;
+
+  return {
+    passed: exitOk && failedCount === 0 && tests.length > 0,
+    total: tests.length,
+    passedCount,
+    failedCount,
+    durationMs: Math.round(performance.now() - start),
+    ranAt: Date.now(),
+    command: 'npx tsx --test tests/flashArbitrage.test.ts',
+    tests,
+    soliditySource,
+  };
+}
+
+let cachedTestSuite: ContractTestSuiteResult | null = null;
+
+app.get('/api/contract-tests', async (_req, res) => {
+  try {
+    if (!cachedTestSuite || !cachedTestSuite.passed) {
+      const suite = await runContractTestSuite();
+      if (suite.passed) cachedTestSuite = suite;
+      res.json(suite);
+      return;
+    }
+    res.json(cachedTestSuite);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to run contract tests' });
+  }
+});
+
+app.post('/api/contract-tests/run', requireFirebaseAuth, async (_req, res) => {
+  try {
+    const suite = await runContractTestSuite();
+    cachedTestSuite = suite.passed ? suite : null;
+    res.json(suite);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to execute contract tests' });
+  }
+});
+
+async function probeChainWalletBalance(
+  chainKey: ChainKey,
+  address: string,
+  nativePrices: Record<string, number>
+) {
+  const cfg = CHAIN_CONFIGS[chainKey];
+  const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
+  const paddedAddress = address.toLowerCase().replace('0x', '').padStart(64, '0');
+  const balanceOfData = `0x70a08231${paddedAddress}`;
+
+  for (const rpcUrl of cfg.rpcUrls) {
+    const start = performance.now();
+    try {
+      const [blockHex, nativeWeiHex, usdcRawHex] = await Promise.all([
+        jsonRpcCall(rpcUrl, 'eth_blockNumber'),
+        jsonRpcCall(rpcUrl, 'eth_getBalance', [address, 'latest']),
+        cfg.usdcAddress !== ZERO_ADDR
+          ? jsonRpcCall(rpcUrl, 'eth_call', [{ to: cfg.usdcAddress, data: balanceOfData }, 'latest']).catch(
+              () => '0x0'
+            )
+          : Promise.resolve('0x0'),
+      ]);
+      const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
+      const blockNumber = Number.parseInt(blockHex, 16);
+      const nativeBalance = Number(ethers.formatEther(BigInt(nativeWeiHex || '0x0')));
+      const nativeUsd = Number((nativeBalance * nativePriceUsd).toFixed(2));
+      let usdcBalance = 0;
+      try {
+        usdcBalance = Number(ethers.formatUnits(BigInt(usdcRawHex || '0x0'), cfg.usdcDecimals));
+      } catch {
+        usdcBalance = 0;
+      }
+      const totalUsd = Number((nativeUsd + usdcBalance).toFixed(2));
+
+      return {
+        chainId: chainKey,
+        chainIdNum: cfg.chainIdNum,
+        chainName: cfg.name,
+        shortName: cfg.shortName,
+        nativeSymbol: cfg.nativeSymbol,
+        nativeBalance: Number(nativeBalance.toFixed(6)),
+        nativePriceUsd: Number(nativePriceUsd.toFixed(2)),
+        nativeUsd,
+        usdcBalance: Number(usdcBalance.toFixed(2)),
+        totalUsd,
+        blockNumber: Number.isFinite(blockNumber) ? blockNumber : 0,
+        rpcLatencyMs,
+        status: 'ok' as const,
+      };
+    } catch {
+      // try next RPC fallback
+    }
+  }
+
+  return {
+    chainId: chainKey,
+    chainIdNum: cfg.chainIdNum,
+    chainName: cfg.name,
+    shortName: cfg.shortName,
+    nativeSymbol: cfg.nativeSymbol,
+    nativeBalance: 0,
+    nativePriceUsd: Number(nativePriceUsd.toFixed(2)),
+    nativeUsd: 0,
+    usdcBalance: 0,
+    totalUsd: 0,
+    blockNumber: 0,
+    rpcLatencyMs: 0,
+    status: 'rpc_error' as const,
+  };
+}
+
+app.get('/api/wallet/balance', async (req, res) => {
+  try {
+    const rawAddress = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+    if (!ethers.isAddress(rawAddress)) {
+      res.status(400).json({ error: 'Valid EVM wallet address is required.' });
+      return;
+    }
+    const checksumAddress = ethers.getAddress(rawAddress);
+    const rawChainId = typeof req.query.chainIdNum === 'string' ? req.query.chainIdNum.trim() : '';
+    let activeChainIdNum = 1;
+    if (rawChainId !== '') {
+      const parsedChainId = Number(rawChainId);
+      if (!Number.isInteger(parsedChainId) || parsedChainId <= 0) {
+        res.status(400).json({ error: 'chainIdNum must be a positive integer.' });
+        return;
+      }
+      activeChainIdNum = parsedChainId;
+    }
+    const nativePrices = await fetchNativeUsdPrices();
+
+    const primaryKeys: ChainKey[] = [
+      'ethereum',
+      'arbitrum',
+      'base',
+      'optimism',
+      'polygon',
+      'bsc',
+      'avalanche',
+    ];
+
+    const matchedExtra = (Object.keys(CHAIN_CONFIGS) as ChainKey[]).find(
+      (k) => CHAIN_CONFIGS[k].chainIdNum === activeChainIdNum && !primaryKeys.includes(k)
+    );
+    const keysToProbe = matchedExtra ? [matchedExtra, ...primaryKeys] : primaryKeys;
+
+    const chains = await Promise.all(
+      keysToProbe.map((k) => probeChainWalletBalance(k, checksumAddress, nativePrices))
+    );
+    const activeChain = chains.find((c) => c.chainIdNum === activeChainIdNum) ?? chains[0] ?? null;
+    const totalPortfolioUsd = Number(chains.reduce((acc, c) => acc + c.totalUsd, 0).toFixed(2));
+
+    res.json({
+      address: checksumAddress,
+      activeChainIdNum,
+      activeChain,
+      chains,
+      totalPortfolioUsd,
+      updatedAt: Date.now(),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to fetch live wallet balance' });
+  }
+});
+
+const EXECUTIONS_STORE_PATH = path.resolve(__dirname, '.vektor-executions-by-user.json');
+const DRY_RUN_LEDGER_PATH = path.resolve(__dirname, '.vektor-dryrun-ledger-by-user.json');
+const ALLOWED_EXEC_STATUSES: ContractExecutionStatus[] = ['waiting', 'confirmed', 'dry_run', 'failed'];
+const ALLOWED_FLASH_PROVIDERS: FlashLoanProviderKey[] = [
+  'aave_v3',
+  'balancer_v2',
+  'uniswap_v3',
+  'spark_dai',
+];
+
+interface DryRunLedgerConfig {
+  startingBalanceUsd: number;
+  resetAt: number;
+}
+
+function loadUserDryRunConfigs(): Record<string, DryRunLedgerConfig> {
+  try {
+    if (!fs.existsSync(DRY_RUN_LEDGER_PATH)) return {};
+    const parsed = JSON.parse(fs.readFileSync(DRY_RUN_LEDGER_PATH, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveUserDryRunConfigs(map: Record<string, DryRunLedgerConfig>): void {
+  try {
+    fs.writeFileSync(DRY_RUN_LEDGER_PATH, JSON.stringify(map, null, 2), 'utf8');
+  } catch {
+    // non-fatal
+  }
+}
+
+function loadUserExecutionRecordsMap(): Record<string, ContractExecutionRecord[]> {
+  try {
+    if (!fs.existsSync(EXECUTIONS_STORE_PATH)) return {};
+    const parsed = JSON.parse(fs.readFileSync(EXECUTIONS_STORE_PATH, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveUserExecutionRecordsMap(map: Record<string, ContractExecutionRecord[]>): void {
+  try {
+    fs.writeFileSync(EXECUTIONS_STORE_PATH, JSON.stringify(map, null, 2), 'utf8');
+  } catch {
+    // non-fatal
+  }
+}
+
+const executionRecordsByUser: Record<string, ContractExecutionRecord[]> = loadUserExecutionRecordsMap();
+const dryRunLedgerConfigByUser: Record<string, DryRunLedgerConfig> = loadUserDryRunConfigs();
+
+function getUserRecords(uid: string): ContractExecutionRecord[] {
+  if (!executionRecordsByUser[uid]) executionRecordsByUser[uid] = [];
+  return executionRecordsByUser[uid];
+}
+
+function getUserDryRunConfig(uid: string): DryRunLedgerConfig {
+  if (!dryRunLedgerConfigByUser[uid]) {
+    dryRunLedgerConfigByUser[uid] = { startingBalanceUsd: 10_000, resetAt: 0 };
+  }
+  return dryRunLedgerConfigByUser[uid];
+}
+
+function computeDryRunLedgerSummary(uid: string): DryRunLedgerSummary {
+  const cfg = getUserDryRunConfig(uid);
+  const since = cfg.resetAt;
+  const activeDryRuns = getUserRecords(uid).filter((r) => {
+    const ts = r.executedAt ?? r.createdAt;
+    if (ts < since) return false;
+    return r.status === 'dry_run' || (r.isDryRun === true && r.status === 'failed');
+  });
+
+  let netPnlUsd = 0;
+  let totalProfitUsd = 0;
+  let totalLossUsd = 0;
+  let totalFeesAndGasUsd = 0;
+  let totalVolumeUsd = 0;
+  let winningCount = 0;
+  let losingCount = 0;
+  let revertedCount = 0;
+
+  for (const r of activeDryRuns) {
+    if (r.status === 'failed') {
+      revertedCount += 1;
+      continue;
+    }
+    const net = Number.isFinite(r.expectedNetProfitUsd) ? r.expectedNetProfitUsd : 0;
+    netPnlUsd += net;
+    if (net >= 0) {
+      totalProfitUsd += net;
+      winningCount += 1;
+    } else {
+      totalLossUsd += Math.abs(net);
+      losingCount += 1;
+    }
+    totalVolumeUsd += Number.isFinite(r.borrowUsd) ? r.borrowUsd : 0;
+    totalFeesAndGasUsd +=
+      typeof r.feesAndGasUsd === 'number' && Number.isFinite(r.feesAndGasUsd)
+        ? Math.max(0, r.feesAndGasUsd)
+        : 0;
+  }
+
+  const completedCount = winningCount + losingCount;
+  const startingBalanceUsd = cfg.startingBalanceUsd;
+  const currentBalanceUsd = Number((startingBalanceUsd + netPnlUsd).toFixed(2));
+  const roiPct =
+    startingBalanceUsd > 0 ? Number(((netPnlUsd / startingBalanceUsd) * 100).toFixed(2)) : 0;
+  const winRatePct =
+    completedCount > 0 ? Number(((winningCount / completedCount) * 100).toFixed(1)) : 0;
+
+  return {
+    startingBalanceUsd: Number(startingBalanceUsd.toFixed(2)),
+    currentBalanceUsd,
+    netPnlUsd: Number(netPnlUsd.toFixed(2)),
+    roiPct,
+    totalProfitUsd: Number(totalProfitUsd.toFixed(2)),
+    totalLossUsd: Number(totalLossUsd.toFixed(2)),
+    totalFeesAndGasUsd: Number(totalFeesAndGasUsd.toFixed(2)),
+    totalVolumeUsd: Number(totalVolumeUsd.toFixed(2)),
+    dryRunCount: completedCount,
+    winningCount,
+    losingCount,
+    revertedCount,
+    winRatePct,
+    resetAt: since,
+  };
+}
+
+app.get('/api/time', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ utcMs: Date.now() });
+});
+
+app.get('/api/executions', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+  const uid = req.authUid!;
+  const records = getUserRecords(uid);
+  res.json({
+    executions: records,
+    waitingCount: records.filter((e) => e.status === 'waiting').length,
+    executedCount: records.filter((e) => e.status !== 'waiting').length,
+    dryRunLedger: computeDryRunLedgerSummary(uid),
+  });
+});
+
+app.put('/api/executions/dry-run-ledger', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+  const uid = req.authUid!;
+  const cfg = getUserDryRunConfig(uid);
+  const b = (req.body ?? {}) as { startingBalanceUsd?: number; resetBaseline?: boolean };
+  if (b.startingBalanceUsd !== undefined) {
+    const val = Number(b.startingBalanceUsd);
+    if (!Number.isFinite(val) || val < 0 || val > 1_000_000_000) {
+      res.status(400).json({ error: 'startingBalanceUsd must be between 0 and 1,000,000,000.' });
+      return;
+    }
+    cfg.startingBalanceUsd = Number(val.toFixed(2));
+  }
+  if (b.resetBaseline === true) {
+    cfg.resetAt = Date.now();
+  }
+  saveUserDryRunConfigs(dryRunLedgerConfigByUser);
+  res.json({
+    dryRunLedger: computeDryRunLedgerSummary(uid),
+  });
+});
+
+async function verifyConfirmedTransactionOnChain(
+  rpcUrls: string[],
+  txHash: string,
+  expectedTargetContract: string
+): Promise<{ blockNumber: number | null }> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+    throw new Error('Confirmed execution requires a valid 0x-prefixed 32-byte txHash.');
+  }
+
+  let receipt: { status?: string; blockNumber?: string; to?: string } | null = null;
+  for (const url of rpcUrls) {
+    try {
+      const res = (await jsonRpcCall(url, 'eth_getTransactionReceipt', [txHash])) as unknown as {
+        status?: string;
+        blockNumber?: string;
+        to?: string;
+      } | null;
+      if (res && typeof res === 'object') {
+        receipt = res;
+        break;
+      }
+    } catch {
+      // try fallback RPC
+    }
+  }
+
+  if (!receipt) {
+    throw new Error(
+      `Could not verify mined receipt for tx ${txHash.slice(0, 10)}... on RPC. Wait for block confirmation and retry.`
+    );
+  }
+  if (receipt.status !== '0x1') {
+    throw new Error(`On-chain receipt for ${txHash.slice(0, 10)}... shows reverted status.`);
+  }
+  if (
+    receipt.to &&
+    receipt.to.toLowerCase() !== expectedTargetContract.toLowerCase()
+  ) {
+    throw new Error(
+      `Transaction recipient (${receipt.to}) does not match target executor contract (${expectedTargetContract}).`
+    );
+  }
+
+  const parsedBlock =
+    typeof receipt.blockNumber === 'string' && receipt.blockNumber.startsWith('0x')
+      ? Number.parseInt(receipt.blockNumber, 16)
+      : null;
+  return {
+    blockNumber: parsedBlock !== null && Number.isFinite(parsedBlock) ? parsedBlock : null,
+  };
+}
+
+app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const uid = req.authUid!;
+    const b = req.body as Partial<ContractExecutionRecord> & {
+      dryRunOnly?: boolean;
+      liveExecute?: boolean;
+      broadcast?: boolean;
+    };
+    assertSimulationOnlyExecutionRequest(b);
+
+    if (!b || !b.chainId || !(b.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Valid chainId is required.' });
+      return;
+    }
+    const cfg = CHAIN_CONFIGS[b.chainId];
+    const targetContract = validateRequiredAddress(b.targetContract, 'targetContract');
+    const calldataHex = typeof b.calldataHex === 'string' ? b.calldataHex.trim() : '0x';
+    if (!/^0x([0-9a-fA-F]{2})*$/.test(calldataHex) || calldataHex.length > 32768) {
+      res.status(400).json({ error: 'calldataHex must be a valid 0x-prefixed even-length hex string.' });
+      return;
+    }
+    const policy = getServerExecutionPolicy();
+    const status: ContractExecutionStatus = ALLOWED_EXEC_STATUSES.includes(
+      b.status as ContractExecutionStatus
+    )
+      ? (b.status as ContractExecutionStatus)
+      : 'waiting';
+    if ((status === 'confirmed' || b.mode === 'onchain') && !policy.liveExecutionEnabled) {
+      throw new ExecutionDisabledError();
+    }
+    const flashLoanProvider: FlashLoanProviderKey = ALLOWED_FLASH_PROVIDERS.includes(
+      b.flashLoanProvider as FlashLoanProviderKey
+    )
+      ? (b.flashLoanProvider as FlashLoanProviderKey)
+      : 'aave_v3';
+
+    const walletAddress =
+      b.walletAddress === undefined || b.walletAddress === null || b.walletAddress === ''
+        ? null
+        : validateRequiredAddress(b.walletAddress, 'walletAddress');
+
+    let verifiedBlockNumber = typeof b.blockNumber === 'number' ? b.blockNumber : null;
+    if (status === 'confirmed') {
+      const check = await verifyConfirmedTransactionOnChain(
+        cfg.rpcUrls,
+        typeof b.txHash === 'string' ? b.txHash.trim() : '',
+        targetContract
+      );
+      if (check.blockNumber !== null) verifiedBlockNumber = check.blockNumber;
+    }
+
+    const now = Date.now();
+    const record: ContractExecutionRecord = {
+      id: `exec-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      chainId: b.chainId,
+      chainIdNum: cfg.chainIdNum,
+      chainName: cfg.name,
+      pair: typeof b.pair === 'string' && b.pair.trim() ? b.pair.trim().slice(0, 48) : 'WETH/USDC',
+      route: typeof b.route === 'string' && b.route.trim() ? b.route.trim().slice(0, 96) : 'DEX Route',
+      flashLoanProvider,
+      targetContract,
+      calldataHex,
+      borrowUsd: Number.isFinite(Number(b.borrowUsd)) ? Math.max(0, Number(b.borrowUsd)) : 0,
+      expectedNetProfitUsd: Number.isFinite(Number(b.expectedNetProfitUsd))
+        ? Number(b.expectedNetProfitUsd)
+        : 0,
+      grossProfitUsd:
+        b.grossProfitUsd !== undefined && Number.isFinite(Number(b.grossProfitUsd))
+          ? Number(b.grossProfitUsd)
+          : undefined,
+      feesAndGasUsd:
+        b.feesAndGasUsd !== undefined && Number.isFinite(Number(b.feesAndGasUsd))
+          ? Math.max(0, Number(b.feesAndGasUsd))
+          : undefined,
+      gasPaidUsd:
+        b.gasPaidUsd !== undefined && Number.isFinite(Number(b.gasPaidUsd))
+          ? Math.max(0, Number(b.gasPaidUsd))
+          : undefined,
+      netPnlUsd:
+        b.netPnlUsd !== undefined && Number.isFinite(Number(b.netPnlUsd))
+          ? Number(b.netPnlUsd)
+          : undefined,
+      isDryRun: status === 'confirmed' ? false : b.isDryRun === true || status === 'dry_run',
+      estimatedGasUnits: Number.isFinite(Number(b.estimatedGasUnits))
+        ? Math.max(21000, Math.round(Number(b.estimatedGasUnits)))
+        : 340000,
+      maxFeePerGasGwei: Number.isFinite(Number(b.maxFeePerGasGwei))
+        ? Math.max(0.001, Number(b.maxFeePerGasGwei))
+        : 1,
+      maxPriorityFeeGwei: Number.isFinite(Number(b.maxPriorityFeeGwei))
+        ? Math.max(0.001, Number(b.maxPriorityFeeGwei))
+        : 0.1,
+      status,
+      mode:
+        status === 'confirmed' || b.mode === 'onchain'
+          ? 'onchain'
+          : b.mode === 'paper_dry_run'
+            ? 'paper_dry_run'
+            : 'queued',
+      txHash: typeof b.txHash === 'string' ? b.txHash.slice(0, 128) : undefined,
+      blockNumber: verifiedBlockNumber,
+      liquidityBlockHeight:
+        typeof b.liquidityBlockHeight === 'number' ? b.liquidityBlockHeight : null,
+      blockAgeAtExecution:
+        typeof b.blockAgeAtExecution === 'number' ? b.blockAgeAtExecution : null,
+      mevProtection: b.mevProtection,
+      explorerUrl: typeof b.explorerUrl === 'string' ? b.explorerUrl.slice(0, 256) : undefined,
+      detail:
+        typeof b.detail === 'string' && b.detail.trim()
+          ? b.detail.trim().slice(0, 320)
+          : status === 'waiting'
+            ? 'Queued and awaiting simulation.'
+            : 'Simulation recorded.',
+      walletAddress,
+      createdAt: now,
+      executedAt: status === 'waiting' ? null : now,
+    };
+
+    executionRecordsByUser[uid] = [record, ...getUserRecords(uid)].slice(0, 200);
+    saveUserExecutionRecordsMap(executionRecordsByUser);
+    res.status(201).json(record);
+  } catch (err) {
+    if (
+      err instanceof ExecutionDisabledError ||
+      err instanceof AddressValidationError ||
+      err instanceof TokenDecimalError
+    ) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save execution record' });
+  }
+});
+
+app.patch('/api/executions/:id', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const uid = req.authUid!;
+    const records = getUserRecords(uid);
+    const id = req.params.id;
+    const idx = records.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Execution record not found.' });
+      return;
+    }
+    const existing = records[idx];
+    const b = req.body as Partial<ContractExecutionRecord> & {
+      dryRunOnly?: boolean;
+      liveExecute?: boolean;
+      broadcast?: boolean;
+    };
+    assertSimulationOnlyExecutionRequest(b);
+
+    const policy = getServerExecutionPolicy();
+    const nextStatus: ContractExecutionStatus = ALLOWED_EXEC_STATUSES.includes(
+      b.status as ContractExecutionStatus
+    )
+      ? (b.status as ContractExecutionStatus)
+      : existing.status;
+    if ((nextStatus === 'confirmed' || b.mode === 'onchain') && !policy.liveExecutionEnabled) {
+      throw new ExecutionDisabledError();
+    }
+
+    const walletAddress =
+      b.walletAddress === undefined
+        ? existing.walletAddress
+        : b.walletAddress === null || b.walletAddress === ''
+          ? null
+          : validateRequiredAddress(b.walletAddress, 'walletAddress');
+
+    const txHash = typeof b.txHash === 'string' ? b.txHash.slice(0, 128) : existing.txHash;
+    let verifiedBlockNumber =
+      typeof b.blockNumber === 'number' || b.blockNumber === null ? b.blockNumber : existing.blockNumber;
+    if (nextStatus === 'confirmed') {
+      const cfg = CHAIN_CONFIGS[existing.chainId];
+      const check = await verifyConfirmedTransactionOnChain(
+        cfg.rpcUrls,
+        txHash?.trim() ?? '',
+        existing.targetContract
+      );
+      if (check.blockNumber !== null) verifiedBlockNumber = check.blockNumber;
+    }
+
+    const updated: ContractExecutionRecord = {
+      ...existing,
+      status: nextStatus,
+      mode:
+        nextStatus === 'confirmed' || b.mode === 'onchain'
+          ? 'onchain'
+          : b.mode === 'paper_dry_run' || b.mode === 'queued'
+            ? b.mode
+            : existing.mode,
+      isDryRun:
+        nextStatus === 'confirmed'
+          ? false
+          : typeof b.isDryRun === 'boolean'
+            ? b.isDryRun
+            : nextStatus === 'dry_run'
+              ? true
+              : existing.isDryRun,
+      txHash,
+      blockNumber: verifiedBlockNumber,
+      liquidityBlockHeight:
+        typeof b.liquidityBlockHeight === 'number'
+          ? b.liquidityBlockHeight
+          : existing.liquidityBlockHeight,
+      blockAgeAtExecution:
+        typeof b.blockAgeAtExecution === 'number'
+          ? b.blockAgeAtExecution
+          : existing.blockAgeAtExecution,
+      gasPaidUsd: typeof b.gasPaidUsd === 'number' ? b.gasPaidUsd : existing.gasPaidUsd,
+      netPnlUsd: typeof b.netPnlUsd === 'number' ? b.netPnlUsd : existing.netPnlUsd,
+      explorerUrl: typeof b.explorerUrl === 'string' ? b.explorerUrl.slice(0, 256) : existing.explorerUrl,
+      detail:
+        typeof b.detail === 'string' && b.detail.trim()
+          ? b.detail.trim().slice(0, 320)
+          : existing.detail,
+      walletAddress,
+      executedAt: nextStatus === 'waiting' ? null : Date.now(),
+    };
+
+    records[idx] = updated;
+    saveUserExecutionRecordsMap(executionRecordsByUser);
+    res.json(updated);
+  } catch (err) {
+    if (err instanceof ExecutionDisabledError || err instanceof AddressValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update execution record' });
+  }
+});
+
+app.delete('/api/executions', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+  const uid = req.authUid!;
+  const clearedCount = getUserRecords(uid).length;
+  executionRecordsByUser[uid] = [];
+  saveUserExecutionRecordsMap(executionRecordsByUser);
+  res.json({ cleared: true, clearedCount });
+});
+
+app.delete('/api/executions/:id', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
+  const uid = req.authUid!;
+  const records = getUserRecords(uid);
+  const id = req.params.id;
+  const before = records.length;
+  executionRecordsByUser[uid] = records.filter((r) => r.id !== id);
+  if (executionRecordsByUser[uid].length === before) {
+    res.status(404).json({ error: 'Execution record not found.' });
+    return;
+  }
+  saveUserExecutionRecordsMap(executionRecordsByUser);
+  res.json({ deleted: true, id });
+});
+
+async function startServer() {
+  const httpServer = http.createServer(app);
+
+  if (process.env.NODE_ENV === 'production') {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    const appUrl = (process.env.APP_URL || '').trim();
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: {
+          server: httpServer,
+          ...(appUrl.startsWith('https://') ? { clientPort: 443 } : {}),
+        },
+        ...(hmrDisabled ? { hmr: false } : {}),
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Vektor server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

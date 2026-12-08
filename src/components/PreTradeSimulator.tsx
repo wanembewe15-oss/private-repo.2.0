@@ -1,0 +1,1741 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Copy,
+  ExternalLink,
+  FlaskConical,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  X,
+  XCircle,
+  Zap,
+} from 'lucide-react';
+import type {
+  ArbitrageOpportunity,
+  ChainKey,
+  ContractExecutionRecord,
+  FlashbotsEndpointStatus,
+  FlashbotsStatusReport,
+  FlashbotsTxStatus,
+  FlashLoanProviderKey,
+  LivePreflightReport,
+  MevProtectionMode,
+  SimulationResult,
+} from '../types/arbitrage.ts';
+import {
+  addFlashbotsNetworkToWallet,
+  authFetch,
+  executeArbitrageTransaction,
+  type ExecutionReceipt,
+  type WalletState,
+} from '../utils/wallet.ts';
+import {
+  ChainIcon,
+  DexIcon,
+  getProviderLabel,
+  PairIcons,
+} from './TerminalBadges.tsx';
+
+interface PreTradeSimulatorProps {
+  opportunity: ArbitrageOpportunity;
+  executorAddress: string;
+  wallet: WalletState;
+  liveExecutionEnabled?: boolean;
+  serverLiveAllowed?: boolean;
+  executionMode?: 'simulation' | 'live';
+  onChangeExecutionMode?: (mode: 'simulation' | 'live') => void;
+  onConnectWallet: () => Promise<void>;
+  onExecuted?: () => void;
+  onRecordExecution?: (
+    payload: Omit<ContractExecutionRecord, 'id' | 'chainIdNum' | 'chainName' | 'createdAt' | 'executedAt'>
+  ) => Promise<void>;
+  onOpenExecutorSetup?: () => void;
+  onClose: () => void;
+  customPrivateRpcUrl?: string;
+  onChangeCustomPrivateRpcUrl?: (url: string) => void;
+  mevProtectionDefault?: MevProtectionMode;
+  emergencyPaused?: boolean;
+  maxGasGwei?: number | null;
+  dailyLossLimitUsd?: number | null;
+  todayLiveLossUsd?: number;
+  liveBlockHeight?: number;
+  isAuthenticated?: boolean;
+  onRequestAuth?: () => void;
+}
+
+export function PreTradeSimulator({
+  opportunity,
+  executorAddress,
+  wallet,
+  liveExecutionEnabled = false,
+  serverLiveAllowed = false,
+  executionMode = 'simulation',
+  onChangeExecutionMode,
+  onConnectWallet,
+  onExecuted,
+  onRecordExecution,
+  onOpenExecutorSetup,
+  onClose,
+  customPrivateRpcUrl = '',
+  onChangeCustomPrivateRpcUrl,
+  mevProtectionDefault = 'flashbots_fast',
+  emergencyPaused = false,
+  maxGasGwei = null,
+  dailyLossLimitUsd = null,
+  todayLiveLossUsd = 0,
+  liveBlockHeight,
+  isAuthenticated = true,
+  onRequestAuth,
+}: PreTradeSimulatorProps) {
+  const [borrowUsd, setBorrowUsd] = useState<number>(opportunity.optimalBorrowUsd);
+  const [flashLoanProvider, setFlashLoanProvider] = useState<FlashLoanProviderKey>(
+    opportunity.flashLoanProvider
+  );
+  const [slippageBps, setSlippageBps] = useState<number>(50); // Default 0.5%
+  const [mevProtection, setMevProtection] = useState<MevProtectionMode>(
+    opportunity.chainId === 'ethereum' ? mevProtectionDefault : 'mev_blocker'
+  );
+  const [gasMultiplier, setGasMultiplier] = useState<number>(1.15);
+  const [manualBuyCalldata, setManualBuyCalldata] = useState<string>('');
+  const [manualSellCalldata, setManualSellCalldata] = useState<string>('');
+  const [showLegCalldata, setShowLegCalldata] = useState<boolean>(false);
+  const [showAdvancedDetails, setShowAdvancedDetails] = useState<boolean>(false);
+
+  const [simulation, setSimulation] = useState<SimulationResult | null>(null);
+  const [simLoading, setSimLoading] = useState<boolean>(false);
+  const [simError, setSimError] = useState<string | null>(null);
+  const [simAuthRequired, setSimAuthRequired] = useState<boolean>(false);
+  const [simTrigger, setSimTrigger] = useState<number>(0);
+
+  const [preflight, setPreflight] = useState<LivePreflightReport | null>(null);
+  const [preflightLoading, setPreflightLoading] = useState<boolean>(false);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
+
+  const [execBusy, setExecBusy] = useState<boolean>(false);
+  const [receipt, setReceipt] = useState<ExecutionReceipt | null>(null);
+  const [copiedCalldata, setCopiedCalldata] = useState<boolean>(false);
+  const [copiedTxHash, setCopiedTxHash] = useState<boolean>(false);
+  const [queuedFeedback, setQueuedFeedback] = useState<boolean>(false);
+  const [autoRevalidate, setAutoRevalidate] = useState<boolean>(true);
+  const [autoArmSniper, setAutoArmSniper] = useState<boolean>(false);
+  const [minArmedProfitUsd, setMinArmedProfitUsd] = useState<number>(1);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [flashbotsEndpoints, setFlashbotsEndpoints] = useState<FlashbotsEndpointStatus[]>([]);
+  const [addingFlashbotsRpc, setAddingFlashbotsRpc] = useState<boolean>(false);
+  const [flashbotsRpcNote, setFlashbotsRpcNote] = useState<string | null>(null);
+  const [flashbotsTxStatus, setFlashbotsTxStatus] = useState<FlashbotsTxStatus | null>(null);
+  const armedTriggeredRef = useRef<boolean>(false);
+
+  // Close drawer on Escape key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  // Sync defaults when user selects another opportunity
+  useEffect(() => {
+    setBorrowUsd(opportunity.optimalBorrowUsd);
+    setFlashLoanProvider(opportunity.flashLoanProvider);
+    setMevProtection(opportunity.chainId === 'ethereum' ? mevProtectionDefault : 'mev_blocker');
+    setManualBuyCalldata('');
+    setManualSellCalldata('');
+    setSimulation(null);
+    setSimError(null);
+    setSimAuthRequired(false);
+    setPreflight(null);
+    setPreflightError(null);
+    setReceipt(null);
+    setFlashbotsTxStatus(null);
+    setFlashbotsRpcNote(null);
+    setAutoArmSniper(false);
+    armedTriggeredRef.current = false;
+  }, [
+    opportunity.id,
+    opportunity.optimalBorrowUsd,
+    opportunity.flashLoanProvider,
+    opportunity.chainId,
+    mevProtectionDefault,
+  ]);
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    if (!autoRevalidate || execBusy || receipt?.status === 'confirmed') return;
+    const interval = window.setInterval(() => {
+      setSimTrigger((n) => n + 1);
+    }, 3000);
+    return () => window.clearInterval(interval);
+  }, [autoRevalidate, execBusy, receipt?.status]);
+
+  const runSimulation = useCallback(
+    async (signal?: { active: boolean }) => {
+      if (!isAuthenticated) {
+        if (!signal || signal.active) {
+          setSimLoading(false);
+          setSimAuthRequired(true);
+          setSimError('Sign in with Google to run server-verified pre-trade simulations and Live Mode pre-flight checks.');
+        }
+        return;
+      }
+      setSimLoading(true);
+      setSimError(null);
+      setSimAuthRequired(false);
+      try {
+        const res = await authFetch('/api/simulate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            opportunityId: opportunity.id,
+            chainId: opportunity.chainId,
+            pair: opportunity.pair,
+            baseAddress: opportunity.baseAddress,
+            quoteAddress: opportunity.quoteAddress,
+            baseDecimals: opportunity.baseDecimals,
+            quoteDecimals: opportunity.quoteDecimals,
+            buyDex: opportunity.buyDex,
+            sellDex: opportunity.sellDex,
+            buyPairAddress: opportunity.buyPairAddress,
+            sellPairAddress: opportunity.sellPairAddress,
+            dataSource: opportunity.dataSource,
+            buyPriceUsd: opportunity.buyPriceUsd,
+            sellPriceUsd: opportunity.sellPriceUsd,
+            buyLiquidityUsd: opportunity.buyLiquidityUsd,
+            sellLiquidityUsd: opportunity.sellLiquidityUsd,
+            borrowUsd,
+            flashLoanProvider,
+            slippageBps,
+            mevProtection,
+            gasMultiplier,
+            executorAddress,
+            executionMode: executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
+            ...(manualBuyCalldata.trim() ? { buyCalldata: manualBuyCalldata.trim() } : {}),
+            ...(manualSellCalldata.trim() ? { sellCalldata: manualSellCalldata.trim() } : {}),
+          }),
+        });
+        if (res.status === 401) {
+          if (!signal || signal.active) {
+            setSimAuthRequired(true);
+            setSimError('Sign in with Google to run server-verified pre-trade simulations and Live Mode pre-flight checks.');
+          }
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Simulation failed');
+        if (!signal || signal.active) {
+          setSimulation(data as SimulationResult);
+        }
+      } catch (err) {
+        if (!signal || signal.active) {
+          setSimError(err instanceof Error ? err.message : 'Simulation failed');
+        }
+      } finally {
+        if (!signal || signal.active) {
+          setSimLoading(false);
+        }
+      }
+    },
+    [
+      isAuthenticated,
+      opportunity,
+      borrowUsd,
+      flashLoanProvider,
+      slippageBps,
+      mevProtection,
+      gasMultiplier,
+      executorAddress,
+      executionMode,
+      liveExecutionEnabled,
+      manualBuyCalldata,
+      manualSellCalldata,
+    ]
+  );
+
+  // Auto-run pre-trade simulation whenever parameters change
+  useEffect(() => {
+    const signal = { active: true };
+    const timer = setTimeout(() => {
+      void runSimulation(signal);
+    }, 150);
+
+    return () => {
+      signal.active = false;
+      clearTimeout(timer);
+    };
+  }, [runSimulation, simTrigger]);
+
+  // Run Live Pre-Flight Safety Verification whenever Live Mode is active with a simulation
+  const runLivePreflight = useCallback(
+    async (signal?: { active: boolean }) => {
+      if (executionMode !== 'live' || !simulation || !isAuthenticated || !wallet.address) {
+        if (!signal || signal.active) {
+          setPreflight(null);
+          setPreflightError(null);
+        }
+        return;
+      }
+      setPreflightLoading(true);
+      setPreflightError(null);
+      try {
+        const res = await authFetch('/api/live-preflight', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chainId: simulation.chainId,
+            executorAddress: simulation.targetContract,
+            callerAddress: wallet.address,
+            calldataHex: simulation.calldataHex,
+            borrowUsd: simulation.borrowUsd,
+            grossSpreadUsd: simulation.grossSpreadUsd,
+            dexFeeUsd: simulation.dexFeeUsd,
+            flashLoanFeeUsd: simulation.flashLoanFeeUsd,
+            slippageBps,
+            mevBribeUsd: simulation.mevBribeUsd,
+            maxGasGwei,
+            dailyLossLimitUsd,
+            todayLiveLossUsd,
+            emergencyPaused,
+            customRpcUrl: customPrivateRpcUrl.trim() || undefined,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error((json as { error?: string }).error || 'Live pre-flight check failed');
+        }
+        if (!signal || signal.active) {
+          setPreflight(json as LivePreflightReport);
+        }
+      } catch (err) {
+        if (!signal || signal.active) {
+          setPreflightError(
+            err instanceof Error ? err.message : 'Unable to complete live pre-flight verification.'
+          );
+          setPreflight(null);
+        }
+      } finally {
+        if (!signal || signal.active) {
+          setPreflightLoading(false);
+        }
+      }
+    },
+    [
+      executionMode,
+      simulation,
+      isAuthenticated,
+      wallet.address,
+      slippageBps,
+      maxGasGwei,
+      dailyLossLimitUsd,
+      todayLiveLossUsd,
+      emergencyPaused,
+      mevProtection,
+      customPrivateRpcUrl,
+    ]
+  );
+
+  useEffect(() => {
+    const signal = { active: true };
+    void runLivePreflight(signal);
+    return () => {
+      signal.active = false;
+    };
+  }, [runLivePreflight]);
+
+  const liveBlockers = useMemo(() => {
+    const reasons: string[] = [];
+    if (executionMode !== 'live') return reasons;
+    if (!isAuthenticated) {
+      reasons.push('Sign in with Google to run verified Live Mode pre-flight checks and audit logging.');
+    }
+    if (emergencyPaused) {
+      reasons.push('Emergency Kill Switch is ACTIVE — all Live Mode broadcasts are paused.');
+    }
+    if (!liveExecutionEnabled) {
+      reasons.push('Server Live Execution policy is disabled (LIVE_EXECUTION_ENABLED=false).');
+    }
+    if (!wallet.connected || wallet.connectionMethod === 'watch') {
+      reasons.push('Connect MetaMask, Rabby, or WalletConnect (non-watch signer) to sign Live transactions.');
+    }
+    if (preflightError) {
+      reasons.push(preflightError);
+    } else if (preflight && !preflight.ready) {
+      for (const chk of preflight.checks) {
+        if (!chk.passed) {
+          reasons.push(`${chk.label}: ${chk.detail}`);
+        }
+      }
+    }
+    return reasons;
+  }, [
+    executionMode,
+    isAuthenticated,
+    emergencyPaused,
+    liveExecutionEnabled,
+    wallet.connected,
+    wallet.connectionMethod,
+    preflightError,
+    preflight,
+  ]);
+
+  const canBroadcastLive =
+    executionMode === 'live' &&
+    liveExecutionEnabled &&
+    !emergencyPaused &&
+    isAuthenticated !== false &&
+    wallet.connected &&
+    wallet.connectionMethod !== 'watch' &&
+    Boolean(simulation) &&
+    Boolean(preflight?.ready) &&
+    !preflightLoading &&
+    !execBusy;
+
+  const handleCopyText = async (text: string, which: 'calldata' | 'txhash') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (which === 'calldata') {
+        setCopiedCalldata(true);
+        setTimeout(() => setCopiedCalldata(false), 1600);
+      } else {
+        setCopiedTxHash(true);
+        setTimeout(() => setCopiedTxHash(false), 1600);
+      }
+    } catch {
+      setSimError('Clipboard access blocked in preview frame.');
+    }
+  };
+
+  const handleRunTransaction = async (dryRunOnly: boolean) => {
+    if (!simulation) return;
+
+    // Strict isolation: Live Mode NEVER silently falls back to paper_dry_run
+    if (!dryRunOnly) {
+      if (liveBlockers.length > 0 || !preflight?.ready) {
+        setReceipt({
+          mode: 'onchain',
+          txHash: '',
+          chainIdNum: simulation.chainIdNum,
+          blockNumber: preflight?.blockNumber ?? liveBlockHeight ?? null,
+          status: 'failed',
+          detail:
+            liveBlockers[0] ||
+            'Live Mode blocked by pre-flight safety gates. Resolve failing checks before broadcasting.',
+          timestamp: Date.now(),
+        });
+        return;
+      }
+    }
+
+    setExecBusy(true);
+    setReceipt(null);
+    const totalFeesAndGasUsd =
+      simulation.dexFeeUsd +
+      simulation.flashLoanFeeUsd +
+      simulation.slippageImpactUsd +
+      simulation.gasCostUsd +
+      simulation.l1DataFeeUsd +
+      simulation.mevBribeUsd;
+    const estGasDenominator = (simulation.estimatedGasUnits * simulation.maxFeePerGasGwei) / 1e9;
+    const derivedNativePriceUsd =
+      estGasDenominator > 0 && simulation.gasCostUsd > 0
+        ? simulation.gasCostUsd / estGasDenominator
+        : undefined;
+
+    try {
+      const res = await executeArbitrageTransaction({
+        chainId: simulation.chainId,
+        chainIdNum: simulation.chainIdNum,
+        targetContract: simulation.targetContract,
+        calldataHex: simulation.calldataHex,
+        maxFeePerGasGwei: simulation.maxFeePerGasGwei,
+        maxPriorityFeeGwei: simulation.maxPriorityFeeGwei,
+        estimatedGasUnits: simulation.estimatedGasUnits,
+        dryRunOnly,
+        mevProtection,
+        customPrivateRpcUrl: customPrivateRpcUrl.trim() || undefined,
+        simulatedAt: simulation.simulatedAt,
+        simulatedBlockNumber: simulation.blockNumber,
+        maxQuoteAgeMs: 15_000,
+        emergencyPaused,
+        maxGasGwei,
+        dailyLossLimitUsd,
+        todayLiveLossUsd,
+        grossSpreadUsd: simulation.grossSpreadUsd,
+        dexFeeUsd: simulation.dexFeeUsd,
+        flashLoanFeeUsd: simulation.flashLoanFeeUsd,
+        mevBribeUsd: simulation.mevBribeUsd,
+        borrowUsd: simulation.borrowUsd,
+        slippageBps,
+        nativePriceUsd: derivedNativePriceUsd,
+        l1DataFeeUsd: simulation.l1DataFeeUsd,
+        liquidityBlockHeight: opportunity.liquidityBlockHeight,
+      });
+      setReceipt(res);
+
+      const isLiveConfirmed = !dryRunOnly && res.status === 'confirmed';
+      const resolvedGasPaidUsd =
+        typeof res.gasPaidUsd === 'number'
+          ? res.gasPaidUsd
+          : dryRunOnly
+            ? 0
+            : Number((simulation.gasCostUsd + simulation.l1DataFeeUsd).toFixed(4));
+      const resolvedBlockAge =
+        res.blockAgeAtExecution ??
+        (typeof liveBlockHeight === 'number' &&
+        liveBlockHeight > 0 &&
+        typeof opportunity.liquidityBlockHeight === 'number' &&
+        opportunity.liquidityBlockHeight > 0
+          ? Math.max(0, liveBlockHeight - opportunity.liquidityBlockHeight)
+          : null);
+      const resolvedNetPnlUsd =
+        res.status === 'failed'
+          ? -resolvedGasPaidUsd
+          : Number(simulation.netProfitUsd.toFixed(4));
+
+      await onRecordExecution?.({
+        chainId: simulation.chainId,
+        pair: opportunity.pair,
+        route: `${opportunity.buyDex} -> ${opportunity.sellDex}`,
+        flashLoanProvider,
+        targetContract: simulation.targetContract,
+        calldataHex: simulation.calldataHex,
+        borrowUsd: simulation.borrowUsd,
+        expectedNetProfitUsd: simulation.netProfitUsd,
+        grossProfitUsd: simulation.grossSpreadUsd,
+        feesAndGasUsd: totalFeesAndGasUsd,
+        gasPaidUsd: resolvedGasPaidUsd,
+        netPnlUsd: resolvedNetPnlUsd,
+        isDryRun: dryRunOnly,
+        estimatedGasUnits: simulation.estimatedGasUnits,
+        maxFeePerGasGwei: simulation.maxFeePerGasGwei,
+        maxPriorityFeeGwei: simulation.maxPriorityFeeGwei,
+        status: res.status === 'failed' ? 'failed' : isLiveConfirmed ? 'confirmed' : 'dry_run',
+        mode: dryRunOnly ? 'paper_dry_run' : 'onchain',
+        txHash: res.txHash || undefined,
+        blockNumber: res.blockNumber,
+        liquidityBlockHeight: opportunity.liquidityBlockHeight ?? null,
+        blockAgeAtExecution: resolvedBlockAge,
+        mevProtection,
+        explorerUrl: res.explorerUrl,
+        detail: res.detail,
+        walletAddress: wallet.address,
+      });
+      onExecuted?.();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Transaction rejected or failed.';
+      setReceipt({
+        mode: dryRunOnly ? 'paper_dry_run' : 'onchain',
+        txHash: '',
+        chainIdNum: simulation.chainIdNum,
+        blockNumber: null,
+        status: 'failed',
+        detail: msg,
+        timestamp: Date.now(),
+      });
+      await onRecordExecution?.({
+        chainId: simulation.chainId,
+        pair: opportunity.pair,
+        route: `${opportunity.buyDex} -> ${opportunity.sellDex}`,
+        flashLoanProvider,
+        targetContract: simulation.targetContract,
+        calldataHex: simulation.calldataHex,
+        borrowUsd: simulation.borrowUsd,
+        expectedNetProfitUsd: simulation.netProfitUsd,
+        grossProfitUsd: simulation.grossSpreadUsd,
+        feesAndGasUsd: totalFeesAndGasUsd,
+        gasPaidUsd: 0,
+        netPnlUsd: 0,
+        isDryRun: dryRunOnly,
+        estimatedGasUnits: simulation.estimatedGasUnits,
+        maxFeePerGasGwei: simulation.maxFeePerGasGwei,
+        maxPriorityFeeGwei: simulation.maxPriorityFeeGwei,
+        status: 'failed',
+        mode: dryRunOnly ? 'paper_dry_run' : 'onchain',
+        liquidityBlockHeight: opportunity.liquidityBlockHeight ?? null,
+        blockAgeAtExecution:
+          typeof liveBlockHeight === 'number' &&
+          liveBlockHeight > 0 &&
+          typeof opportunity.liquidityBlockHeight === 'number'
+            ? Math.max(0, liveBlockHeight - opportunity.liquidityBlockHeight)
+            : null,
+        mevProtection,
+        detail: msg,
+        walletAddress: wallet.address,
+      });
+    } finally {
+      setExecBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (
+      !autoArmSniper ||
+      armedTriggeredRef.current ||
+      simLoading ||
+      preflightLoading ||
+      execBusy ||
+      executionMode !== 'live' ||
+      emergencyPaused ||
+      !isAuthenticated ||
+      !simulation ||
+      !simulation.executable ||
+      !preflight?.ready ||
+      !liveExecutionEnabled ||
+      !wallet.connected ||
+      wallet.connectionMethod === 'watch'
+    ) {
+      return;
+    }
+    const ageMs = Date.now() - simulation.simulatedAt;
+    if (ageMs <= 6000 && simulation.netProfitUsd >= minArmedProfitUsd) {
+      armedTriggeredRef.current = true;
+      setAutoArmSniper(false);
+      void handleRunTransaction(false);
+    }
+  });
+
+  const handleQueueContract = async () => {
+    if (!simulation || !onRecordExecution) return;
+    setExecBusy(true);
+    try {
+      await onRecordExecution({
+        chainId: simulation.chainId,
+        pair: opportunity.pair,
+        route: `${opportunity.buyDex} -> ${opportunity.sellDex}`,
+        flashLoanProvider,
+        targetContract: simulation.targetContract,
+        calldataHex: simulation.calldataHex,
+        borrowUsd: simulation.borrowUsd,
+        expectedNetProfitUsd: simulation.netProfitUsd,
+        grossProfitUsd: simulation.grossSpreadUsd,
+        feesAndGasUsd:
+          simulation.dexFeeUsd +
+          simulation.flashLoanFeeUsd +
+          simulation.slippageImpactUsd +
+          simulation.gasCostUsd +
+          simulation.l1DataFeeUsd +
+          simulation.mevBribeUsd,
+        isDryRun: false,
+        estimatedGasUnits: simulation.estimatedGasUnits,
+        maxFeePerGasGwei: simulation.maxFeePerGasGwei,
+        maxPriorityFeeGwei: simulation.maxPriorityFeeGwei,
+        status: 'waiting',
+        mode: 'queued',
+        detail: `Queued from Execution Panel (${simulation.executable ? 'Cleared' : 'Pending review'}).`,
+        walletAddress: wallet.address,
+      });
+      setQueuedFeedback(true);
+      setTimeout(() => setQueuedFeedback(false), 2200);
+    } finally {
+      setExecBusy(false);
+    }
+  };
+
+  // Live values falling back to opportunity before first /api/simulate completes
+  const netProfitUsd = simulation?.netProfitUsd ?? opportunity.netProfitUsd;
+  const expectedGrossUsd =
+    simulation?.grossSpreadUsd ?? (opportunity.optimalBorrowUsd * opportunity.grossSpreadBps) / 10_000;
+  const estGasCostUsd = simulation?.gasCostUsd ?? opportunity.estGasUsd;
+  const providerLabel = getProviderLabel(flashLoanProvider);
+
+  // Live Status Stage Calculation: Waiting -> Simulating -> Executing -> Done / Failed
+  const trackerState = useMemo(() => {
+    if (simError || receipt?.status === 'failed') {
+      return { activeStep: 3, failed: true, done: false };
+    }
+    if (receipt && (receipt.status === 'confirmed' || receipt.status === 'simulated')) {
+      return { activeStep: 3, failed: false, done: true };
+    }
+    if (execBusy) {
+      return { activeStep: 2, failed: false, done: false };
+    }
+    if (simLoading) {
+      return { activeStep: 1, failed: false, done: false };
+    }
+    if (simulation) {
+      return { activeStep: 1, failed: false, done: false, simPassed: true };
+    }
+    return { activeStep: 0, failed: false, done: false };
+  }, [simError, receipt, execBusy, simLoading, simulation]);
+
+  const validTxHash =
+    receipt?.txHash &&
+    receipt.txHash !== '0x0000000000000000000000000000000000000000000000000000000000000000'
+      ? receipt.txHash
+      : null;
+
+  // Fetch live Flashbots Protect / MEV Blocker RPC health when Ethereum drawer is active
+  useEffect(() => {
+    if (opportunity.chainId !== 'ethereum') {
+      setFlashbotsEndpoints([]);
+      return;
+    }
+    let active = true;
+    fetch('/api/flashbots/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: FlashbotsStatusReport | null) => {
+        if (active && data && Array.isArray(data.endpoints)) {
+          setFlashbotsEndpoints(data.endpoints);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [opportunity.chainId, mevProtection]);
+
+  // Poll Flashbots Protect transaction status API after a live Flashbots submission
+  useEffect(() => {
+    if (!receipt || receipt.mode !== 'onchain' || !receipt.flashbotsStatusUrl || !validTxHash) {
+      setFlashbotsTxStatus(null);
+      return;
+    }
+    let active = true;
+    let attempts = 0;
+
+    const pollStatus = async () => {
+      attempts++;
+      try {
+        const res = await fetch(
+          `/api/flashbots/tx/${encodeURIComponent(validTxHash)}?chainIdNum=${receipt.chainIdNum}`
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as FlashbotsTxStatus;
+        if (!active) return;
+        setFlashbotsTxStatus(data);
+        if (
+          data.status === 'INCLUDED' ||
+          data.status === 'FAILED' ||
+          data.status === 'CANCELLED'
+        ) {
+          clearInterval(timer);
+        }
+      } catch {
+        // Ignore transient status fetch error
+      }
+      if (attempts >= 12) {
+        clearInterval(timer);
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void pollStatus();
+    }, 4000);
+    void pollStatus();
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [receipt, validTxHash]);
+
+  const activeFlashbotsStatus = useMemo(() => {
+    if (flashbotsEndpoints.length === 0) return null;
+    if (mevProtection === 'mev_blocker') {
+      return flashbotsEndpoints.find((ep) => ep.id === 'mev_blocker') ?? null;
+    }
+    if (mevProtection === 'flashbots') {
+      return flashbotsEndpoints.find((ep) => ep.id === 'flashbots') ?? null;
+    }
+    if (mevProtection === 'flashbots_fast') {
+      return flashbotsEndpoints.find((ep) => ep.id === 'flashbots_fast') ?? null;
+    }
+    return null;
+  }, [flashbotsEndpoints, mevProtection]);
+
+  const handleAddFlashbotsWalletRpc = async () => {
+    if (mevProtection === 'public_mempool' && !customPrivateRpcUrl.trim()) return;
+    setAddingFlashbotsRpc(true);
+    setFlashbotsRpcNote(null);
+    try {
+      const targetChain = simulation?.chainIdNum ?? (wallet.chainIdNum === 11155111 ? 11155111 : 1);
+      const res = await addFlashbotsNetworkToWallet(
+        mevProtection === 'public_mempool' ? 'flashbots_fast' : mevProtection,
+        targetChain,
+        customPrivateRpcUrl.trim() || undefined
+      );
+      setFlashbotsRpcNote(res.note);
+    } catch (err) {
+      setFlashbotsRpcNote(err instanceof Error ? err.message : 'Unable to add Flashbots RPC.');
+    } finally {
+      setAddingFlashbotsRpc(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-end md:items-stretch md:justify-end"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Execute ${opportunity.pair} Arbitrage`}
+      onClick={onClose}
+    >
+      <aside
+        onClick={(e) => e.stopPropagation()}
+        className="w-full h-[72vh] md:h-full md:w-[400px] lg:w-[420px] bg-white dark:bg-[#0D121D] border-t md:border-t-0 md:border-l border-slate-200 dark:border-slate-800 rounded-t-2xl md:rounded-none shadow-2xl flex flex-col overflow-hidden animate-sheet-up md:animate-none md:animate-drawer-right"
+      >
+        {/* Mobile bottom-sheet drag handle */}
+        <div className="md:hidden pt-2.5 pb-1 flex justify-center shrink-0">
+          <span className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+        </div>
+
+        {/* 1. HEADER: Token pair with icons + Profit badge (green if > $1) + Close X */}
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <PairIcons
+              baseSymbol={opportunity.baseSymbol}
+              quoteSymbol={opportunity.quoteSymbol}
+              size="lg"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                  {opportunity.pair}
+                </h2>
+                <span
+                  className={`px-2 py-0.5 text-xs font-mono font-semibold tabular-nums rounded-md border ${
+                    netProfitUsd > 1
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : netProfitUsd >= 0
+                        ? 'border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                        : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {netProfitUsd >= 0 ? '+' : '-'}${Math.abs(netProfitUsd).toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                <ChainIcon chainId={opportunity.chainId} size="xs" />
+                <span>{opportunity.chainName}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  {opportunity.grossSpreadBps.toFixed(1)} bps
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close execution panel"
+            className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {/* 2. ROUTE STEPS: Step 1 Borrow -> Step 2 Swap A -> Step 3 Swap B -> Step 4 Repay */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111724] p-3.5 space-y-2.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Atomic Flash-Loan Route
+            </div>
+            <div className="space-y-2">
+              {/* Step 1 */}
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="w-5 h-5 rounded-full bg-violet-500/15 border border-violet-500/40 text-violet-600 dark:text-violet-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                  1
+                </span>
+                <span className="text-slate-600 dark:text-slate-300 font-medium">
+                  Borrow {opportunity.baseSymbol} from{' '}
+                  <strong className="text-slate-900 dark:text-slate-100">{providerLabel}</strong>
+                </span>
+              </div>
+
+              <div className="pl-2 text-slate-400">
+                <ArrowRight className="w-3 h-3 rotate-90" />
+              </div>
+
+              {/* Step 2 */}
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="w-5 h-5 rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-600 dark:text-sky-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                  2
+                </span>
+                <DexIcon dexName={opportunity.buyDex} size="xs" />
+                <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
+                  Swap on <strong className="text-slate-900 dark:text-slate-100">{opportunity.buyDex}</strong>
+                </span>
+              </div>
+
+              <div className="pl-2 text-slate-400">
+                <ArrowRight className="w-3 h-3 rotate-90" />
+              </div>
+
+              {/* Step 3 */}
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="w-5 h-5 rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-600 dark:text-sky-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                  3
+                </span>
+                <DexIcon dexName={opportunity.sellDex} size="xs" />
+                <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
+                  Swap on <strong className="text-slate-900 dark:text-slate-100">{opportunity.sellDex}</strong>
+                </span>
+              </div>
+
+              <div className="pl-2 text-slate-400">
+                <ArrowRight className="w-3 h-3 rotate-90" />
+              </div>
+
+              {/* Step 4 */}
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="w-5 h-5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-600 dark:text-emerald-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                  4
+                </span>
+                <span className="text-slate-600 dark:text-slate-300 font-medium">
+                  Repay <strong className="text-slate-900 dark:text-slate-100">{providerLabel}</strong>{' '}
+                  + keep spread
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* 3. DETAILS BOX: Borrow Amount, Expected Profit, Estimated Gas Cost, Slippage, Net Profit After Gas */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111724] p-4 space-y-3">
+            <div className="space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Borrow Amount</span>
+                <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                  ${borrowUsd.toLocaleString()}
+                  {simulation ? ` (${simulation.borrowAmountTokens.toFixed(3)} ${opportunity.baseSymbol})` : ''}
+                </span>
+              </div>
+              <input
+                aria-label="Borrow Amount USD"
+                type="range"
+                min={1000}
+                max={250000}
+                step={1000}
+                value={borrowUsd}
+                onChange={(e) => setBorrowUsd(Number(e.target.value))}
+                className="w-full accent-sky-500 cursor-pointer h-1.5"
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-slate-500 dark:text-slate-400">Expected Profit</span>
+                <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  +${expectedGrossUsd.toFixed(2)}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Estimated Gas Cost</span>
+                <span className="font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                  -${estGasCostUsd.toFixed(2)}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Slippage</span>
+                <div className="inline-flex items-center gap-1">
+                  {[25, 50, 100].map((bps) => (
+                    <button
+                      key={bps}
+                      type="button"
+                      onClick={() => setSlippageBps(bps)}
+                      className={`px-1.5 py-0.5 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
+                        slippageBps === bps
+                          ? 'bg-sky-600 text-white border-sky-500'
+                          : 'bg-white dark:bg-[#0B0F17] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {(bps / 100).toFixed(bps === 25 ? 2 : 1)}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-baseline justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                Net Profit After Gas
+              </span>
+              <span
+                className={`text-2xl font-bold font-mono tabular-nums tracking-tight ${
+                  netProfitUsd > 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {netProfitUsd >= 0 ? '+' : '-'}${Math.abs(netProfitUsd).toFixed(2)}
+              </span>
+            </div>
+          </section>
+
+          {/* 4. LIVE STATUS: Progress Tracker (Waiting -> Simulating -> Executing -> Done / Failed) */}
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111724] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Live Status
+              </span>
+              {(simLoading || execBusy) && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>{execBusy ? 'Executing...' : 'Simulating...'}</span>
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  { idx: 0, label: 'Waiting' },
+                  { idx: 1, label: 'Simulating' },
+                  { idx: 2, label: 'Executing' },
+                  { idx: 3, label: trackerState.failed ? 'Failed' : 'Done' },
+                ] as const
+              ).map((step) => {
+                const isDone =
+                  (step.idx < trackerState.activeStep && !trackerState.failed) ||
+                  (step.idx === 3 && trackerState.done) ||
+                  (step.idx === 1 && trackerState.simPassed && !simLoading && !execBusy && !receipt);
+                const isSpinning =
+                  (step.idx === 1 && simLoading) || (step.idx === 2 && execBusy);
+                const isFailedStep = step.idx === 3 && trackerState.failed;
+
+                return (
+                  <div
+                    key={step.label}
+                    className={`rounded-lg border px-2 py-2 text-center transition-colors ${
+                      isFailedStep
+                        ? 'border-red-500/50 bg-red-500/15 text-red-600 dark:text-red-400'
+                        : isDone
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : isSpinning
+                            ? 'border-sky-500/50 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F17] text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <div className="flex justify-center mb-1">
+                      {isFailedStep ? (
+                        <XCircle className="w-3.5 h-3.5" />
+                      ) : isSpinning ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : isDone ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5 opacity-60" />
+                      )}
+                    </div>
+                    <div className="text-[10px] font-semibold truncate">{step.label}</div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {simError && (
+              <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-600 dark:text-red-400 flex items-center justify-between gap-2">
+                <span>{simError}</span>
+                {simAuthRequired && onRequestAuth && (
+                  <button
+                    type="button"
+                    onClick={onRequestAuth}
+                    className="px-2.5 py-1 rounded bg-sky-600 text-white text-[11px] font-semibold hover:bg-sky-500 shrink-0 cursor-pointer"
+                  >
+                    Sign In
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Live Pre-Flight Safety Gate Banner & Checklist */}
+            {executionMode === 'live' && (
+              <div
+                className={`rounded-lg border p-3 space-y-2 text-[11px] ${
+                  liveBlockers.length > 0
+                    ? 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300'
+                    : preflight?.ready
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 font-semibold">
+                  <span className="inline-flex items-center gap-1.5">
+                    {liveBlockers.length > 0 ? (
+                      <AlertOctagon className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                    ) : preflightLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    )}
+                    <span>
+                      {liveBlockers.length > 0
+                        ? 'Live Mode Blocked — Safety Gate Failed'
+                        : preflightLoading
+                          ? 'Running Live On-Chain Pre-Flight Checks...'
+                          : preflight?.ready
+                            ? 'Live Mode Pre-Flight Cleared (Ready to Sign)'
+                            : 'Awaiting Live Pre-Flight Verification'}
+                    </span>
+                  </span>
+                  {preflight && (
+                    <span className="font-mono text-[10px]">
+                      {!preflight.syncing ? 'RPC Synced' : 'RPC Syncing'} · #{preflight.blockNumber.toLocaleString()}
+                    </span>
+                  )}
+                </div>
+
+                {liveBlockers.length > 0 && (
+                  <ul className="space-y-1 text-[11px] list-disc list-inside">
+                    {liveBlockers.slice(0, 4).map((reason, idx) => (
+                      <li key={idx}>{reason}</li>
+                    ))}
+                  </ul>
+                )}
+
+                {liveBlockers.some((r) => /executor|bytecode/i.test(r)) && onOpenExecutorSetup && (
+                  <button
+                    type="button"
+                    onClick={onOpenExecutorSetup}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold underline cursor-pointer"
+                  >
+                    <span>Configure / Deploy Live Executor on {opportunity.chainName}</span>
+                  </button>
+                )}
+
+                {preflight && preflight.checks.length > 0 && (
+                  <div className="grid grid-cols-1 gap-1 pt-1.5 border-t border-current/15">
+                    {preflight.checks.map((chk) => (
+                      <div key={chk.id} className="flex items-start justify-between gap-2 text-[10px]">
+                        <span className="inline-flex items-center gap-1 font-medium">
+                          {chk.passed ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                          ) : (
+                            <XCircle className="w-3 h-3 text-red-500 shrink-0" />
+                          )}
+                          <span>{chk.label}</span>
+                        </span>
+                        <span className="font-mono text-right truncate max-w-[200px]" title={chk.detail}>
+                          {chk.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* MEV & Revert Shield + Auto-Arm Sniper */}
+            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                  <span>MEV &amp; Revert Shield</span>
+                </span>
+                <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  {simulation
+                    ? `Block #${simulation.blockNumber.toLocaleString()} · ${Math.max(0, Math.round((nowMs - simulation.simulatedAt) / 1000))}s old`
+                    : 'Waiting for block...'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoRevalidate}
+                    onChange={(e) => setAutoRevalidate(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700 accent-sky-500"
+                  />
+                  <span>Auto-revalidate fresh block (3s)</span>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoArmSniper}
+                    disabled={
+                      executionMode !== 'live' ||
+                      emergencyPaused ||
+                      !liveExecutionEnabled ||
+                      !wallet.connected ||
+                      wallet.connectionMethod === 'watch'
+                    }
+                    onChange={(e) => {
+                      armedTriggeredRef.current = false;
+                      setAutoArmSniper(e.target.checked);
+                    }}
+                    className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500"
+                  />
+                  <span className={autoArmSniper ? 'font-semibold text-emerald-600 dark:text-emerald-400' : ''}>
+                    Auto-Prompt Wallet
+                  </span>
+                </label>
+              </div>
+
+              {autoArmSniper && (
+                <div className="flex items-center justify-between gap-2 rounded-md bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 text-[10px] text-emerald-700 dark:text-emerald-300">
+                  <span>
+                    Armed: triggers wallet sign immediately when pre-flight &amp; <span className="font-mono">eth_call</span> pass &ge;
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span>$</span>
+                    <input
+                      type="number"
+                      min={0.1}
+                      step={0.5}
+                      value={minArmedProfitUsd}
+                      onChange={(e) => setMinArmedProfitUsd(Math.max(0.1, Number(e.target.value) || 0.1))}
+                      className="w-14 px-1.5 py-0.5 font-mono rounded bg-white dark:bg-[#0B0F17] border border-emerald-500/40 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                {opportunity.chainId === 'ethereum'
+                  ? mevProtection === 'public_mempool' && !customPrivateRpcUrl.trim()
+                    ? 'Warning: Public mempool broadcasts raw calldata to searchers. Enable Flashbots Protect or set a custom private HTTPS RPC.'
+                    : 'Private orderflow via Flashbots Protect / MEV Blocker / Custom Private RPC (bypasses public mempools; reverted txs drop at 0 gas).'
+                  : 'Routed via private L2 sequencer orderflow with fresh-block eth_call revert guard & 45s swap deadline.'}
+              </div>
+
+              {(opportunity.chainId === 'ethereum' || executionMode === 'live') && (
+                <div className="rounded-lg bg-white dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 px-2.5 py-2 space-y-2">
+                  {opportunity.chainId === 'ethereum' && (
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={mevProtection !== 'public_mempool'}
+                          onChange={(e) =>
+                            setMevProtection(e.target.checked ? 'flashbots_fast' : 'public_mempool')
+                          }
+                          className="rounded border-slate-300 dark:border-slate-700 accent-emerald-500"
+                        />
+                        <span>Private RPC / Flashbots Protect (Chain 1)</span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={addingFlashbotsRpc || !wallet.hasInjectedProvider}
+                        onClick={() => void handleAddFlashbotsWalletRpc()}
+                        className="text-sky-600 dark:text-sky-400 font-medium hover:underline disabled:opacity-50 shrink-0 cursor-pointer"
+                      >
+                        {addingFlashbotsRpc ? 'Adding...' : 'Add RPC to Wallet'}
+                      </button>
+                    </div>
+                  )}
+
+                  {onChangeCustomPrivateRpcUrl && (
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="sim-custom-private-rpc"
+                        className="block text-[10px] font-medium text-slate-500 dark:text-slate-400"
+                      >
+                        Custom Private RPC URL ({opportunity.chainName}, optional HTTPS)
+                      </label>
+                      <input
+                        id="sim-custom-private-rpc"
+                        type="url"
+                        value={customPrivateRpcUrl}
+                        onChange={(e) => onChangeCustomPrivateRpcUrl(e.target.value)}
+                        placeholder={
+                          opportunity.chainId === 'ethereum'
+                            ? 'https://rpc.flashbots.net/fast'
+                            : 'https://your-private-rpc.example'
+                        }
+                        className="w-full px-2 py-1 text-[10px] font-mono rounded bg-slate-50 dark:bg-[#111724] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  )}
+
+                  {opportunity.chainId === 'ethereum' && mevProtection !== 'public_mempool' && (
+                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {customPrivateRpcUrl.trim()
+                        ? `Custom RPC: ${customPrivateRpcUrl.trim()}`
+                        : activeFlashbotsStatus
+                          ? `${activeFlashbotsStatus.rpcUrl.replace('https://', '')} · ${
+                              activeFlashbotsStatus.healthy
+                                ? `${activeFlashbotsStatus.latencyMs ?? 0}ms`
+                                : 'unreachable'
+                            }`
+                          : mevProtection === 'mev_blocker'
+                            ? 'rpc.mevblocker.io/noreverts'
+                            : mevProtection === 'flashbots'
+                              ? 'rpc.flashbots.net'
+                              : 'rpc.flashbots.net/fast'}
+                    </div>
+                  )}
+
+                  {flashbotsRpcNote && (
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {flashbotsRpcNote}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 6. AFTER EXECUTE: Transaction Hash with copy button, Explorer link, and success/error message */}
+          {receipt && (
+            <section
+              className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+                receipt.status === 'failed'
+                  ? 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                  : receipt.mode === 'onchain'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 font-semibold">
+                <span className="inline-flex items-center gap-1.5">
+                  {receipt.status === 'failed' ? (
+                    <XCircle className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {receipt.status === 'failed'
+                      ? receipt.mode === 'onchain'
+                        ? 'Live Broadcast Blocked / Failed'
+                        : 'Simulation Dry-Run Failed'
+                      : receipt.mode === 'paper_dry_run'
+                        ? 'Simulation Dry-Run Passed'
+                        : 'Trade Confirmed On-Chain'}
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
+                      receipt.mode === 'onchain'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                        : 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                    }`}
+                  >
+                    {receipt.mode === 'onchain' ? 'LIVE ON-CHAIN' : 'SIM DRY-RUN'}
+                  </span>
+                </span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  {receipt.flashbotsStatusUrl && (
+                    <a
+                      href={receipt.flashbotsStatusUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 underline font-medium"
+                    >
+                      <span>
+                        Flashbots{flashbotsTxStatus ? ` · ${flashbotsTxStatus.status}` : ''}
+                      </span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {receipt.explorerUrl && (
+                    <a
+                      href={receipt.explorerUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 underline font-medium"
+                    >
+                      <span>Explorer</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <p className="leading-relaxed opacity-90">{receipt.detail}</p>
+
+              {validTxHash && (
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/60 dark:bg-[#0B0F17]/80 border border-slate-200/70 dark:border-slate-700/70 px-2.5 py-1.5">
+                  <span className="font-mono text-[11px] truncate">
+                    {validTxHash}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(validTxHash, 'txhash')}
+                    aria-label="Copy transaction hash"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0 cursor-pointer hover:underline"
+                  >
+                    {copiedTxHash ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedTxHash ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Collapsible Advanced Controls, Quotes & Encoded Calldata */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedDetails((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
+            >
+              <span>Protocol, Quote Verification &amp; Calldata</span>
+              {showAdvancedDetails ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </button>
+
+            {showAdvancedDetails && (
+              <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="sim-provider"
+                      className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+                    >
+                      Flash-Loan Source
+                    </label>
+                    <select
+                      id="sim-provider"
+                      value={flashLoanProvider}
+                      onChange={(e) =>
+                        setFlashLoanProvider(e.target.value as FlashLoanProviderKey)
+                      }
+                      className="w-full px-2 py-1.5 text-xs rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="balancer_v2">Balancer V2 (0.00%)</option>
+                      <option value="aave_v3">Aave V3 (0.05%)</option>
+                      <option value="uniswap_v3">Uniswap V3 Flash (0.05%)</option>
+                      <option value="spark_dai">Spark DAI (0.00%)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="sim-mev"
+                      className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+                    >
+                      MEV Routing
+                    </label>
+                    <select
+                      id="sim-mev"
+                      value={mevProtection}
+                      onChange={(e) =>
+                        setMevProtection(e.target.value as MevProtectionMode)
+                      }
+                      className="w-full px-2 py-1.5 text-xs rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="flashbots_fast">Flashbots Protect Fast</option>
+                      <option value="flashbots">Flashbots Protect Standard</option>
+                      <option value="mev_blocker">MEV Blocker No-Reverts</option>
+                      <option value="public_mempool">Public Mempool</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="sim-gas-mult"
+                      className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+                    >
+                      Gas Multiplier
+                    </label>
+                    <select
+                      id="sim-gas-mult"
+                      value={gasMultiplier}
+                      onChange={(e) => setGasMultiplier(Number(e.target.value))}
+                      className="w-full px-2 py-1.5 text-xs font-mono rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value={1.0}>1.00x (Standard)</option>
+                      <option value={1.15}>1.15x (Fast)</option>
+                      <option value={1.35}>1.35x (Priority)</option>
+                      <option value={1.75}>1.75x (Aggressive)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="sim-slippage-bps"
+                      className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+                    >
+                      Max Slippage (bps)
+                    </label>
+                    <input
+                      id="sim-slippage-bps"
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={slippageBps}
+                      onChange={(e) => setSlippageBps(Math.max(1, Number(e.target.value)))}
+                      className="w-full px-2 py-1.5 text-xs font-mono rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                {simulation && (
+                  <>
+                    <div className="space-y-1 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 p-2.5 text-[11px] font-mono">
+                      <div className="flex items-center justify-between font-sans font-semibold text-slate-700 dark:text-slate-200">
+                        <span>
+                          {simulation.quoteData.quoteSource === 'onchain_quoter'
+                            ? 'Live On-Chain Quoter'
+                            : simulation.quoteData.quoteSource === 'manual_calldata'
+                              ? 'Manual Calldata'
+                              : 'Spot Derived'}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            simulation.executable ? 'text-emerald-500' : 'text-amber-500'
+                          }`}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>{simulation.executable ? 'Verified' : 'Sim Review'}</span>
+                        </span>
+                      </div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        Leg 1 ({opportunity.sellDex}):{' '}
+                        {Number(simulation.quoteData.expectedQuoteOut).toFixed(4)}{' '}
+                        {opportunity.quoteSymbol}
+                      </div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        Leg 2 ({opportunity.buyDex}):{' '}
+                        {Number(simulation.quoteData.expectedBaseBack).toFixed(4)}{' '}
+                        {opportunity.baseSymbol}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowLegCalldata((v) => !v)}
+                        className="font-sans text-sky-600 dark:text-sky-400 hover:underline pt-1 cursor-pointer"
+                      >
+                        {showLegCalldata ? 'Hide manual leg calldata' : 'Override leg calldata'}
+                      </button>
+
+                      {showLegCalldata && (
+                        <div className="pt-2 space-y-1.5 font-sans">
+                          <input
+                            type="text"
+                            value={manualBuyCalldata}
+                            onChange={(e) => setManualBuyCalldata(e.target.value)}
+                            placeholder={`buyCalldata: ${simulation.buyCalldata.slice(0, 26)}...`}
+                            className="w-full px-2 py-1 text-[11px] font-mono rounded bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-700"
+                          />
+                          <input
+                            type="text"
+                            value={manualSellCalldata}
+                            onChange={(e) => setManualSellCalldata(e.target.value)}
+                            placeholder={`sellCalldata: ${simulation.sellCalldata.slice(0, 26)}...`}
+                            className="w-full px-2 py-1 text-[11px] font-mono rounded bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-700"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {simulation.checks.map((chk) => (
+                        <div key={chk.label} className="flex items-start gap-2 text-[11px]">
+                          {chk.status === 'pass' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                          ) : chk.status === 'warn' ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0">
+                            <span className="font-medium text-slate-800 dark:text-slate-200">
+                              {chk.label}:
+                            </span>{' '}
+                            <span className="text-slate-500 dark:text-slate-400">{chk.detail}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {!simulation.validationSummary.verifiedContractAndDeployment &&
+                      onOpenExecutorSetup && (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] px-2.5 py-2 text-[11px]">
+                          <span className="font-mono text-slate-500 truncate">
+                            {simulation.targetContract}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={onOpenExecutorSetup}
+                            className="text-sky-600 dark:text-sky-400 font-medium hover:underline shrink-0 cursor-pointer"
+                          >
+                            Setup Executor
+                          </button>
+                        </div>
+                      )}
+
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-500">Encoded Calldata</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyText(simulation.calldataHex, 'calldata')}
+                        className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                      >
+                        {copiedCalldata ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedCalldata ? 'Copied' : 'Copy Hex'}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 5. BUTTONS FOOTER: [Simulate] grey outline, [Execute Trade] blue/purple gradient, [Cancel] text */}
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#0B0F17]/95 space-y-2.5 shrink-0">
+          {!wallet.connected && wallet.hasInjectedProvider && (
+            <button
+              type="button"
+              onClick={onConnectWallet}
+              className="w-full py-1.5 px-3 text-[11px] font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              Connect Wallet for RPC Dry-Run / Signing
+            </button>
+          )}
+
+          {onChangeExecutionMode && (
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                {executionMode === 'live' && liveExecutionEnabled
+                  ? 'Live Wallet Mode · Real Tx'
+                  : 'Simulation Mode · Paper Dry-Run'}
+              </span>
+              <div className="inline-flex items-center p-0.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724]">
+                <button
+                  type="button"
+                  onClick={() => onChangeExecutionMode('simulation')}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                    executionMode === 'simulation' || !liveExecutionEnabled
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <FlaskConical className="w-3 h-3" />
+                  <span>Sim</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeExecutionMode('live')}
+                  title={
+                    serverLiveAllowed
+                      ? 'Switch to Live Wallet Mode'
+                      : 'Locked by server policy (LIVE_EXECUTION_ENABLED=false)'
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                    executionMode === 'live' && liveExecutionEnabled
+                      ? 'bg-emerald-600 text-white'
+                      : serverLiveAllowed
+                        ? 'text-slate-500 dark:text-slate-400 hover:text-emerald-500'
+                        : 'text-slate-400 dark:text-slate-600 opacity-70'
+                  }`}
+                >
+                  <Zap className="w-3 h-3" />
+                  <span>Live</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            {/* [Simulate] isolated paper dry-run button */}
+            <button
+              type="button"
+              disabled={simLoading || execBusy}
+              onClick={() => {
+                setSimTrigger((n) => n + 1);
+                if (simulation) {
+                  void handleRunTransaction(true);
+                }
+              }}
+              className="flex-1 min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+            >
+              <FlaskConical className="w-3.5 h-3.5 text-sky-500" />
+              <span>Simulate</span>
+            </button>
+
+            {/* Primary action: strictly Live broadcast in Live Mode, or isolated Paper Dry-Run in Simulation Mode */}
+            {executionMode === 'live' ? (
+              <button
+                type="button"
+                disabled={!canBroadcastLive}
+                title={
+                  liveBlockers.length > 0
+                    ? liveBlockers[0]
+                    : 'Sign and broadcast real on-chain transaction'
+                }
+                onClick={() => void handleRunTransaction(false)}
+                className={`flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl text-white shadow-lg transition-all whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
+                  canBroadcastLive
+                    ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:via-teal-500 hover:to-sky-500 shadow-emerald-600/25 cursor-pointer'
+                    : 'bg-slate-700/80 text-slate-300 opacity-70 cursor-not-allowed'
+                }`}
+              >
+                {execBusy ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Signing Live Tx...</span>
+                  </>
+                ) : preflightLoading ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Checking Gates...</span>
+                  </>
+                ) : !canBroadcastLive ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Live Blocked</span>
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Broadcast Live Tx</span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!simulation || execBusy}
+                onClick={() => void handleRunTransaction(true)}
+                className="flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-gradient-to-r from-sky-600 via-indigo-600 to-violet-600 hover:from-sky-500 hover:via-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/25 disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+              >
+                {execBusy ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Simulating...</span>
+                  </>
+                ) : (
+                  <>
+                    <FlaskConical className="w-3.5 h-3.5" />
+                    <span>Run Paper Dry-Run</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between pt-0.5">
+            <button
+              type="button"
+              disabled={!simulation || execBusy}
+              onClick={handleQueueContract}
+              className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-50 cursor-pointer"
+            >
+              {queuedFeedback ? 'Added to Queue' : 'Save to Queue'}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}

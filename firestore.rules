@@ -1,0 +1,371 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Reusable Primitives ----
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidEvmAddress(val) {
+      return val is string && val.size() == 42 && val.matches('^0x[0-9a-fA-F]{40}$');
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.role == 'trader'
+        && (!('displayName' in data) || isOptionalString(data.displayName, 120))
+        && (!('photoURL' in data) || isOptionalString(data.photoURL, 512))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll([
+          'uid',
+          'executionMode',
+          'emergencyPaused',
+          'blockAgeFeatureSeen',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'executionMode',
+          'simExecutorAddresses',
+          'liveExecutorAddresses',
+          'customPrivateRpcUrls',
+          'mevProtectionDefault',
+          'emergencyPaused',
+          'maxGasGwei',
+          'dailyLossLimitUsd',
+          'gasUnits',
+          'gasThresholds',
+          'profitAlertConfig',
+          'blockAgeFeatureSeen',
+          'dryRunStartingBalanceUsd',
+          'dryRunResetAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.executionMode in ['simulation', 'live']
+        && data.emergencyPaused is bool
+        && data.blockAgeFeatureSeen is bool
+        && (!('simExecutorAddresses' in data) || (data.simExecutorAddresses is map && data.simExecutorAddresses.size() <= 20))
+        && (!('liveExecutorAddresses' in data) || (data.liveExecutorAddresses is map && data.liveExecutorAddresses.size() <= 20))
+        && (!('customPrivateRpcUrls' in data) || (data.customPrivateRpcUrls is map && data.customPrivateRpcUrls.size() <= 20))
+        && (!('mevProtectionDefault' in data) || data.mevProtectionDefault in ['flashbots_fast', 'flashbots', 'mev_blocker', 'public_mempool'])
+        && (!('maxGasGwei' in data) || data.maxGasGwei == null || (data.maxGasGwei is number && data.maxGasGwei >= 0 && data.maxGasGwei <= 10000))
+        && (!('dailyLossLimitUsd' in data) || data.dailyLossLimitUsd == null || (data.dailyLossLimitUsd is number && data.dailyLossLimitUsd >= 0 && data.dailyLossLimitUsd <= 10000000))
+        && (!('gasUnits' in data) || (data.gasUnits is number && data.gasUnits >= 21000 && data.gasUnits <= 5000000))
+        && (!('gasThresholds' in data) || (data.gasThresholds is map && data.gasThresholds.size() <= 20))
+        && (!('profitAlertConfig' in data) || (data.profitAlertConfig is map && data.profitAlertConfig.size() <= 15))
+        && (!('dryRunStartingBalanceUsd' in data) || (data.dryRunStartingBalanceUsd is number && data.dryRunStartingBalanceUsd >= 0 && data.dryRunStartingBalanceUsd <= 1000000000))
+        && (!('dryRunResetAt' in data) || (data.dryRunResetAt is number && data.dryRunResetAt >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExecutionAuditLog(data) {
+      return data.keys().hasAll([
+          'uid',
+          'id',
+          'chainId',
+          'chainIdNum',
+          'chainName',
+          'pair',
+          'route',
+          'flashLoanProvider',
+          'targetContract',
+          'borrowUsd',
+          'expectedNetProfitUsd',
+          'status',
+          'mode',
+          'detail',
+          'clientCreatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'id',
+          'chainId',
+          'chainIdNum',
+          'chainName',
+          'pair',
+          'route',
+          'flashLoanProvider',
+          'targetContract',
+          'borrowUsd',
+          'expectedNetProfitUsd',
+          'grossProfitUsd',
+          'feesAndGasUsd',
+          'gasPaidUsd',
+          'netPnlUsd',
+          'isDryRun',
+          'estimatedGasUnits',
+          'maxFeePerGasGwei',
+          'maxPriorityFeeGwei',
+          'status',
+          'mode',
+          'txHash',
+          'blockNumber',
+          'liquidityBlockHeight',
+          'blockAgeAtExecution',
+          'mevProtection',
+          'explorerUrl',
+          'detail',
+          'walletAddress',
+          'clientCreatedAt',
+          'executedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && isValidId(data.id)
+        && data.chainId is string && data.chainId.size() >= 1 && data.chainId.size() <= 32
+        && data.chainIdNum is number && data.chainIdNum > 0
+        && data.chainName is string && data.chainName.size() >= 1 && data.chainName.size() <= 64
+        && data.pair is string && data.pair.size() >= 1 && data.pair.size() <= 48
+        && data.route is string && data.route.size() >= 1 && data.route.size() <= 120
+        && data.flashLoanProvider in ['aave_v3', 'balancer_v2', 'uniswap_v3', 'spark_dai']
+        && isValidEvmAddress(data.targetContract)
+        && data.borrowUsd is number && data.borrowUsd >= 0
+        && data.expectedNetProfitUsd is number
+        && (!('grossProfitUsd' in data) || data.grossProfitUsd is number)
+        && (!('feesAndGasUsd' in data) || (data.feesAndGasUsd is number && data.feesAndGasUsd >= 0))
+        && (!('gasPaidUsd' in data) || (data.gasPaidUsd is number && data.gasPaidUsd >= 0))
+        && (!('netPnlUsd' in data) || data.netPnlUsd is number)
+        && (!('isDryRun' in data) || data.isDryRun is bool)
+        && (!('estimatedGasUnits' in data) || (data.estimatedGasUnits is number && data.estimatedGasUnits >= 0))
+        && (!('maxFeePerGasGwei' in data) || (data.maxFeePerGasGwei is number && data.maxFeePerGasGwei >= 0))
+        && (!('maxPriorityFeeGwei' in data) || (data.maxPriorityFeeGwei is number && data.maxPriorityFeeGwei >= 0))
+        && data.status in ['waiting', 'confirmed', 'dry_run', 'failed']
+        && data.mode in ['onchain', 'paper_dry_run', 'queued']
+        && (!('txHash' in data) || isOptionalString(data.txHash, 128))
+        && (!('blockNumber' in data) || data.blockNumber == null || data.blockNumber is number)
+        && (!('liquidityBlockHeight' in data) || data.liquidityBlockHeight == null || data.liquidityBlockHeight is number)
+        && (!('blockAgeAtExecution' in data) || data.blockAgeAtExecution == null || data.blockAgeAtExecution is number)
+        && (!('mevProtection' in data) || isOptionalString(data.mevProtection, 32))
+        && (!('explorerUrl' in data) || isOptionalString(data.explorerUrl, 256))
+        && data.detail is string && data.detail.size() <= 512
+        && (!('walletAddress' in data) || data.walletAddress == null || isOptionalString(data.walletAddress, 64))
+        && data.clientCreatedAt is number && data.clientCreatedAt > 0
+        && (!('executedAt' in data) || data.executedAt == null || data.executedAt is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidScanAuditLog(data) {
+      return data.keys().hasAll([
+          'uid',
+          'id',
+          'scannedAt',
+          'totalScanned',
+          'eligibleCount',
+          'filteredBlockAgeCount',
+          'filteredLowProfitCount',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'id',
+          'scannedAt',
+          'totalScanned',
+          'eligibleCount',
+          'filteredBlockAgeCount',
+          'filteredLowProfitCount',
+          'topPair',
+          'topChainId',
+          'topNetProfitUsd',
+          'avgRpcLatencyMs',
+          'createdAt'
+        ])
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && isValidId(data.id)
+        && data.scannedAt is number && data.scannedAt > 0
+        && data.totalScanned is number && data.totalScanned >= 0
+        && data.eligibleCount is number && data.eligibleCount >= 0
+        && data.filteredBlockAgeCount is number && data.filteredBlockAgeCount >= 0
+        && data.filteredLowProfitCount is number && data.filteredLowProfitCount >= 0
+        && (!('topPair' in data) || isOptionalString(data.topPair, 48))
+        && (!('topChainId' in data) || isOptionalString(data.topChainId, 32))
+        && (!('topNetProfitUsd' in data) || data.topNetProfitUsd is number)
+        && (!('avgRpcLatencyMs' in data) || data.avgRpcLatencyMs is number)
+        && data.createdAt is timestamp;
+    }
+
+    // ---- Collection Rules ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && settingId == 'preferences' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'preferences'
+          && isOwner(userId)
+          && isValidUserPreferences(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'preferences'
+          && isOwner(userId)
+          && isValidUserPreferences(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'executionMode',
+            'simExecutorAddresses',
+            'liveExecutorAddresses',
+            'customPrivateRpcUrls',
+            'mevProtectionDefault',
+            'emergencyPaused',
+            'maxGasGwei',
+            'dailyLossLimitUsd',
+            'gasUnits',
+            'gasThresholds',
+            'profitAlertConfig',
+            'blockAgeFeatureSeen',
+            'dryRunStartingBalanceUsd',
+            'dryRunResetAt',
+            'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /executions/{executionId} {
+        allow get: if isValidId(userId) && isValidId(executionId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(executionId)
+          && isOwner(userId)
+          && isValidExecutionAuditLog(incoming())
+          && incoming().id == executionId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(executionId)
+          && isOwner(userId)
+          && isValidExecutionAuditLog(incoming())
+          && existing().status == 'waiting'
+          && incoming().uid == existing().uid
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'mode',
+            'isDryRun',
+            'txHash',
+            'blockNumber',
+            'blockAgeAtExecution',
+            'liquidityBlockHeight',
+            'gasPaidUsd',
+            'netPnlUsd',
+            'explorerUrl',
+            'detail',
+            'walletAddress',
+            'executedAt',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(executionId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+
+      match /scanAudits/{auditId} {
+        allow get: if isValidId(userId) && isValidId(auditId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow list: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId)
+          && isValidId(auditId)
+          && isOwner(userId)
+          && isValidScanAuditLog(incoming())
+          && incoming().id == auditId
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(auditId) && isOwner(userId) && existing().uid == request.auth.uid;
+      }
+    }
+  }
+}
