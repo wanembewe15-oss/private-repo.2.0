@@ -38,12 +38,6 @@ import type {
   RealtimeWalletBalance,
   ScanAuditLog,
 } from './types/arbitrage.ts';
-import { safeApiJson } from './lib/safeApi.ts';
-import {
-  buildFallbackOpportunities,
-  FALLBACK_CHAIN_IDS,
-  fetchFallbackChainTelemetry,
-} from './lib/fallbackMarketData.ts';
 import { ethers } from 'ethers';
 import { isZeroOrBurnAddress } from './lib/addressValidation.ts';
 import {
@@ -131,7 +125,6 @@ export default function App() {
   const [privateRpcCount, setPrivateRpcCount] = useState<number>(0);
   const [wsStreamsActive, setWsStreamsActive] = useState<number>(0);
   const [liveChainBlocks, setLiveChainBlocks] = useState<Partial<Record<ChainKey, number>>>({});
-  const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(false);
@@ -533,35 +526,9 @@ export default function App() {
     inFlightMarketFetchRef.current = true;
     setLoading(true);
     try {
-      const result = await safeApiJson<{ opportunities?: ArbitrageOpportunity[]; chains?: ChainTelemetry[]; timestamp?: number }>(
-        `/api/opportunities${force ? '?force=1' : ''}`
-      );
-      if (result.kind === 'unavailable') {
-        const telemetry = await fetchFallbackChainTelemetry(FALLBACK_CHAIN_IDS);
-        const fallback = buildFallbackOpportunities(telemetry.chains);
-        const nextChains = fallback.chains;
-        setOpportunities(fallback.opportunities);
-        setChains(nextChains);
-        if (nextChains.length > 0) {
-          setLiveChainBlocks((prev) => {
-            const updated = { ...prev };
-            for (const ch of nextChains) {
-              if (typeof ch.blockNumber === 'number' && ch.blockNumber > 0) {
-                updated[ch.chainId] = Math.max(updated[ch.chainId] ?? 0, ch.blockNumber);
-              }
-            }
-            return updated;
-          });
-        }
-        setLastUpdated(fallback.timestamp);
-        setError(null);
-        setOfflineNotice(
-          `Backend API not available on this host — showing simulated scan data with live public-RPC chain telemetry (${telemetry.liveCount} of ${telemetry.chains.length} chains reachable).`
-        );
-        return;
-      }
-      if (result.kind === 'error') throw new Error(result.reason);
-      const json = result.data;
+      const res = await fetch(`/api/opportunities${force ? '?force=1' : ''}`);
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to load arbitrage feed');
       const nextChains = (json.chains ?? []) as ChainTelemetry[];
       setOpportunities(json.opportunities ?? []);
       setChains(nextChains);
@@ -578,7 +545,6 @@ export default function App() {
       }
       setLastUpdated(json.timestamp ?? Date.now());
       setError(null);
-      setOfflineNotice(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error loading market feed');
     } finally {
@@ -842,19 +808,15 @@ export default function App() {
     const policy = await fetchExecutionPolicy();
     setLiveExecutionEnabled(policy.liveExecutionEnabled);
     try {
-      const policyResult = await safeApiJson<{
-        liveExecutionEnabled?: boolean;
-        privateRpcChains?: unknown[];
-        wsBlockStreamsActive?: number;
-        executorAddresses?: ExecutorAddressBook;
-        executorAddressWarnings?: EnvExecutorAddressWarning[];
-        rpcWarnings?: EnvRpcWarning[];
-      }>('/api/execution-policy');
-      if (policyResult.kind === 'ok') {
-        const meta = policyResult.data;
-        if (typeof meta.liveExecutionEnabled === 'boolean') {
-          setLiveExecutionEnabled(meta.liveExecutionEnabled);
-        }
+      const res = await fetch('/api/execution-policy');
+      if (res.ok) {
+        const meta = (await res.json()) as {
+          privateRpcChains?: unknown[];
+          wsBlockStreamsActive?: number;
+          executorAddresses?: ExecutorAddressBook;
+          executorAddressWarnings?: EnvExecutorAddressWarning[];
+          rpcWarnings?: EnvRpcWarning[];
+        };
         if (Array.isArray(meta.privateRpcChains)) {
           setPrivateRpcCount(meta.privateRpcChains.length);
         }
@@ -1035,9 +997,9 @@ export default function App() {
         address: wallet.address,
         chainIdNum: String(wallet.chainIdNum ?? 1),
       });
-      const result = await safeApiJson<RealtimeWalletBalance>(`/api/wallet/balance?${qs.toString()}`);
-      if (result.kind !== 'ok') return;
-      const data = result.data;
+      const res = await fetch(`/api/wallet/balance?${qs.toString()}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as RealtimeWalletBalance;
       setLiveBalance(data);
       setWalletBalanceHistory((prev) => {
         const ts = data.updatedAt || Date.now();
@@ -2040,12 +2002,6 @@ export default function App() {
             </div>
           );
         })()}
-
-        {offlineNotice && (
-          <div className="px-4 py-3 rounded-md border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-400">
-            {offlineNotice}
-          </div>
-        )}
 
         {error && (
           <div className="px-4 py-3 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
