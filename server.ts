@@ -141,8 +141,14 @@ const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __filename =
+  typeof globalThis.__filename === 'string'
+    ? globalThis.__filename
+    : fileURLToPath(import.meta.url);
+const __dirname =
+  typeof globalThis.__dirname === 'string'
+    ? globalThis.__dirname
+    : path.dirname(__filename);
 
 const rawEnvPort = Number(process.env.PORT);
 const nginxPort = Number(process.env.NGINX_PORT);

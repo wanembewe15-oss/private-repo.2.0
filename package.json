@@ -10,7 +10,7 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "compile:contracts": "tsx scripts/compile-contracts.ts",
-    "build": "tsx scripts/compile-contracts.ts && vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=bundle --external:vite --external:@vitejs/devtools/config --outfile=api/index.mjs",
+    "build": "tsx scripts/compile-contracts.ts && vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=bundle --external:vite --external:@vitejs/devtools/config --footer:js=\"module.exports = exports.default || module.exports.default || module.exports;\" --outfile=api/index.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
