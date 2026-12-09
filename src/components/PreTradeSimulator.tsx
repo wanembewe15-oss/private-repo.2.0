@@ -35,6 +35,7 @@ import {
   type ExecutionReceipt,
   type WalletState,
 } from '../utils/wallet.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
 import {
   ChainIcon,
   DexIcon,
@@ -449,10 +450,9 @@ export function PreTradeSimulator({
           );
           return;
         }
-        const data = await res.json();
+        const data = await readApiJson<SimulationResult>(res, '/api/simulate');
         if (reqId !== simReqIdRef.current) return;
-        if (!res.ok) throw new Error(data.error || 'Simulation failed');
-        setSimulation(data as SimulationResult);
+        setSimulation(data);
         setLastSimUserKey(userKeySnapshot);
       } catch (err) {
         if (reqId !== simReqIdRef.current) return;
@@ -573,12 +573,9 @@ export function PreTradeSimulator({
         }),
       });
       if (reqId !== preflightReqIdRef.current) return;
-      const json = await res.json().catch(() => ({}));
+      const json = await readApiJson<LivePreflightReport>(res, '/api/live-preflight');
       if (reqId !== preflightReqIdRef.current) return;
-      if (!res.ok) {
-        throw new Error((json as { error?: string }).error || 'Live pre-flight check failed');
-      }
-      setPreflight(json as LivePreflightReport);
+      setPreflight(json);
       setLastCriticalPreflightKey(criticalKeySnapshot);
       setLastFullPreflightKey(fullKeySnapshot);
     } catch (err) {
@@ -996,7 +993,7 @@ export function PreTradeSimulator({
     }
     let active = true;
     fetch('/api/flashbots/status')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => readApiJson<FlashbotsStatusReport>(r, '/api/flashbots/status'))
       .then((data: FlashbotsStatusReport | null) => {
         if (active && data && Array.isArray(data.endpoints)) {
           setFlashbotsEndpoints(data.endpoints);
@@ -1023,8 +1020,10 @@ export function PreTradeSimulator({
         const res = await fetch(
           `/api/flashbots/tx/${encodeURIComponent(validTxHash)}?chainIdNum=${receipt.chainIdNum}`
         );
-        if (!res.ok) return;
-        const data = (await res.json()) as FlashbotsTxStatus;
+        const data = await readApiJson<FlashbotsTxStatus>(
+          res,
+          '/api/flashbots/tx/:txHash'
+        );
         if (!active) return;
         setFlashbotsTxStatus(data);
         if (

@@ -1,3 +1,5 @@
+import { readApiJson } from './apiResponse.ts';
+
 const OFFSET_KEY = '__vektorUtcOffsetMs';
 const SYNCED_AT_KEY = '__vektorUtcSyncedAt';
 const STORAGE_KEY = 'vektor:utc_offset_ms';
@@ -53,8 +55,7 @@ export async function syncServerUtcClock(force = false): Promise<number> {
       const t0 = Date.now();
       const res = await fetch('/api/time', { cache: 'no-store' });
       const t1 = Date.now();
-      if (!res.ok) return getUtcClockOffsetMs();
-      const data = (await res.json()) as { utcMs?: number };
+      const data = await readApiJson<{ utcMs?: number }>(res, '/api/time');
       if (typeof data.utcMs === 'number' && Number.isFinite(data.utcMs)) {
         const midpoint = t0 + (t1 - t0) / 2;
         const offset = Math.round(data.utcMs - midpoint);

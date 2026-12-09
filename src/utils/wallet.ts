@@ -1,4 +1,5 @@
 import { ethers } from 'ethers';
+import { readApiJson } from '../lib/apiResponse.ts';
 import { EthereumProvider } from '@walletconnect/ethereum-provider';
 import type { ChainKey, MevProtectionMode } from '../types/arbitrage.ts';
 import { syncServerUtcClock } from '../lib/clockSync.ts';
@@ -1240,7 +1241,7 @@ export async function submitRawSignedTxToFlashbots(params: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
-  const data = (await res.json()) as {
+  const data = await readApiJson<{
     txHash?: string;
     mode?: string;
     endpoint?: string;
@@ -1249,7 +1250,7 @@ export async function submitRawSignedTxToFlashbots(params: {
     protected?: boolean;
     statusUrl?: string | null;
     error?: string;
-  };
+  }>(res, '/api/flashbots/send-raw');
   if (!res.ok || !data.txHash || !data.endpoint) {
     throw new Error(data.error || 'Flashbots private submission failed.');
   }
@@ -1290,12 +1291,11 @@ export async function fetchExecutionPolicy(): Promise<ClientExecutionPolicy> {
 
   try {
     const res = await fetch('/api/execution-policy');
-    if (!res.ok) return fallback;
-    const data = (await res.json()) as {
+    const data = await readApiJson<{
       liveExecutionEnabled?: boolean;
       simulationOnly?: boolean;
       reason?: string;
-    };
+    }>(res, '/api/execution-policy');
     const enabled = Boolean(data.liveExecutionEnabled) && data.simulationOnly === false;
     return {
       liveExecutionEnabled: enabled,

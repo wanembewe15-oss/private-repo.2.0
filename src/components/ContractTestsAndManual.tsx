@@ -9,6 +9,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ContractTestSuiteResult } from '../types/arbitrage.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
 
 export function ContractTestsAndManual({ onRequestAuth }: { onRequestAuth?: () => void }) {
@@ -28,9 +29,9 @@ export function ContractTestsAndManual({ onRequestAuth }: { onRequestAuth?: () =
         onRequestAuth?.();
         throw new Error('Sign in with Google to re-run contract test suite.');
       }
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to run contract test suite');
-      setSuite(json as ContractTestSuiteResult);
+      const endpoint = forceRun ? '/api/contract-tests/run' : '/api/contract-tests';
+      const json = await readApiJson<ContractTestSuiteResult>(res, endpoint);
+      setSuite(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Test runner failed');
     } finally {

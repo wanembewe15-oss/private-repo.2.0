@@ -36,6 +36,7 @@ import {
   type ExecutorAddressBook,
 } from '../lib/executorAddresses.ts';
 import { DEAD_BURN_ADDRESS, isZeroOrBurnAddress } from '../lib/addressValidation.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
 import {
   authFetch,
   deployExecutorWithWallet,
@@ -226,10 +227,8 @@ export function ContractsAndImport({
     setArtifactLoading(true);
     try {
       const res = await fetch(`/api/executor/artifact?chainId=${encodeURIComponent(chain)}`);
-      const json = await res.json();
-      if (res.ok) {
-        setArtifact(json as ExecutorDeployArtifactResult);
-      }
+      const json = await readApiJson<ExecutorDeployArtifactResult>(res, '/api/executor/artifact');
+      setArtifact(json);
     } catch {
       // non-fatal
     } finally {
@@ -267,9 +266,8 @@ export function ContractsAndImport({
           qs.set('extraTokens', list.join(','));
         }
         const res = await fetch(`/api/executor/balances?${qs.toString()}`);
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Failed to read contract balances');
-        setBalancesReport(json as ExecutorBalancesReport);
+        const json = await readApiJson<ExecutorBalancesReport>(res, '/api/executor/balances');
+        setBalancesReport(json);
       } catch (err) {
         setBalancesError(err instanceof Error ? err.message : 'Failed to load executor balances');
       } finally {
@@ -353,9 +351,8 @@ export function ContractsAndImport({
         address: addrToCheck,
       });
       const res = await fetch(`/api/executor/verify?${qs.toString()}`);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Deployment verification failed');
-      setVerifyResult(json as ExecutorDeploymentVerifyResult);
+      const json = await readApiJson<ExecutorDeploymentVerifyResult>(res, '/api/executor/verify');
+      setVerifyResult(json);
     } catch (err) {
       setVerifyError(err instanceof Error ? err.message : 'Deployment verification failed');
     } finally {
@@ -387,9 +384,8 @@ export function ContractsAndImport({
           try {
             const qs = new URLSearchParams({ chainId: ch.id, address: addr });
             const res = await fetch(`/api/executor/verify?${qs.toString()}`);
-            const json = await res.json();
-            if (!res.ok) throw new Error(json.error || 'Verification failed');
-            return [ch.id, json as ExecutorDeploymentVerifyResult] as const;
+            const json = await readApiJson<ExecutorDeploymentVerifyResult>(res, '/api/executor/verify');
+            return [ch.id, json] as const;
           } catch (err) {
             return [
               ch.id,
@@ -469,9 +465,10 @@ export function ContractsAndImport({
             addresses: mergedAddresses,
           }),
         });
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error || 'Multi-chain readiness scan failed');
-        const report = json as MultiChainDeployReadinessReport;
+        const report = await readApiJson<MultiChainDeployReadinessReport>(
+          res,
+          '/api/executor/readiness'
+        );
         setReadinessReport(report);
 
         const defaultChecks: Partial<Record<ChainKey, boolean>> = {};
@@ -525,12 +522,13 @@ export function ContractsAndImport({
           receipt.contractAddress
         )}`
       );
-      const verifyJson = (await verifyRes.json()) as ExecutorDeploymentVerifyResult;
-      if (verifyRes.ok) {
-        setBulkVerifyResults((prev) => ({ ...prev, [item.chainId]: verifyJson }));
-        if (verifyChainId === item.chainId) {
-          setVerifyResult(verifyJson);
-        }
+      const verifyJson = await readApiJson<ExecutorDeploymentVerifyResult>(
+        verifyRes,
+        '/api/executor/verify'
+      );
+      setBulkVerifyResults((prev) => ({ ...prev, [item.chainId]: verifyJson }));
+      if (verifyChainId === item.chainId) {
+        setVerifyResult(verifyJson);
       }
       setWizardSelected((prev) => ({ ...prev, [item.chainId]: false }));
       setWizardStatus((prev) => ({
@@ -684,9 +682,8 @@ export function ContractsAndImport({
         onRequestAuth?.();
         throw new Error('Sign in with Google to parse and import strategies.');
       }
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to parse strategy file');
-      setParsed(json as ImportedStrategyConfig);
+      const json = await readApiJson<ImportedStrategyConfig>(res, '/api/strategy/parse');
+      setParsed(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to parse file');
     } finally {

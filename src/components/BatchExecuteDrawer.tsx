@@ -28,6 +28,7 @@ import type {
   MevProtectionMode,
 } from '../types/arbitrage.ts';
 import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
 import { formatZambiaTime } from '../lib/timezone.ts';
 import {
   authFetch,
@@ -256,12 +257,9 @@ export function BatchExecuteDrawer({
           }),
         });
         if (reqId !== simReqIdRef.current) return;
-        const json = await res.json().catch(() => ({}));
+        const json = await readApiJson<BatchSimulationResult>(res, '/api/batch-simulate');
         if (reqId !== simReqIdRef.current) return;
-        if (!res.ok) {
-          throw new Error((json as { error?: string }).error || 'Batch simulation failed');
-        }
-        setBatchSim(json as BatchSimulationResult);
+        setBatchSim(json);
       } catch (err) {
         if (reqId !== simReqIdRef.current) return;
         const isAbort = err instanceof DOMException && err.name === 'AbortError';
@@ -415,12 +413,9 @@ export function BatchExecuteDrawer({
         }),
       });
       if (reqId !== preflightReqIdRef.current) return;
-      const json = await res.json().catch(() => ({}));
+      const json = await readApiJson<LivePreflightReport>(res, '/api/live-preflight');
       if (reqId !== preflightReqIdRef.current) return;
-      if (!res.ok) {
-        throw new Error((json as { error?: string }).error || 'Batch live pre-flight failed');
-      }
-      setPreflight(json as LivePreflightReport);
+      setPreflight(json);
       setLastPreflightKey(keySnapshot);
     } catch (err) {
       if (reqId !== preflightReqIdRef.current) return;

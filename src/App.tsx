@@ -40,6 +40,7 @@ import type {
 } from './types/arbitrage.ts';
 import { ethers } from 'ethers';
 import { isZeroOrBurnAddress } from './lib/addressValidation.ts';
+import { readApiJson } from './lib/apiResponse.ts';
 import {
   loadExecutorAddressBook,
   resolveChainExecutorAddress,
@@ -527,8 +528,11 @@ export default function App() {
     setLoading(true);
     try {
       const res = await fetch(`/api/opportunities${force ? '?force=1' : ''}`);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to load arbitrage feed');
+      const json = await readApiJson<{
+        chains?: ChainTelemetry[];
+        opportunities?: ArbitrageOpportunity[];
+        timestamp?: number;
+      }>(res, '/api/opportunities');
       const nextChains = (json.chains ?? []) as ChainTelemetry[];
       setOpportunities(json.opportunities ?? []);
       setChains(nextChains);
@@ -562,7 +566,10 @@ export default function App() {
     try {
       const res = await authFetch('/api/executions');
       if (!res.ok) return;
-      const json = await res.json();
+      const json = await readApiJson<{
+        executions?: ContractExecutionRecord[];
+        dryRunLedger?: DryRunLedgerSummary;
+      }>(res, '/api/executions');
       const serverList = Array.isArray(json.executions)
         ? (json.executions as ContractExecutionRecord[])
         : [];
@@ -594,8 +601,10 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(opts),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to update dry-run balance');
+      const json = await readApiJson<{ dryRunLedger?: DryRunLedgerSummary }>(
+        res,
+        '/api/executions/dry-run-ledger'
+      );
       if (json.dryRunLedger) {
         setDryRunLedger(json.dryRunLedger as DryRunLedgerSummary);
       }
@@ -616,8 +625,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to record contract execution');
+      const json = await readApiJson<ContractExecutionRecord>(res, '/api/executions');
       const created = json as ContractExecutionRecord;
       setExecutions((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
       await saveUserExecutionRecord(auth.currentUser.uid, created).catch(() => undefined);
@@ -637,8 +645,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to update execution record');
+      const json = await readApiJson<ContractExecutionRecord>(res, '/api/executions/:id');
       const updated = json as ContractExecutionRecord;
       setExecutions((prev) => prev.map((r) => (r.id === id ? updated : r)));
       await saveUserExecutionRecord(auth.currentUser.uid, updated).catch(() => undefined);
@@ -810,13 +817,13 @@ export default function App() {
     try {
       const res = await fetch('/api/execution-policy');
       if (res.ok) {
-        const meta = (await res.json()) as {
+        const meta = await readApiJson<{
           privateRpcChains?: unknown[];
           wsBlockStreamsActive?: number;
           executorAddresses?: ExecutorAddressBook;
           executorAddressWarnings?: EnvExecutorAddressWarning[];
           rpcWarnings?: EnvRpcWarning[];
-        };
+        }>(res, '/api/execution-policy');
         if (Array.isArray(meta.privateRpcChains)) {
           setPrivateRpcCount(meta.privateRpcChains.length);
         }
@@ -999,7 +1006,7 @@ export default function App() {
       });
       const res = await fetch(`/api/wallet/balance?${qs.toString()}`);
       if (!res.ok) return;
-      const data = (await res.json()) as RealtimeWalletBalance;
+      const data = await readApiJson<RealtimeWalletBalance>(res, '/api/wallet/balance');
       setLiveBalance(data);
       setWalletBalanceHistory((prev) => {
         const ts = data.updatedAt || Date.now();

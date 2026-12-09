@@ -14,6 +14,7 @@ import type {
   ForkSimulationResult,
 } from '../types/arbitrage.ts';
 import { decodeEvmRevertData } from '../lib/revertDecoder.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
 
 interface ForkSimulatorProps {
@@ -116,9 +117,8 @@ export function ForkSimulator({
         onRequestAuth?.();
         throw new Error('Sign in with Google to run fork simulations.');
       }
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Fork simulation failed');
-      setResult(json as ForkSimulationResult);
+      const json = await readApiJson<ForkSimulationResult>(res, '/api/fork-simulate');
+      setResult(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Fork simulation failed');
     } finally {

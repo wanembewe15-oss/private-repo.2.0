@@ -8,6 +8,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ChainKey, LiveLenderItem, LiveLenderReport } from '../types/arbitrage.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
 
 const CHAIN_OPTIONS: Array<{ key: ChainKey; name: string; explorer: string }> = [
   { key: 'ethereum', name: 'Ethereum Mainnet', explorer: 'https://etherscan.io/address/' },
@@ -85,9 +86,8 @@ export function LenderVerifier() {
       if (customAsset.trim()) qs.set('assetAddress', customAsset.trim());
       if (customSymbol.trim()) qs.set('assetSymbol', customSymbol.trim());
       const res = await fetch(`/api/lenders/verify?${qs.toString()}`);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Lender verification failed');
-      setReport(json as LiveLenderReport);
+      const json = await readApiJson<LiveLenderReport>(res, '/api/lenders/verify');
+      setReport(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lender verification failed');
     } finally {

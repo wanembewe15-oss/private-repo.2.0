@@ -9,6 +9,7 @@ import type {
   FlashLoanProviderKey,
 } from '../types/arbitrage.ts';
 import { formatZambiaShortDate } from '../lib/timezone.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
 
 interface StrategyBacktesterProps {
@@ -93,9 +94,8 @@ export function StrategyBacktester({
         onRequestAuth?.();
         throw new Error('Sign in with Google to run historical backtests.');
       }
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Backtest failed');
-      setResult(json as BacktestResult);
+      const json = await readApiJson<BacktestResult>(res, '/api/backtest');
+      setResult(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Backtest failed');
     } finally {
