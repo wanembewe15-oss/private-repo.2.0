@@ -10,7 +10,7 @@
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "compile:contracts": "tsx scripts/compile-contracts.ts",
-    "build": "tsx scripts/compile-contracts.ts && vite build && esbuild api/index.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
+    "build": "tsx scripts/compile-contracts.ts && vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "typecheck": "tsc --noEmit",
