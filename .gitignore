@@ -10,4 +10,3 @@ coverage/
 .vektor-dryrun-ledger.json
 
 .vercel
-api/index.mjs
