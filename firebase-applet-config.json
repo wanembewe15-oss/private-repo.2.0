@@ -1,12 +1,9 @@
 {
-  "projectId": "mineral-doodad-m1w5c",
-  "appId": "1:1078732629697:web:4f3dfeabde9fcfa69bd640",
-  "apiKey": "AIzaSyBDffHYRQ7gq9OPBhzulo0m_GkBpVpYXVs",
-  "authDomain": "mineral-doodad-m1w5c.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-privaterepo-2c8f9db5-a20c-41a5-979d-47d279241171",
-  "storageBucket": "mineral-doodad-m1w5c.firebasestorage.app",
-  "messagingSenderId": "1078732629697",
-  "measurementId": "",
-  "oAuthClientId": "1078732629697-f7a7jpsl8q1j6kml11uh63vvss6uvj3t.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "apiKey": "AIzaSyBdW6JwwH3Vpd-g9g53RF2e7y0QeF2oreg",
+  "authDomain": "vektor-arb.firebaseapp.com",
+  "projectId": "vektor-arb",
+  "storageBucket": "vektor-arb.firebasestorage.app",
+  "messagingSenderId": "966728562527",
+  "appId": "1:966728562527:web:7c3af505f08ff6273d28ea",
+  "measurementId": "G-C4EWEG06FX"
 }
