@@ -93143,14 +93143,13 @@ function evaluateOpportunityEconomics(params) {
 var import_meta = {};
 var execFileAsync = (0, import_util.promisify)(import_child_process.execFile);
 import_dotenv.default.config();
-var __filename = typeof globalThis.__filename === "string" ? globalThis.__filename : (0, import_url.fileURLToPath)(import_meta.url);
-var __dirname = typeof globalThis.__dirname === "string" ? globalThis.__dirname : import_path.default.dirname(__filename);
+var serverDir = typeof __dirname === "string" ? import_path.default.resolve(__dirname, "..") : import_path.default.dirname((0, import_url.fileURLToPath)(import_meta.url));
 var rawEnvPort = Number(process.env.PORT);
 var nginxPort = Number(process.env.NGINX_PORT);
 var PORT = Number(process.env.DEFAULT_APP_PORT) || (rawEnvPort && rawEnvPort !== nginxPort ? rawEnvPort : 3e3) || 3e3;
 var firebaseAdminAuth = null;
 try {
-  const fbConfigPath = import_path.default.resolve(__dirname, "firebase-applet-config.json");
+  const fbConfigPath = import_path.default.resolve(serverDir, "firebase-applet-config.json");
   if (import_fs.default.existsSync(fbConfigPath)) {
     const fbConfig = JSON.parse(import_fs.default.readFileSync(fbConfigPath, "utf8"));
     if (fbConfig.projectId) {
@@ -97311,14 +97310,14 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
   }
 });
 async function runContractTestSuite() {
-  const solPath = import_path.default.resolve(__dirname, "contracts", "FlashArbitrageExecutor.sol");
+  const solPath = import_path.default.resolve(serverDir, "contracts", "FlashArbitrageExecutor.sol");
   const soliditySource = import_fs.default.existsSync(solPath) ? import_fs.default.readFileSync(solPath, "utf8") : "";
   const start = performance.now();
   let stdout = "";
   let exitOk = true;
   try {
     const out = await execFileAsync("npx", ["tsx", "--test", "tests/flashArbitrage.test.ts"], {
-      cwd: __dirname,
+      cwd: serverDir,
       timeout: 3e4
     });
     stdout = out.stdout;
@@ -97499,8 +97498,8 @@ app.get("/api/wallet/balance", async (req, res) => {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch live wallet balance" });
   }
 });
-var EXECUTIONS_STORE_PATH = import_path.default.resolve(__dirname, ".vektor-executions-by-user.json");
-var DRY_RUN_LEDGER_PATH = import_path.default.resolve(__dirname, ".vektor-dryrun-ledger-by-user.json");
+var EXECUTIONS_STORE_PATH = import_path.default.resolve(serverDir, ".vektor-executions-by-user.json");
+var DRY_RUN_LEDGER_PATH = import_path.default.resolve(serverDir, ".vektor-dryrun-ledger-by-user.json");
 var ALLOWED_EXEC_STATUSES = ["waiting", "confirmed", "dry_run", "failed"];
 var ALLOWED_FLASH_PROVIDERS = [
   "aave_v3",
@@ -97835,7 +97834,7 @@ app.delete("/api/executions/:id", requireFirebaseAuth, (req, res) => {
 async function startServer() {
   const httpServer = import_http2.default.createServer(app);
   if (process.env.NODE_ENV === "production") {
-    const distPath = import_path.default.resolve(__dirname, "dist");
+    const distPath = import_path.default.resolve(serverDir, "dist");
     app.use(import_express.default.static(distPath));
     app.get("*", (_req, res) => {
       res.sendFile(import_path.default.join(distPath, "index.html"));

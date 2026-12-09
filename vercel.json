@@ -14,8 +14,8 @@
   ],
   "routes": [
     {
-      "src": "^/api(?:/(.*))?$",
-      "dest": "/api/index.cjs"
+      "src": "/api/(.*)",
+      "dest": "/api/index"
     },
     {
       "handle": "filesystem"

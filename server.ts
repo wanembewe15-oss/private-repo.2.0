@@ -141,14 +141,10 @@ const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
-const __filename =
-  typeof globalThis.__filename === 'string'
-    ? globalThis.__filename
-    : fileURLToPath(import.meta.url);
-const __dirname =
-  typeof globalThis.__dirname === 'string'
-    ? globalThis.__dirname
-    : path.dirname(__filename);
+const serverDir =
+  typeof __dirname === 'string'
+    ? path.resolve(__dirname, '..')
+    : path.dirname(fileURLToPath(import.meta.url));
 
 const rawEnvPort = Number(process.env.PORT);
 const nginxPort = Number(process.env.NGINX_PORT);
@@ -159,7 +155,7 @@ const PORT =
 
 let firebaseAdminAuth: AdminAuth | null = null;
 try {
-  const fbConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  const fbConfigPath = path.resolve(serverDir, 'firebase-applet-config.json');
   if (fs.existsSync(fbConfigPath)) {
     const fbConfig = JSON.parse(fs.readFileSync(fbConfigPath, 'utf8')) as { projectId?: string };
     if (fbConfig.projectId) {
@@ -5346,7 +5342,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
 // ---------------- Stage 4: Contract Tests Runner ----------------
 
 async function runContractTestSuite(): Promise<ContractTestSuiteResult> {
-  const solPath = path.resolve(__dirname, 'contracts', 'FlashArbitrageExecutor.sol');
+  const solPath = path.resolve(serverDir, 'contracts', 'FlashArbitrageExecutor.sol');
   const soliditySource = fs.existsSync(solPath) ? fs.readFileSync(solPath, 'utf8') : '';
   const start = performance.now();
 
@@ -5354,7 +5350,7 @@ async function runContractTestSuite(): Promise<ContractTestSuiteResult> {
   let exitOk = true;
   try {
     const out = await execFileAsync('npx', ['tsx', '--test', 'tests/flashArbitrage.test.ts'], {
-      cwd: __dirname,
+      cwd: serverDir,
       timeout: 30_000,
     });
     stdout = out.stdout;
@@ -5557,8 +5553,8 @@ app.get('/api/wallet/balance', async (req, res) => {
   }
 });
 
-const EXECUTIONS_STORE_PATH = path.resolve(__dirname, '.vektor-executions-by-user.json');
-const DRY_RUN_LEDGER_PATH = path.resolve(__dirname, '.vektor-dryrun-ledger-by-user.json');
+const EXECUTIONS_STORE_PATH = path.resolve(serverDir, '.vektor-executions-by-user.json');
+const DRY_RUN_LEDGER_PATH = path.resolve(serverDir, '.vektor-dryrun-ledger-by-user.json');
 const ALLOWED_EXEC_STATUSES: ContractExecutionStatus[] = ['waiting', 'confirmed', 'dry_run', 'failed'];
 const ALLOWED_FLASH_PROVIDERS: FlashLoanProviderKey[] = [
   'aave_v3',
@@ -6035,7 +6031,7 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV === 'production') {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = path.resolve(serverDir, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
