@@ -781,6 +781,13 @@ async function jsonRpcCall(rpcUrl: string, method: string, params: unknown[] = [
   return payload.result;
 }
 
+function getRpcEndpointHostname(rpcUrls: string[]): string {
+  const firstSafeUrl = rpcUrls
+    .map((url) => isSafeExternalRpcUrl(url, ['https:']))
+    .find((url): url is string => url !== null);
+  return firstSafeUrl ? new URL(firstSafeUrl).hostname : 'unavailable';
+}
+
 async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<string, number>): Promise<ChainTelemetry> {
   const cfg = CHAIN_CONFIGS[chainKey];
   const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
@@ -848,7 +855,7 @@ async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<stri
       estFlashSwapGasUsd,
       rpcLatencyMs,
       rpcStatus: rpcLatencyMs > 1200 ? 'degraded' : 'healthy',
-      rpcEndpoint: new URL(cfg.rpcUrls[0]).hostname,
+      rpcEndpoint: getRpcEndpointHostname(cfg.rpcUrls),
       wsConnected: false,
       lastBlockAt: Date.now(),
       updatedAt: Date.now(),
@@ -877,7 +884,7 @@ async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<stri
     estFlashSwapGasUsd,
     rpcLatencyMs: 0,
     rpcStatus: 'offline',
-    rpcEndpoint: new URL(cfg.rpcUrls[0]).hostname,
+    rpcEndpoint: getRpcEndpointHostname(cfg.rpcUrls),
     wsConnected: false,
     lastBlockAt: undefined,
     updatedAt: Date.now(),
