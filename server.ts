@@ -568,7 +568,7 @@ const TESTNET_RPC_PATTERN = /(sepolia|goerli|holesky|amoy|mumbai|fuji|chapel|tes
 const envRpcWarnings: EnvRpcWarning[] = [];
 const privateRpcChains: ChainKey[] = [];
 const RPC_ENV_KEYS: Partial<Record<ChainKey, string[]>> = {
-  ethereum: ['SEPOLIA_RPC_URL', 'ETH_RPC_URL'],
+  ethereum: ['RPC_URL_SEPOLIA', 'SEPOLIA_RPC_URL', 'ETH_RPC_URL'],
   arbitrum: ['ARB_RPC_URL'],
   optimism: ['OP_RPC_URL'],
   base: ['BASE_RPC_URL'],
@@ -578,7 +578,8 @@ const RPC_ENV_KEYS: Partial<Record<ChainKey, string[]>> = {
 };
 
 for (const key of Object.keys(CHAIN_CONFIGS) as ChainKey[]) {
-  const envKeys = [...(RPC_ENV_KEYS[key] ?? []), `${key.toUpperCase()}_RPC_URL`, `RPC_URL_${key.toUpperCase()}`];
+  const rpcEnvKey = `RPC_URL_${key.toUpperCase()}`;
+  const envKeys = [rpcEnvKey, ...(RPC_ENV_KEYS[key] ?? []), `${key.toUpperCase()}_RPC_URL`];
   const configuredUrls = envKeys.flatMap((envKey) =>
     (process.env[envKey] ?? '')
       .split(',')
