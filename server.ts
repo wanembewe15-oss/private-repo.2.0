@@ -1475,6 +1475,16 @@ async function readExecutorOnChainDetails(
   }
 }
 
+for (const [chainKey, cfg] of Object.entries(CHAIN_CONFIGS)) {
+  const envVal = process.env[`RPC_URL_${chainKey.toUpperCase()}`];
+  if (envVal) {
+    const customUrls = envVal.split(",").map((u) => u.trim()).filter(Boolean);
+    if (customUrls.length > 0) {
+      cfg.rpcUrls = [...customUrls, ...cfg.rpcUrls.filter((u) => !customUrls.includes(u))];
+    }
+  }
+}
+
 async function quoteAndEncodeArbitrageLegs(params: {
   chainId: ChainKey;
   rpcUrls: string[];
