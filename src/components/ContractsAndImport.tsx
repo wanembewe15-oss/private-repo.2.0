@@ -104,7 +104,7 @@ interface IFlashArbitrageExecutor {
 const DEPLOY_CHAINS: Array<{ id: ChainKey; label: string; chainIdNum: number }> = [
   { id: 'arbitrum', label: 'Arbitrum One', chainIdNum: 42161 },
   { id: 'base', label: 'Base', chainIdNum: 8453 },
-  { id: 'ethereum', label: 'Ethereum Mainnet', chainIdNum: 1 },
+  { id: 'ethereum', label: 'Ethereum', chainIdNum: 1 },
   { id: 'optimism', label: 'Optimism', chainIdNum: 10 },
   { id: 'polygon', label: 'Polygon PoS', chainIdNum: 137 },
   { id: 'bsc', label: 'BNB Chain', chainIdNum: 56 },

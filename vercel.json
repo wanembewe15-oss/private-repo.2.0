@@ -8,13 +8,13 @@
       }
     },
     {
-      "src": "api/index.cjs",
+      "src": "api/index.js",
       "use": "@vercel/node"
     }
   ],
   "routes": [
     {
-      "src": "/api/(.*)",
+      "src": "^/api/(.*)$",
       "dest": "/api/index"
     },
     {

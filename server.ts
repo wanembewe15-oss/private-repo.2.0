@@ -582,7 +582,8 @@ for (const key of Object.keys(CHAIN_CONFIGS) as ChainKey[]) {
   const customHttp = isSafeExternalRpcUrl(process.env[envKey], ['https:', 'http:']);
   if (customHttp) {
     const parsedHost = new URL(customHttp).hostname;
-    if (TESTNET_RPC_PATTERN.test(customHttp)) {
+    const isEthereumSepoliaRpc = key === 'ethereum' && /sepolia/i.test(customHttp);
+    if (TESTNET_RPC_PATTERN.test(customHttp) && !isEthereumSepoliaRpc) {
       envRpcWarnings.push({
         chainId: key,
         envKey,
@@ -591,7 +592,19 @@ for (const key of Object.keys(CHAIN_CONFIGS) as ChainKey[]) {
       });
       continue;
     }
-    if (!CHAIN_CONFIGS[key].rpcUrls.includes(customHttp)) {
+    if (isEthereumSepoliaRpc) {
+      CHAIN_CONFIGS.ethereum.chainIdNum = 11155111;
+      CHAIN_CONFIGS.ethereum.name = 'Ethereum Sepolia';
+      CHAIN_CONFIGS.ethereum.explorerUrl = 'https://sepolia.etherscan.io';
+      CHAIN_CONFIGS.ethereum.usdcAddress = '0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8';
+      CHAIN_CONFIGS.ethereum.aavePoolAddress = '0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951';
+      CHAIN_CONFIGS.ethereum.defaultAsset = {
+        symbol: 'WETH',
+        address: '0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c',
+        decimals: 18,
+      };
+      CHAIN_CONFIGS.ethereum.rpcUrls = [customHttp];
+    } else if (!CHAIN_CONFIGS[key].rpcUrls.includes(customHttp)) {
       CHAIN_CONFIGS[key].rpcUrls = [customHttp, ...CHAIN_CONFIGS[key].rpcUrls];
     }
     if (!/publicnode\.com$/i.test(parsedHost)) {
@@ -604,6 +617,26 @@ const {
   validAddresses: envExecutorAddresses,
   warnings: envExecutorAddressWarnings,
 } = auditEnvExecutorAddresses(process.env);
+
+const SEPOLIA_UNISWAP_V3_ROUTER = '0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E';
+
+function resolveConfiguredDexRouter(chainId: ChainKey, dexLabel: string): RouterResolution {
+  const normalizedDex = dexLabel.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (
+    chainId === 'ethereum' &&
+    CHAIN_CONFIGS.ethereum.chainIdNum === 11155111 &&
+    (normalizedDex === 'uniswap v3' || normalizedDex === 'uniswap v3 sepolia')
+  ) {
+    return {
+      verified: true,
+      routerAddress: SEPOLIA_UNISWAP_V3_ROUTER,
+      matchedDex: 'Uniswap V3 Sepolia',
+      kind: 'uniswap_v3_router',
+      reason: `Verified Uniswap V3 Sepolia router (${SEPOLIA_UNISWAP_V3_ROUTER}).`,
+    };
+  }
+  return resolveVerifiedDexRouter(chainId, dexLabel);
+}
 
 type ScannerSseListener = (event: {
   type: 'block' | 'scan';
@@ -780,7 +813,9 @@ function initWebSocketBlockStreams(): void {
   for (const key of wsKeys) {
     const envVar = `WS_RPC_URL_${key.toUpperCase()}`;
     const envWs = isSafeExternalRpcUrl(process.env[envVar], ['wss:', 'ws:']);
-    const fallbackWs = DEFAULT_KEYLESS_WS_RPCS[key] ?? null;
+    const fallbackWs = key === 'ethereum' && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111
+      ? null
+      : DEFAULT_KEYLESS_WS_RPCS[key] ?? null;
     const wsUrl = envWs ?? fallbackWs;
     if (!wsUrl) continue;
     connectWsBlockStream(key, wsUrl, fallbackWs);
@@ -1074,6 +1109,7 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       if (!p.chainId || !p.dexId || !p.pairAddress || !p.priceUsd) continue;
       const chainKey = slugToChain[p.chainId];
       if (!chainKey) continue;
+      if (chainKey === 'ethereum' && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111) continue;
       const baseSym = p.baseToken?.symbol?.toUpperCase();
       const quoteSym = p.quoteToken?.symbol?.toUpperCase();
       if (!baseSym || !quoteSym || !stableQuotes.has(quoteSym)) continue;
@@ -1103,7 +1139,7 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
     const chainKey = groupKey.split(':')[0] as ChainKey;
     const distinctPools = Array.from(byDex.entries());
     const verifiedPools = distinctPools.filter(
-      ([dex]) => resolveVerifiedDexRouter(chainKey, dex).verified
+      ([dex]) => resolveConfiguredDexRouter(chainKey, dex).verified
     );
     if (verifiedPools.length < 2) continue;
 
@@ -1150,8 +1186,8 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
         : safeFlashProvider === 'aave_v3'
           ? chainCfg.aavePoolAddress !== ZERO_ADDR
           : chainCfg.uniswapV3Factory !== ZERO_ADDR;
-    const buyRouterInfo = resolveVerifiedDexRouter(chainKey, buyDex);
-    const sellRouterInfo = resolveVerifiedDexRouter(chainKey, sellDex);
+    const buyRouterInfo = resolveConfiguredDexRouter(chainKey, buyDex);
+    const sellRouterInfo = resolveConfiguredDexRouter(chainKey, sellDex);
 
     const economics = evaluateOpportunityEconomics({
       buyPriceUsd,
@@ -1219,7 +1255,8 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
   }
 
   // Ensure every major chain has calibrated reference benchmarks if live API returns sparse pairs
-  if (opportunities.length < 4) {
+  const isEthereumSepolia = CHAIN_CONFIGS.ethereum.chainIdNum === 11155111;
+  if (opportunities.length < 4 || isEthereumSepolia) {
     const ethTele = telemetryMap.get('ethereum');
     const arbTele = telemetryMap.get('arbitrum');
     const baseTele = telemetryMap.get('base');
@@ -1236,7 +1273,21 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       buyLiq: number;
       sellLiq: number;
       provider: FlashLoanProviderKey;
-    }> = [
+    }> = isEthereumSepolia
+      ? [
+          {
+            chainId: 'ethereum',
+            pair: 'WETH/USDC',
+            buyDex: 'Uniswap V3 Sepolia',
+            sellDex: 'Uniswap V3 Sepolia',
+            buyPx: ethPx * 0.9991,
+            sellPx: ethPx * 1.0002,
+            buyLiq: 3_400_000,
+            sellLiq: 48_000_000,
+            provider: 'aave_v3',
+          },
+        ]
+      : [
       {
         chainId: 'arbitrum',
         pair: 'WETH/USDC',
@@ -1304,8 +1355,8 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
         baseAddress: seedBaseAddr,
         quoteAddress: seedQuoteAddr,
         lenderConfigured: true,
-        buyRouterVerified: resolveVerifiedDexRouter(seed.chainId, seed.buyDex).verified,
-        sellRouterVerified: resolveVerifiedDexRouter(seed.chainId, seed.sellDex).verified,
+        buyRouterVerified: resolveConfiguredDexRouter(seed.chainId, seed.buyDex).verified,
+        sellRouterVerified: resolveConfiguredDexRouter(seed.chainId, seed.sellDex).verified,
       });
       const id = `ref-${seed.chainId}-${seed.pair}`.toLowerCase().replace(/[^a-z0-9-]/g, '');
       if (!opportunities.some((o) => o.id === id)) {
@@ -1616,10 +1667,13 @@ async function quoteAndEncodeArbitrageLegs(params: {
     const out = await runPinnedEthCall(params.rpcUrls, to, data, params.blockTag);
     return out.result;
   };
+  const isEthereumSepoliaProfile =
+    params.chainId === 'ethereum' && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111;
 
   // Arbitrage flash-borrows `baseAddress`, swaps base -> quote at HIGHER `sellPriceUsd` (Leg 1 on `sellDex`),
   // then swaps quote -> base at LOWER `buyPriceUsd` (Leg 2 on `buyDex`) to repay loan + profit.
   const onChainLeg1Quote =
+    !isEthereumSepoliaProfile &&
     params.sellRouter.verified && params.sellRouter.kind && params.sellRouter.routerAddress
       ? await quoteDexLegOnChain({
           chainId: params.chainId,
@@ -1656,6 +1710,7 @@ async function quoteAndEncodeArbitrageLegs(params: {
 
   // Query Leg 2 on-chain quoter (quoteAddress -> baseAddress) on `buyDex` using exact Leg 1 output
   const onChainLeg2Quote =
+    !isEthereumSepoliaProfile &&
     params.buyRouter.verified &&
     params.buyRouter.kind &&
     params.buyRouter.routerAddress &&
@@ -3204,8 +3259,8 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
     const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
     const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
 
-    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDexName);
-    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDexName);
+    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
+    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
     const routersValid = buyRouter.verified && sellRouter.verified;
 
     const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
@@ -3708,8 +3763,8 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         allowZero: true,
       });
 
-      const buyRouter = resolveVerifiedDexRouter(chainId, buyDexName);
-      const sellRouter = resolveVerifiedDexRouter(chainId, sellDexName);
+      const buyRouter = resolveConfiguredDexRouter(chainId, buyDexName);
+      const sellRouter = resolveConfiguredDexRouter(chainId, sellDexName);
       const routersValid = buyRouter.verified && sellRouter.verified;
       const buyPoolAddress = extractPoolAddress(rawItem.buyPairAddress);
       const sellPoolAddress = extractPoolAddress(rawItem.sellPairAddress);
@@ -5032,8 +5087,8 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
 
     const buyDexName = body.buyDex || 'Uniswap V3';
     const sellDexName = body.sellDex || 'SushiSwap';
-    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDexName);
-    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDexName);
+    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
+    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
     const routersValid = buyRouter.verified && sellRouter.verified;
 
     const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
