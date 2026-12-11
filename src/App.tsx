@@ -324,10 +324,14 @@ export default function App() {
   }, []);
 
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
-  const [forkSimInitialLoan, setForkSimInitialLoan] = useState<{
-    amountToken: number;
-    assetSymbol: string;
-    assetPriceUsd: number;
+  const [forkSimPrefill, setForkSimPrefill] = useState<{
+    chainId: ChainKey;
+    baseAsset: string;
+    baseAssetAddress: string;
+    baseAssetDecimals?: number;
+    quoteAsset: string;
+    optimalLoanUsd: number;
+    assetPriceUsd: number | null;
   } | null>(null);
   const [gasUnits, setGasUnits] = useState<number>(() => {
     try {
@@ -2064,24 +2068,26 @@ export default function App() {
               cooldownStartedAt={consecutiveLiveReverts.cooldownStartedAt}
               onSimulate={(opportunity, optimalLoanUsd) => {
                 setSelectedOpportunityId(opportunity.id);
-                const assetSymbol = opportunity.baseSymbol.toUpperCase();
+                const baseAsset = opportunity.baseSymbol.trim();
                 const assetPriceUsd =
                   Number.isFinite(opportunity.buyPriceUsd) && opportunity.buyPriceUsd > 0
                     ? opportunity.buyPriceUsd
                     : Number.isFinite(opportunity.sellPriceUsd) && opportunity.sellPriceUsd > 0
                       ? opportunity.sellPriceUsd
-                      : ['USDC', 'USDT'].includes(assetSymbol)
+                      : ['USDC', 'USDT'].includes(baseAsset.toUpperCase())
                         ? 1
                         : null;
-                setForkSimInitialLoan(
-                  assetPriceUsd === null
-                    ? null
-                    : {
-                        amountToken: Number((optimalLoanUsd / assetPriceUsd).toFixed(4)),
-                        assetSymbol,
-                        assetPriceUsd,
-                      }
-                );
+                setForkSimPrefill({
+                  chainId: opportunity.chainId,
+                  baseAsset,
+                  baseAssetAddress: opportunity.baseAddress,
+                  ...(opportunity.baseDecimals !== undefined
+                    ? { baseAssetDecimals: opportunity.baseDecimals }
+                    : {}),
+                  quoteAsset: opportunity.quoteSymbol,
+                  optimalLoanUsd,
+                  assetPriceUsd,
+                });
                 setActiveTab('fork_sim');
               }}
             />
@@ -2150,7 +2156,7 @@ export default function App() {
             onQueueExecution={handleCreateExecution}
             liveExecutionEnabled={effectiveLiveMode}
             executionMode={modeResolution.mode}
-            initialLoanToken={forkSimInitialLoan}
+            prefill={forkSimPrefill}
             customPrivateRpcUrls={customPrivateRpcUrls}
             mevProtectionDefault={mevProtectionDefault}
             isAuthenticated={Boolean(authUser)}

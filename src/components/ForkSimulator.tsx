@@ -18,6 +18,70 @@ import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
 import { resolveMevRoute } from '../utils/mevRouter.ts';
 import type { MevProtectionMode } from '../types/arbitrage.ts';
+import { CANONICAL_TOKENS } from '../lib/tokenDecimals.ts';
+
+const CUSTOM_ASSET = '__custom__';
+const APPROXIMATE_ASSET_PRICES_USD: Record<string, number> = {
+  WETH: 3_170,
+  WBTC: 95_000,
+  USDC: 1,
+  USDT: 1,
+  ARB: 0.75,
+  wstETH: 3_300,
+  cbBTC: 95_000,
+  AERO: 0.7,
+};
+const ASSET_ORDER = ['WETH', 'USDC', 'USDT', 'WBTC', 'ARB', 'wstETH', 'cbBTC', 'AERO'];
+const CHAIN_SPECIFIC_ASSETS: Partial<
+  Record<ChainKey, Array<{ symbol: string; address: string; decimals: number }>>
+> = {
+  arbitrum: [
+    { symbol: 'wstETH', address: '0x5979D7b546E38E414F7E9822514be443A4800529', decimals: 18 },
+  ],
+  base: [
+    { symbol: 'cbBTC', address: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf', decimals: 8 },
+    { symbol: 'AERO', address: '0x940181a94A35A4569E4529A3CDfB74e38FD98631', decimals: 18 },
+  ],
+};
+
+interface LoanAssetOption {
+  symbol: string;
+  address: string;
+  decimals: number;
+  approximatePriceUsd: number;
+}
+
+function getLoanAssetOptions(chainId: ChainKey): LoanAssetOption[] {
+  const canonicalOptions = Object.entries(CANONICAL_TOKENS[chainId] ?? [])
+    .filter(([, token]) => token.symbol in APPROXIMATE_ASSET_PRICES_USD)
+    .map(([address, token]) => ({
+      symbol: token.symbol,
+      address,
+      decimals: token.decimals,
+      approximatePriceUsd: APPROXIMATE_ASSET_PRICES_USD[token.symbol],
+    }));
+  const chainSpecificOptions = (CHAIN_SPECIFIC_ASSETS[chainId] ?? []).map((token) => ({
+    ...token,
+    approximatePriceUsd: APPROXIMATE_ASSET_PRICES_USD[token.symbol],
+  }));
+  const bySymbol = new Map(
+    [...canonicalOptions, ...chainSpecificOptions].map((token) => [token.symbol, token])
+  );
+  return ASSET_ORDER.flatMap((symbol) => {
+    const token = bySymbol.get(symbol);
+    return token ? [token] : [];
+  });
+}
+
+interface ForkSimulatorPrefill {
+  chainId: ChainKey;
+  baseAsset: string;
+  baseAssetAddress: string;
+  baseAssetDecimals?: number;
+  quoteAsset: string;
+  optimalLoanUsd: number;
+  assetPriceUsd: number | null;
+}
 
 interface ForkSimulatorProps {
   executorAddress: string;
@@ -32,11 +96,7 @@ interface ForkSimulatorProps {
   executionMode?: 'simulation' | 'live';
   isAuthenticated?: boolean;
   onRequestAuth?: () => void;
-  initialLoanToken?: {
-    amountToken: number;
-    assetSymbol: string;
-    assetPriceUsd: number;
-  } | null;
+  prefill?: ForkSimulatorPrefill | null;
   customPrivateRpcUrls: Partial<Record<ChainKey, string>>;
   mevProtectionDefault: MevProtectionMode;
 }
@@ -52,18 +112,32 @@ export function ForkSimulator({
   executionMode = 'simulation',
   isAuthenticated = true,
   onRequestAuth,
-  initialLoanToken = null,
+  prefill = null,
   customPrivateRpcUrls,
   mevProtectionDefault,
 }: ForkSimulatorProps) {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
   const [lender, setLender] = useState<'aave_v3' | 'balancer_v2' | 'uniswap_v3'>('balancer_v2');
-  const [assetAddress, setAssetAddress] = useState<string>('');
-  const [assetSymbol, setAssetSymbol] = useState<string>('');
-  const [assetDecimalsInput, setAssetDecimalsInput] = useState<string>('');
-  const [borrowUsd, setBorrowUsd] = useState<number>(20000);
-  const [loanAssetPriceUsd, setLoanAssetPriceUsd] = useState<number | null>(null);
-  const [loanAmountTokenInput, setLoanAmountTokenInput] = useState<string>('');
+  const [assetAddress, setAssetAddress] = useState<string>('0x82af49447d8a07e3bd95bd0d56f35241523fbab1');
+  const [assetSymbol, setAssetSymbol] = useState<string>('WETH');
+  const [assetDecimalsInput, setAssetDecimalsInput] = useState<string>('18');
+  const [selectedAsset, setSelectedAsset] = useState<string>('WETH');
+  const [prefillBaseAsset, setPrefillBaseAsset] = useState<string | null>(null);
+  const [prefillChainId, setPrefillChainId] = useState<ChainKey | null>(null);
+  const [prefillAssetPriceUsd, setPrefillAssetPriceUsd] = useState<number | null>(null);
+  const [quoteAssetSymbol, setQuoteAssetSymbol] = useState('USDC');
+  const [isCustomOverride, setIsCustomOverride] = useState(false);
+  const defaultLoanAssetPriceUsd = APPROXIMATE_ASSET_PRICES_USD.WETH;
+  const defaultLoanTokenAmount = Number((20_000 / defaultLoanAssetPriceUsd).toFixed(4));
+  const [borrowUsd, setBorrowUsd] = useState<number>(
+    defaultLoanTokenAmount * defaultLoanAssetPriceUsd
+  );
+  const [loanAssetPriceUsd, setLoanAssetPriceUsd] = useState<number | null>(
+    defaultLoanAssetPriceUsd
+  );
+  const [loanAmountTokenInput, setLoanAmountTokenInput] = useState<string>(
+    String(defaultLoanTokenAmount)
+  );
   const [buyDex, setBuyDex] = useState<string>('Camelot V3');
   const [sellDex, setSellDex] = useState<string>('Uniswap V3');
   const [buyPriceUsd, setBuyPriceUsd] = useState<number>(3170.0);
@@ -86,20 +160,97 @@ export function ForkSimulator({
   );
   const decodedCustomHex = rawHexInput.trim() ? decodeEvmRevertData(rawHexInput.trim()) : null;
 
-  useEffect(() => {
-    if (
-      initialLoanToken &&
-      Number.isFinite(initialLoanToken.amountToken) &&
-      initialLoanToken.amountToken >= 0 &&
-      Number.isFinite(initialLoanToken.assetPriceUsd) &&
-      initialLoanToken.assetPriceUsd > 0
-    ) {
-      setAssetSymbol(initialLoanToken.assetSymbol);
-      setLoanAssetPriceUsd(initialLoanToken.assetPriceUsd);
-      setLoanAmountTokenInput(String(initialLoanToken.amountToken));
-      setBorrowUsd(initialLoanToken.amountToken * initialLoanToken.assetPriceUsd);
+  const selectLoanAsset = (
+    symbol: string,
+    targetChainId = chainId,
+    isManualSelection = true
+  ) => {
+    if (symbol === CUSTOM_ASSET) {
+      setSelectedAsset(CUSTOM_ASSET);
+      setAssetAddress('');
+      setAssetSymbol('');
+      setAssetDecimalsInput('');
+      setLoanAssetPriceUsd(null);
+      setLoanAmountTokenInput('');
+      if (isManualSelection) setIsCustomOverride(true);
+      return;
     }
-  }, [initialLoanToken]);
+
+    const asset = getLoanAssetOptions(targetChainId).find((option) => option.symbol === symbol);
+    if (!asset) return;
+
+    const priceUsd =
+      symbol === prefillBaseAsset &&
+      targetChainId === prefillChainId &&
+      prefillAssetPriceUsd !== null
+        ? prefillAssetPriceUsd
+        : symbol === assetSymbol && loanAssetPriceUsd
+          ? loanAssetPriceUsd
+          : asset.approximatePriceUsd;
+    const loanAmount = Number((borrowUsd / priceUsd).toFixed(4));
+    setSelectedAsset(asset.symbol);
+    setAssetAddress(asset.address);
+    setAssetSymbol(asset.symbol);
+    setAssetDecimalsInput(String(asset.decimals));
+    setLoanAssetPriceUsd(priceUsd);
+    setLoanAmountTokenInput(String(loanAmount));
+    setBorrowUsd(loanAmount * priceUsd);
+    if (isManualSelection) {
+      setIsCustomOverride(
+        targetChainId !== prefillChainId || asset.symbol !== prefillBaseAsset
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (!prefill) return;
+
+    const requestedBaseAsset = prefill.baseAsset.trim();
+    const tokenOption = getLoanAssetOptions(prefill.chainId).find(
+      (option) => option.symbol.toLowerCase() === requestedBaseAsset.toLowerCase()
+    );
+    const baseAsset = tokenOption?.symbol ?? requestedBaseAsset;
+    const suppliedAddress = /^0x[0-9a-fA-F]{40}$/.test(prefill.baseAssetAddress)
+      ? prefill.baseAssetAddress
+      : '';
+    const tokenPriceUsd =
+      Number.isFinite(prefill.assetPriceUsd) && (prefill.assetPriceUsd ?? 0) > 0
+        ? prefill.assetPriceUsd
+        : tokenOption?.approximatePriceUsd ?? null;
+
+    setChainId(prefill.chainId);
+    setSelectedAsset(baseAsset || CUSTOM_ASSET);
+    setPrefillBaseAsset(baseAsset || null);
+    setPrefillChainId(prefill.chainId);
+    setPrefillAssetPriceUsd(tokenPriceUsd);
+    setQuoteAssetSymbol(prefill.quoteAsset || 'USDC');
+    setIsCustomOverride(false);
+    setAssetSymbol(baseAsset);
+    setAssetAddress(suppliedAddress || tokenOption?.address || '');
+    setAssetDecimalsInput(
+      prefill.baseAssetDecimals !== undefined
+        ? String(prefill.baseAssetDecimals)
+        : tokenOption
+          ? String(tokenOption.decimals)
+          : ''
+    );
+
+    if (
+      tokenPriceUsd !== null &&
+      tokenPriceUsd > 0 &&
+      Number.isFinite(prefill.optimalLoanUsd) &&
+      prefill.optimalLoanUsd >= 0
+    ) {
+      const loanAmount = Number((prefill.optimalLoanUsd / tokenPriceUsd).toFixed(4));
+      setLoanAssetPriceUsd(tokenPriceUsd);
+      setLoanAmountTokenInput(String(loanAmount));
+      setBorrowUsd(loanAmount * tokenPriceUsd);
+    } else {
+      setLoanAssetPriceUsd(null);
+      setLoanAmountTokenInput('');
+      setBorrowUsd(prefill.optimalLoanUsd);
+    }
+  }, [prefill]);
 
   const activeExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
   const mevRoute = resolveMevRoute(chainId, customPrivateRpcUrls, mevProtectionDefault);
@@ -182,7 +333,7 @@ export function ForkSimulator({
         <aside className="h-fit rounded-md border border-slate-800 bg-[#0F1622] p-3">
           <div className="mb-3 flex items-center gap-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">
             <span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/15 text-cyan-300">⌁</span>
-            <div><span className="block text-slate-300">Prefilled from feed</span><span className="text-[9px] text-slate-500">WETH/USDC · {buyDex} &rarr; {sellDex}</span></div>
+            <div><span className="block text-slate-300">{isCustomOverride ? 'Custom override' : prefill ? 'Prefilled from feed' : 'Default asset'}</span><span className="text-[9px] text-slate-500">{assetSymbol || 'Custom ERC-20'}/{quoteAssetSymbol} · {buyDex} &rarr; {sellDex}</span></div>
           </div>
           <label className="block text-[9px] text-slate-500">Fault scenario</label>
           <div className="mt-1 grid grid-cols-2 gap-1.5">
@@ -191,7 +342,17 @@ export function ForkSimulator({
             ))}
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Network<select value={chainId} onChange={(event) => setChainId(event.target.value as ChainKey)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="avalanche">Avalanche</option></select></label>
+            <label className="text-[9px] text-slate-500">Network<select value={chainId} onChange={(event) => {
+              const nextChainId = event.target.value as ChainKey;
+              setChainId(nextChainId);
+              const assets = getLoanAssetOptions(nextChainId);
+              const nextAsset = assets.find((asset) => asset.symbol === selectedAsset) ?? assets[0];
+              if (nextAsset) {
+                selectLoanAsset(nextAsset.symbol, nextChainId);
+              } else {
+                selectLoanAsset(CUSTOM_ASSET, nextChainId);
+              }
+            }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="avalanche">Avalanche</option></select></label>
             <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="balancer_v2">Balancer V2 Vault</option><option value="aave_v3">Aave V3 Pool</option><option value="uniswap_v3">Uniswap V3 Flash</option></select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
@@ -219,11 +380,90 @@ export function ForkSimulator({
                   }}
                   className="min-w-0 flex-1 bg-transparent outline-none"
                 />
-                <span className="ml-2 shrink-0 text-slate-500">{loanAssetPriceUsd ? assetSymbol : 'USD'}</span>
+                <select
+                  aria-label="Borrowed asset"
+                  value={selectedAsset}
+                  onChange={(event) => selectLoanAsset(event.target.value)}
+                  className="ml-2 max-w-[105px] shrink-0 bg-transparent text-slate-300 outline-none"
+                  title={loanAssetPriceUsd ? `Conversion price: $${loanAssetPriceUsd.toLocaleString()} per ${assetSymbol}` : 'Loan amount shown in USD until a token price is available'}
+                >
+                  {selectedAsset !== CUSTOM_ASSET &&
+                    !getLoanAssetOptions(chainId).some((asset) => asset.symbol === selectedAsset) && (
+                      <option value={selectedAsset}>{selectedAsset}</option>
+                    )}
+                  {getLoanAssetOptions(chainId).map((asset) => (
+                    <option key={asset.symbol} value={asset.symbol}>{asset.symbol}</option>
+                  ))}
+                  <option value={CUSTOM_ASSET}>Custom ERC-20...</option>
+                </select>
               </span>
             </label>
             <label className="text-[9px] text-slate-500">Max slippage (bps)<input type="number" value={slippageBps} onChange={(event) => setSlippageBps(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
           </div>
+          {selectedAsset === CUSTOM_ASSET && (
+            <details open className="mt-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">
+              <summary className="cursor-pointer text-[9px] text-slate-400">Advanced custom token</summary>
+              <label className="mt-2 block text-[9px] text-slate-500">
+                Token address
+                <input
+                  type="text"
+                  value={assetAddress}
+                  onChange={(event) => {
+                    const address = event.target.value;
+                    const knownAsset = getLoanAssetOptions(chainId).find(
+                      (asset) => asset.address.toLowerCase() === address.trim().toLowerCase()
+                    );
+                    if (knownAsset) {
+                      selectLoanAsset(knownAsset.symbol);
+                    } else {
+                      setAssetAddress(address);
+                      setAssetSymbol('');
+                      setAssetDecimalsInput('');
+                      setLoanAssetPriceUsd(null);
+                      setLoanAmountTokenInput('');
+                      setIsCustomOverride(true);
+                    }
+                  }}
+                  placeholder="0x..."
+                  className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 font-mono text-slate-300"
+                />
+              </label>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <label className="text-[9px] text-slate-500">
+                  Token symbol
+                  <input
+                    type="text"
+                    value={assetSymbol}
+                    onChange={(event) => {
+                      const symbol = event.target.value;
+                      const knownAsset = getLoanAssetOptions(chainId).find(
+                        (asset) => asset.symbol.toLowerCase() === symbol.trim().toLowerCase()
+                      );
+                      if (knownAsset) {
+                        selectLoanAsset(knownAsset.symbol);
+                      } else {
+                        setAssetSymbol(symbol);
+                        setSelectedAsset(CUSTOM_ASSET);
+                        setIsCustomOverride(true);
+                      }
+                    }}
+                    className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"
+                  />
+                </label>
+                <label className="text-[9px] text-slate-500">
+                  Decimals
+                  <input
+                    type="number"
+                    min={0}
+                    max={36}
+                    value={assetDecimalsInput}
+                    onChange={(event) => setAssetDecimalsInput(event.target.value)}
+                    className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"
+                  />
+                </label>
+              </div>
+            </details>
+          )}
           <input value={buyCalldataOverride} onChange={(event) => setBuyCalldataOverride(event.target.value)} placeholder="Advanced: token, executor, custom calldata" className="mt-2 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[9px] text-slate-300 placeholder:text-slate-600" />
           <div title={mevRoute.warning ?? mevRoute.endpointUrl} className={`mt-2 rounded border px-2 py-1.5 text-[9px] ${mevRoute.protected ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-300' : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-300'}`}>
             <span className="text-slate-500">MEV route · </span>
