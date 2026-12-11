@@ -94,8 +94,10 @@ interface ForkSimulatorPrefill {
   quoteAsset: string;
   optimalLoanUsd: number;
   assetPriceUsd: number | null;
-  buyDex: string;
-  sellDex: string;
+  loanAmountToken?: number;
+  lender?: 'aave_v3' | 'balancer_v2' | 'uniswap_v3';
+  buyDex?: string;
+  sellDex?: string;
 }
 
 interface ForkSimulatorProps {
@@ -241,8 +243,9 @@ export function ForkSimulator({
     setQuoteAssetSymbol(prefill.quoteAsset || 'USDC');
     setIsCustomOverride(false);
     setAssetSymbol(baseAsset);
-    setBuyDex(prefill.buyDex);
-    setSellDex(prefill.sellDex);
+    if (prefill.lender) setLender(prefill.lender);
+    setBuyDex(prefill.buyDex ?? getDexOptions(prefill.chainId)[0]);
+    setSellDex(prefill.sellDex ?? getDexOptions(prefill.chainId)[1] ?? getDexOptions(prefill.chainId)[0]);
     setAssetAddress(suppliedAddress || tokenOption?.address || '');
     setAssetDecimalsInput(
       prefill.baseAssetDecimals !== undefined
@@ -258,7 +261,12 @@ export function ForkSimulator({
       Number.isFinite(prefill.optimalLoanUsd) &&
       prefill.optimalLoanUsd >= 0
     ) {
-      const loanAmount = Number((prefill.optimalLoanUsd / tokenPriceUsd).toFixed(4));
+      const loanAmount =
+        prefill.loanAmountToken !== undefined &&
+        Number.isFinite(prefill.loanAmountToken) &&
+        prefill.loanAmountToken >= 0
+          ? prefill.loanAmountToken
+          : Number((prefill.optimalLoanUsd / tokenPriceUsd).toFixed(4));
       setLoanAssetPriceUsd(tokenPriceUsd);
       setLoanAmountTokenInput(String(loanAmount));
       setBorrowUsd(loanAmount * tokenPriceUsd);
@@ -272,13 +280,13 @@ export function ForkSimulator({
   const activeExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
   const buyDexOptions = [
     ...new Set([
-      ...(prefill?.chainId === chainId ? [prefill.buyDex] : []),
+      ...(prefill?.chainId === chainId && prefill.buyDex ? [prefill.buyDex] : []),
       ...getDexOptions(chainId),
     ]),
   ];
   const sellDexOptions = [
     ...new Set([
-      ...(prefill?.chainId === chainId ? [prefill.sellDex] : []),
+      ...(prefill?.chainId === chainId && prefill.sellDex ? [prefill.sellDex] : []),
       ...getDexOptions(chainId),
     ]),
   ];

@@ -332,6 +332,10 @@ export default function App() {
     quoteAsset: string;
     optimalLoanUsd: number;
     assetPriceUsd: number | null;
+    loanAmountToken?: number;
+    lender?: 'aave_v3' | 'balancer_v2' | 'uniswap_v3';
+    buyDex?: string;
+    sellDex?: string;
   } | null>(null);
   const [gasUnits, setGasUnits] = useState<number>(() => {
     try {
@@ -2087,6 +2091,8 @@ export default function App() {
                   quoteAsset: opportunity.quoteSymbol,
                   optimalLoanUsd,
                   assetPriceUsd,
+                  buyDex: opportunity.buyDex,
+                  sellDex: opportunity.sellDex,
                 });
                 setActiveTab('fork_sim');
               }}
@@ -2145,7 +2151,30 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'lenders' && <LenderVerifier />}
+        {activeTab === 'lenders' && (
+          <LenderVerifier
+            onSimulateWithLender={({ chainId, lender, asset, loanAmount }) => {
+              const provider =
+                lender === 'balancer'
+                  ? 'balancer_v2'
+                  : lender === 'aave'
+                    ? 'aave_v3'
+                    : 'uniswap_v3';
+              setForkSimPrefill({
+                chainId,
+                baseAsset: asset.symbol,
+                baseAssetAddress: asset.address,
+                baseAssetDecimals: asset.decimals,
+                quoteAsset: 'USDC',
+                optimalLoanUsd: loanAmount * asset.priceUsd,
+                assetPriceUsd: asset.priceUsd,
+                loanAmountToken: loanAmount,
+                lender: provider,
+              });
+              setActiveTab('fork_sim');
+            }}
+          />
+        )}
 
         {activeTab === 'fork_sim' && (
           <ForkSimulator
