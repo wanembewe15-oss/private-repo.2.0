@@ -93139,6 +93139,43 @@ function evaluateOpportunityEconomics(params) {
   };
 }
 
+// src/utils/backtestCostModel.ts
+var DEFAULT_BACKTEST_COST_MODEL = {
+  failedTxGasPct: 0,
+  competitionRatePct: 0,
+  latencyDriftBps: 0.6,
+  peakPriorityFeeMultiplier: 1.5
+};
+function normalizeBacktestCostModel(value) {
+  if (value === void 0 || value === null) return { ...DEFAULT_BACKTEST_COST_MODEL };
+  if (typeof value !== "object" || Array.isArray(value)) return null;
+  const model = value;
+  const normalized = {
+    failedTxGasPct: model.failedTxGasPct,
+    competitionRatePct: model.competitionRatePct,
+    latencyDriftBps: model.latencyDriftBps,
+    peakPriorityFeeMultiplier: model.peakPriorityFeeMultiplier
+  };
+  const values = Object.values(normalized);
+  if (!values.every((item) => typeof item === "number" && Number.isFinite(item))) return null;
+  const costModel = normalized;
+  if (costModel.failedTxGasPct < 0 || costModel.failedTxGasPct > 100 || costModel.competitionRatePct < 0 || costModel.competitionRatePct > 100 || costModel.latencyDriftBps < 0 || costModel.latencyDriftBps > 1e3 || costModel.peakPriorityFeeMultiplier < 1 || costModel.peakPriorityFeeMultiplier > 10) {
+    return null;
+  }
+  return costModel;
+}
+function calculateBacktestCostAdjustments(params) {
+  const { grossUsd, gasUsd, maxBorrowUsd, costModel } = params;
+  const priorityFeeShare = Math.min(1, Math.max(0, params.priorityFeeShare));
+  const adjustedGasUsd = gasUsd * (1 + priorityFeeShare * (costModel.peakPriorityFeeMultiplier - 1));
+  return {
+    adjustedGasUsd,
+    failedTxGasUsd: adjustedGasUsd * (costModel.failedTxGasPct / 100),
+    competitionCostUsd: Math.max(0, grossUsd) * (costModel.competitionRatePct / 100),
+    latencyDriftUsd: maxBorrowUsd * (costModel.latencyDriftBps / 1e4)
+  };
+}
+
 // server.ts
 var import_meta = {};
 var execFileAsync = (0, import_util.promisify)(import_child_process.execFile);
@@ -93735,10 +93772,11 @@ async function probeChainTelemetry(chainKey, nativePrices) {
   const start = performance.now();
   try {
     const provider = CHAIN_PROVIDERS[chainKey];
-    const [blockNumber, feeData] = await Promise.all([
-      provider.getBlockNumber(),
+    const [latestBlock, feeData] = await Promise.all([
+      provider.getBlock("latest"),
       provider.getFeeData()
     ]);
+    const blockNumber = latestBlock?.number ?? 0;
     const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
     const totalGasWei = Number(feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n);
     const priorityWei = Number(feeData.maxPriorityFeePerGas ?? 0n);
@@ -93777,6 +93815,7 @@ async function probeChainTelemetry(chainKey, nativePrices) {
       rpcEndpoint: getRpcEndpointHostname(cfg.rpcUrls),
       wsConnected: false,
       lastBlockAt: Date.now(),
+      latestBlockTimestamp: latestBlock ? latestBlock.timestamp * 1e3 : void 0,
       updatedAt: Date.now(),
       history: nextHistory
     };
@@ -96160,6 +96199,11 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
     const rawMaxSlippage = parseOptionalFiniteNumber(body.maxSlippageBps, 25);
     const rawGasCeiling = parseOptionalFiniteNumber(body.gasCeilingGwei, 35);
     const rawLatency = parseOptionalFiniteNumber(body.executionLatencyMs, 180);
+    const costModel = normalizeBacktestCostModel(body.costModel);
+    if (!costModel) {
+      res.status(400).json({ error: "Invalid backtest cost model parameters." });
+      return;
+    }
     if (!Number.isFinite(rawMaxBorrow) || rawMaxBorrow <= 0 || !Number.isFinite(rawMinNetProfit) || rawMinNetProfit < 0 || !Number.isFinite(rawMaxSlippage) || rawMaxSlippage < 0 || !Number.isFinite(rawGasCeiling) || rawGasCeiling <= 0 || !Number.isFinite(rawLatency) || rawLatency <= 0) {
       res.status(400).json({ error: "Invalid numeric backtest parameters." });
       return;
@@ -96239,6 +96283,14 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
           (chainTele?.estFlashSwapGasUsd ?? 0.6) * (windowGasGwei / Math.max(measuredGasGwei, 1e-3))
         ).toFixed(2)
       );
+      const priorityFeeShare = chainTele && chainTele.totalGasGwei > 0 ? chainTele.priorityFeeGwei / chainTele.totalGasGwei : 0.2;
+      const costAdjustments = calculateBacktestCostAdjustments({
+        grossUsd: maxBorrowUsd * grossSpreadBps / 1e4,
+        gasUsd,
+        maxBorrowUsd,
+        priorityFeeShare,
+        costModel
+      });
       const flashFeeUsd = Number(
         (maxBorrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider] / 1e4).toFixed(2)
       );
@@ -96246,12 +96298,14 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
       const simulatedSlippageBps = Math.min(maxSlippageBps + 12, 7 + absReturnPct * 420);
       const slippageUsd = Number((maxBorrowUsd * simulatedSlippageBps / 1e4).toFixed(2));
       const grossUsd = maxBorrowUsd * grossSpreadBps / 1e4;
-      const netProfitUsd = Number((grossUsd - flashFeeUsd - dexFeeUsd - slippageUsd - gasUsd).toFixed(2));
+      const netProfitUsd = Number(
+        (grossUsd - flashFeeUsd - dexFeeUsd - slippageUsd - costAdjustments.adjustedGasUsd - costAdjustments.failedTxGasUsd - costAdjustments.competitionCostUsd - costAdjustments.latencyDriftUsd).toFixed(2)
+      );
       const raceThresholdMs = chainId === "ethereum" ? 650 : 280;
       const simulatedWindowMs = raceThresholdMs + i2 * 73 % 340;
       let outcome = "filled";
       let realizedNet = netProfitUsd;
-      let realizedGas = gasUsd;
+      let realizedGas = costAdjustments.adjustedGasUsd;
       if (windowGasGwei > gasCeilingGwei) {
         outcome = "skipped_gas";
         skippedByGas++;
@@ -96264,10 +96318,10 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
         realizedGas = 0;
       } else if (simulatedSlippageBps > maxSlippageBps) {
         outcome = "reverted_slippage";
-        realizedNet = Number((-gasUsd).toFixed(2));
-        totalLossesUsd += gasUsd;
+        realizedNet = Number((-costAdjustments.adjustedGasUsd).toFixed(2));
+        totalLossesUsd += costAdjustments.adjustedGasUsd;
         cumulativeNetUsd += realizedNet;
-        cumulativeGasUsd += gasUsd;
+        cumulativeGasUsd += costAdjustments.adjustedGasUsd;
       } else if (netProfitUsd >= minNetProfitUsd) {
         outcome = "filled";
         filledTrades++;
@@ -96275,7 +96329,8 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
         totalWinsUsd += netProfitUsd;
         cumulativeNetUsd += netProfitUsd;
         cumulativeGrossUsd += grossUsd;
-        cumulativeGasUsd += gasUsd;
+        realizedGas += costAdjustments.failedTxGasUsd;
+        cumulativeGasUsd += realizedGas;
         cumulativeFlashFeesUsd += flashFeeUsd;
       } else {
         outcome = "skipped_gas";
@@ -96335,7 +96390,8 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
         maxSlippageBps,
         gasCeilingGwei,
         executionLatencyMs,
-        flashLoanProvider
+        flashLoanProvider,
+        costModel
       },
       dataSource,
       totalNetProfitUsd: Number(cumulativeNetUsd.toFixed(2)),
@@ -96357,6 +96413,162 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Backtest engine error" });
+  }
+});
+app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) => {
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    res.status(400).json({ error: "Receipt payload must be an object." });
+    return;
+  }
+  const receiptType = body.type;
+  const chainId = Number(body.chainId);
+  const chain = Object.values(CHAIN_CONFIGS).find((item) => item.chainIdNum === chainId);
+  const asset = body.asset;
+  const rawAmount = typeof body.amount === "string" ? body.amount.trim() : typeof body.amount === "number" && Number.isFinite(body.amount) ? String(body.amount) : "";
+  const amountValue = Number(rawAmount);
+  const usdValue = body.usdValue;
+  const walletAddress = typeof body.walletAddress === "string" ? body.walletAddress.trim() : "";
+  const executorAddress = typeof body.executorAddress === "string" ? body.executorAddress.trim() : "";
+  const txHash = typeof body.txHash === "string" ? body.txHash.trim() : "";
+  const timestamp = Number(body.timestamp);
+  if (receiptType !== "withdrawal" && receiptType !== "deposit" || typeof body.chainName !== "string" || !chain || asset !== "ETH" && asset !== "USDC" || !/^\d+(?:\.\d+)?$/.test(rawAmount) || !Number.isFinite(amountValue) || amountValue <= 0 || typeof usdValue !== "number" || !Number.isFinite(usdValue) || usdValue < 0 || !ethers_exports.isAddress(walletAddress) || isZeroOrBurnAddress(walletAddress) || executorAddress.length > 0 && (!ethers_exports.isAddress(executorAddress) || isZeroOrBurnAddress(executorAddress)) || receiptType === "withdrawal" && !executorAddress || txHash.length > 0 && !/^0x[0-9a-fA-F]{64}$/.test(txHash) || receiptType === "withdrawal" && !txHash || !Number.isFinite(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) {
+    res.status(400).json({ error: "Invalid transaction receipt details." });
+    return;
+  }
+  if (body.recipientEmail !== void 0 && body.recipientEmail !== null && typeof body.recipientEmail !== "string") {
+    res.status(400).json({ error: "Invalid recipient email." });
+    return;
+  }
+  const recipientEmail = (typeof body.recipientEmail === "string" ? body.recipientEmail.trim() : "") || process.env.ALERT_EMAIL?.trim() || "";
+  if (!recipientEmail || recipientEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+    res.status(400).json({ error: "A valid recipient email is required." });
+    return;
+  }
+  const transactionDate = new Date(timestamp);
+  const transactionType = receiptType === "withdrawal" ? "Withdrawal / Profit Sweep" : "Deposit";
+  const chainName = chain.name;
+  const explorerBase = chain.explorerUrl.replace(/\/+$/, "");
+  const fallbackExplorerUrl = txHash ? `${explorerBase}/tx/${txHash}` : `${explorerBase}/address/${walletAddress}`;
+  let explorerUrl = fallbackExplorerUrl;
+  if (typeof body.explorerUrl === "string" && body.explorerUrl.trim()) {
+    try {
+      const requestedUrl = new URL(body.explorerUrl);
+      if (requestedUrl.protocol === "https:" && requestedUrl.host === new URL(chain.explorerUrl).host && (!txHash || requestedUrl.pathname.includes(txHash))) {
+        explorerUrl = requestedUrl.toString();
+      }
+    } catch {
+    }
+  }
+  const timestampCat = transactionDate.toLocaleString("en-GB", {
+    timeZone: "Africa/Lusaka",
+    hour12: false
+  });
+  const timestampUtc = transactionDate.toLocaleString("en-GB", {
+    timeZone: "UTC",
+    hour12: false
+  });
+  const fromLabel = executorAddress || "External wallet transfer (sender not identified)";
+  const txHashLabel = txHash || "Not available \u2014 detected from wallet balance change";
+  const receiptLog = {
+    type: receiptType,
+    chainName,
+    chainId,
+    asset,
+    amount: rawAmount,
+    usdValue,
+    executorAddress: executorAddress || null,
+    walletAddress,
+    txHash: txHash || null,
+    explorerUrl,
+    timestamp: transactionDate.toISOString()
+  };
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    console.info(
+      JSON.stringify({
+        event: "transaction_receipt_queued",
+        recipientConfigured: Boolean(recipientEmail),
+        receipt: receiptLog,
+        reason: "RESEND_API_KEY not configured"
+      })
+    );
+    res.json({
+      sent: false,
+      queued: true,
+      reason: "RESEND_API_KEY not configured"
+    });
+    return;
+  }
+  const escapeHtml = (value) => value.replace(/[&<>"']/g, (char) => {
+    const replacements = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    };
+    return replacements[char] ?? char;
+  });
+  const escapedExplorerUrl = escapeHtml(explorerUrl);
+  const html = `
+    <div style="margin:0;background:#090d16;padding:32px 16px;color:#cbd5e1;font-family:Arial,sans-serif">
+      <div style="max-width:560px;margin:0 auto;border:1px solid #1e293b;border-radius:12px;background:#0f1622;padding:24px">
+        <div style="color:#67e8f9;font-size:12px;font-weight:700;letter-spacing:2px">VEKTOR</div>
+        <h1 style="margin:12px 0 20px;color:#f8fafc;font-size:20px">${escapeHtml(transactionType)} receipt</h1>
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <tr><td style="padding:9px 0;color:#94a3b8">Network</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(chainName)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Transaction</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(txHashLabel)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Asset &amp; amount</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(asset)} ${escapeHtml(rawAmount)} \xB7 $${usdValue.toFixed(2)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">From executor</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(fromLabel)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">To wallet</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(walletAddress)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Time (CAT)</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(timestampCat)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Time (UTC)</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(timestampUtc)}</td></tr>
+        </table>
+        <a href="${escapedExplorerUrl}" style="display:inline-block;margin-top:18px;border-radius:7px;background:#22d3ee;padding:10px 14px;color:#082f49;text-decoration:none;font-size:13px;font-weight:700">View on block explorer</a>
+      </div>
+    </div>`;
+  const text = [
+    `Vektor ${transactionType} receipt`,
+    `Network: ${chainName}`,
+    `Transaction: ${txHashLabel}`,
+    `Asset & amount: ${asset} ${rawAmount} ($${usdValue.toFixed(2)})`,
+    `From executor: ${fromLabel}`,
+    `To wallet: ${walletAddress}`,
+    `Time (CAT): ${timestampCat}`,
+    `Time (UTC): ${timestampUtc}`,
+    `Block explorer: ${explorerUrl}`
+  ].join("\n");
+  try {
+    const resendResponse = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from: process.env.RESEND_FROM_EMAIL || "Vektor Alerts <onboarding@resend.dev>",
+        to: [recipientEmail],
+        subject: `Vektor ${transactionType} \xB7 ${chainName}`,
+        html,
+        text
+      })
+    });
+    if (!resendResponse.ok) {
+      console.error("[transaction-receipt] Resend delivery failed", {
+        status: resendResponse.status,
+        receipt: receiptLog
+      });
+      res.status(502).json({ sent: false, queued: false, reason: "Receipt email delivery failed" });
+      return;
+    }
+    res.json({ sent: true, queued: false, recipientEmail });
+  } catch (error) {
+    console.error(
+      "[transaction-receipt] Resend request failed",
+      error instanceof Error ? error.message : "Unknown email delivery error"
+    );
+    res.status(502).json({ sent: false, queued: false, reason: "Receipt email delivery failed" });
   }
 });
 app.post("/api/strategy/parse", requireFirebaseAuth, (req, res) => {
@@ -97327,11 +97539,15 @@ async function probeChainWalletBalance(chainKey, address, nativePrices) {
       ]);
       const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
       const blockNumber = Number.parseInt(blockHex, 16);
-      const nativeBalance = Number(ethers_exports.formatEther(BigInt(nativeWeiHex || "0x0")));
+      const nativeBalanceWei = BigInt(nativeWeiHex || "0x0");
+      const nativeBalance = Number(ethers_exports.formatEther(nativeBalanceWei));
       const nativeUsd = Number((nativeBalance * nativePriceUsd).toFixed(2));
+      let usdcBalanceRaw = "0";
       let usdcBalance = 0;
       try {
-        usdcBalance = Number(ethers_exports.formatUnits(BigInt(usdcRawHex || "0x0"), cfg.usdcDecimals));
+        const usdcUnits = BigInt(usdcRawHex || "0x0");
+        usdcBalanceRaw = usdcUnits.toString();
+        usdcBalance = Number(ethers_exports.formatUnits(usdcUnits, cfg.usdcDecimals));
       } catch {
         usdcBalance = 0;
       }
@@ -97343,9 +97559,12 @@ async function probeChainWalletBalance(chainKey, address, nativePrices) {
         shortName: cfg.shortName,
         nativeSymbol: cfg.nativeSymbol,
         nativeBalance: Number(nativeBalance.toFixed(6)),
+        nativeBalanceRaw: nativeBalanceWei.toString(),
         nativePriceUsd: Number(nativePriceUsd.toFixed(2)),
         nativeUsd,
         usdcBalance: Number(usdcBalance.toFixed(2)),
+        usdcBalanceRaw,
+        usdcDecimals: cfg.usdcDecimals,
         totalUsd,
         blockNumber: Number.isFinite(blockNumber) ? blockNumber : 0,
         rpcLatencyMs,

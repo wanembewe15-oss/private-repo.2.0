@@ -519,9 +519,12 @@ export interface ChainWalletBalance {
   shortName: string;
   nativeSymbol: string;
   nativeBalance: number;
+  nativeBalanceRaw?: string;
   nativePriceUsd: number;
   nativeUsd: number;
   usdcBalance: number;
+  usdcBalanceRaw?: string;
+  usdcDecimals?: number;
   totalUsd: number;
   blockNumber: number;
   rpcLatencyMs: number;

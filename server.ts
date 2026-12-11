@@ -4259,6 +4259,216 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
   }
 });
 
+app.post('/api/notifications/tx-receipt', requireFirebaseAuth, async (req, res) => {
+  const body = req.body as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    res.status(400).json({ error: 'Receipt payload must be an object.' });
+    return;
+  }
+
+  const receiptType = body.type;
+  const chainId = Number(body.chainId);
+  const chain = Object.values(CHAIN_CONFIGS).find((item) => item.chainIdNum === chainId);
+  const asset = body.asset;
+  const rawAmount =
+    typeof body.amount === 'string'
+      ? body.amount.trim()
+      : typeof body.amount === 'number' && Number.isFinite(body.amount)
+        ? String(body.amount)
+        : '';
+  const amountValue = Number(rawAmount);
+  const usdValue = body.usdValue;
+  const walletAddress = typeof body.walletAddress === 'string' ? body.walletAddress.trim() : '';
+  const executorAddress =
+    typeof body.executorAddress === 'string' ? body.executorAddress.trim() : '';
+  const txHash = typeof body.txHash === 'string' ? body.txHash.trim() : '';
+  const timestamp = Number(body.timestamp);
+
+  if (
+    (receiptType !== 'withdrawal' && receiptType !== 'deposit') ||
+    typeof body.chainName !== 'string' ||
+    !chain ||
+    (asset !== 'ETH' && asset !== 'USDC') ||
+    !/^\d+(?:\.\d+)?$/.test(rawAmount) ||
+    !Number.isFinite(amountValue) ||
+    amountValue <= 0 ||
+    typeof usdValue !== 'number' ||
+    !Number.isFinite(usdValue) ||
+    usdValue < 0 ||
+    !ethers.isAddress(walletAddress) ||
+    isZeroOrBurnAddress(walletAddress) ||
+    (executorAddress.length > 0 &&
+      (!ethers.isAddress(executorAddress) || isZeroOrBurnAddress(executorAddress))) ||
+    (receiptType === 'withdrawal' && !executorAddress) ||
+    (txHash.length > 0 && !/^0x[0-9a-fA-F]{64}$/.test(txHash)) ||
+    (receiptType === 'withdrawal' && !txHash) ||
+    !Number.isFinite(timestamp) ||
+    !Number.isFinite(new Date(timestamp).getTime())
+  ) {
+    res.status(400).json({ error: 'Invalid transaction receipt details.' });
+    return;
+  }
+
+  if (
+    body.recipientEmail !== undefined &&
+    body.recipientEmail !== null &&
+    typeof body.recipientEmail !== 'string'
+  ) {
+    res.status(400).json({ error: 'Invalid recipient email.' });
+    return;
+  }
+  const recipientEmail =
+    (typeof body.recipientEmail === 'string' ? body.recipientEmail.trim() : '') ||
+    process.env.ALERT_EMAIL?.trim() ||
+    '';
+  if (
+    !recipientEmail ||
+    recipientEmail.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)
+  ) {
+    res.status(400).json({ error: 'A valid recipient email is required.' });
+    return;
+  }
+
+  const transactionDate = new Date(timestamp);
+  const transactionType =
+    receiptType === 'withdrawal' ? 'Withdrawal / Profit Sweep' : 'Deposit';
+  const chainName = chain.name;
+  const explorerBase = chain.explorerUrl.replace(/\/+$/, '');
+  const fallbackExplorerUrl = txHash
+    ? `${explorerBase}/tx/${txHash}`
+    : `${explorerBase}/address/${walletAddress}`;
+  let explorerUrl = fallbackExplorerUrl;
+  if (typeof body.explorerUrl === 'string' && body.explorerUrl.trim()) {
+    try {
+      const requestedUrl = new URL(body.explorerUrl);
+      if (
+        requestedUrl.protocol === 'https:' &&
+        requestedUrl.host === new URL(chain.explorerUrl).host &&
+        (!txHash || requestedUrl.pathname.includes(txHash))
+      ) {
+        explorerUrl = requestedUrl.toString();
+      }
+    } catch {
+      // Use the canonical chain explorer URL when the supplied URL is invalid.
+    }
+  }
+
+  const timestampCat = transactionDate.toLocaleString('en-GB', {
+    timeZone: 'Africa/Lusaka',
+    hour12: false,
+  });
+  const timestampUtc = transactionDate.toLocaleString('en-GB', {
+    timeZone: 'UTC',
+    hour12: false,
+  });
+  const fromLabel = executorAddress || 'External wallet transfer (sender not identified)';
+  const txHashLabel = txHash || 'Not available — detected from wallet balance change';
+  const receiptLog = {
+    type: receiptType,
+    chainName,
+    chainId,
+    asset,
+    amount: rawAmount,
+    usdValue,
+    executorAddress: executorAddress || null,
+    walletAddress,
+    txHash: txHash || null,
+    explorerUrl,
+    timestamp: transactionDate.toISOString(),
+  };
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    console.info(
+      JSON.stringify({
+        event: 'transaction_receipt_queued',
+        recipientConfigured: Boolean(recipientEmail),
+        receipt: receiptLog,
+        reason: 'RESEND_API_KEY not configured',
+      })
+    );
+    res.json({
+      sent: false,
+      queued: true,
+      reason: 'RESEND_API_KEY not configured',
+    });
+    return;
+  }
+
+  const escapeHtml = (value: string) =>
+    value.replace(/[&<>"']/g, (char) => {
+      const replacements: Record<string, string> = {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+      };
+      return replacements[char] ?? char;
+    });
+  const escapedExplorerUrl = escapeHtml(explorerUrl);
+  const html = `
+    <div style="margin:0;background:#090d16;padding:32px 16px;color:#cbd5e1;font-family:Arial,sans-serif">
+      <div style="max-width:560px;margin:0 auto;border:1px solid #1e293b;border-radius:12px;background:#0f1622;padding:24px">
+        <div style="color:#67e8f9;font-size:12px;font-weight:700;letter-spacing:2px">VEKTOR</div>
+        <h1 style="margin:12px 0 20px;color:#f8fafc;font-size:20px">${escapeHtml(transactionType)} receipt</h1>
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <tr><td style="padding:9px 0;color:#94a3b8">Network</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(chainName)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Transaction</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(txHashLabel)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Asset &amp; amount</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(asset)} ${escapeHtml(rawAmount)} · $${usdValue.toFixed(2)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">From executor</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(fromLabel)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">To wallet</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(walletAddress)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Time (CAT)</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(timestampCat)}</td></tr>
+          <tr><td style="padding:9px 0;color:#94a3b8">Time (UTC)</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(timestampUtc)}</td></tr>
+        </table>
+        <a href="${escapedExplorerUrl}" style="display:inline-block;margin-top:18px;border-radius:7px;background:#22d3ee;padding:10px 14px;color:#082f49;text-decoration:none;font-size:13px;font-weight:700">View on block explorer</a>
+      </div>
+    </div>`;
+  const text = [
+    `Vektor ${transactionType} receipt`,
+    `Network: ${chainName}`,
+    `Transaction: ${txHashLabel}`,
+    `Asset & amount: ${asset} ${rawAmount} ($${usdValue.toFixed(2)})`,
+    `From executor: ${fromLabel}`,
+    `To wallet: ${walletAddress}`,
+    `Time (CAT): ${timestampCat}`,
+    `Time (UTC): ${timestampUtc}`,
+    `Block explorer: ${explorerUrl}`,
+  ].join('\n');
+
+  try {
+    const resendResponse = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: process.env.RESEND_FROM_EMAIL || 'Vektor Alerts <onboarding@resend.dev>',
+        to: [recipientEmail],
+        subject: `Vektor ${transactionType} · ${chainName}`,
+        html,
+        text,
+      }),
+    });
+    if (!resendResponse.ok) {
+      console.error('[transaction-receipt] Resend delivery failed', {
+        status: resendResponse.status,
+        receipt: receiptLog,
+      });
+      res.status(502).json({ sent: false, queued: false, reason: 'Receipt email delivery failed' });
+      return;
+    }
+    res.json({ sent: true, queued: false, recipientEmail });
+  } catch (error) {
+    console.error(
+      '[transaction-receipt] Resend request failed',
+      error instanceof Error ? error.message : 'Unknown email delivery error'
+    );
+    res.status(502).json({ sent: false, queued: false, reason: 'Receipt email delivery failed' });
+  }
+});
+
 app.post('/api/strategy/parse', requireFirebaseAuth, (req, res) => {
   try {
     const body = req.body as { fileName?: unknown; content?: unknown };
@@ -5388,11 +5598,15 @@ async function probeChainWalletBalance(
       ]);
       const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
       const blockNumber = Number.parseInt(blockHex, 16);
-      const nativeBalance = Number(ethers.formatEther(BigInt(nativeWeiHex || '0x0')));
+      const nativeBalanceWei = BigInt(nativeWeiHex || '0x0');
+      const nativeBalance = Number(ethers.formatEther(nativeBalanceWei));
       const nativeUsd = Number((nativeBalance * nativePriceUsd).toFixed(2));
+      let usdcBalanceRaw = '0';
       let usdcBalance = 0;
       try {
-        usdcBalance = Number(ethers.formatUnits(BigInt(usdcRawHex || '0x0'), cfg.usdcDecimals));
+        const usdcUnits = BigInt(usdcRawHex || '0x0');
+        usdcBalanceRaw = usdcUnits.toString();
+        usdcBalance = Number(ethers.formatUnits(usdcUnits, cfg.usdcDecimals));
       } catch {
         usdcBalance = 0;
       }
@@ -5405,9 +5619,12 @@ async function probeChainWalletBalance(
         shortName: cfg.shortName,
         nativeSymbol: cfg.nativeSymbol,
         nativeBalance: Number(nativeBalance.toFixed(6)),
+        nativeBalanceRaw: nativeBalanceWei.toString(),
         nativePriceUsd: Number(nativePriceUsd.toFixed(2)),
         nativeUsd,
         usdcBalance: Number(usdcBalance.toFixed(2)),
+        usdcBalanceRaw,
+        usdcDecimals: cfg.usdcDecimals,
         totalUsd,
         blockNumber: Number.isFinite(blockNumber) ? blockNumber : 0,
         rpcLatencyMs,

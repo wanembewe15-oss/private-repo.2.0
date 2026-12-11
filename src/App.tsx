@@ -2183,6 +2183,7 @@ export default function App() {
             getExecutorAddress={getExecutorAddress}
             isLiveMode={effectiveLiveMode}
             emergencyPaused={emergencyPaused}
+            authUserEmail={authUser?.email ?? null}
             onDisconnect={() => {
               void disconnectActiveWallet();
               handleWalletDisconnected();

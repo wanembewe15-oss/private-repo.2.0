@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, ExternalLink, RefreshCw, Wallet } from 'lucide-react';
+import { ethers } from 'ethers';
 import type {
   ChainTelemetry,
   DryRunLedgerSummary,
@@ -7,7 +8,7 @@ import type {
   RealtimeWalletBalance,
 } from '../types/arbitrage.ts';
 import type { WalletState } from '../utils/wallet.ts';
-import { sweepExecutorProfit } from '../utils/wallet.ts';
+import { authFetch, sweepExecutorProfit } from '../utils/wallet.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { evaluateAutoSweep } from '../utils/autoSweepRule.ts';
 
@@ -20,8 +21,39 @@ interface Props {
   getExecutorAddress: (chainId: 'ethereum' | 'arbitrum' | 'base') => string;
   isLiveMode: boolean;
   emergencyPaused: boolean;
+  authUserEmail: string | null;
   onDisconnect: () => void;
   onConnect: () => void;
+}
+
+interface TransactionReceiptRequest {
+  type: 'withdrawal' | 'deposit';
+  chainName: string;
+  chainId: number;
+  asset: 'ETH' | 'USDC';
+  amount: string;
+  usdValue: number;
+  executorAddress: string;
+  walletAddress: string;
+  txHash: string;
+  explorerUrl: string;
+  recipientEmail: string | null;
+  timestamp: number;
+}
+
+interface TransactionReceiptResponse {
+  sent: boolean;
+  queued: boolean;
+  reason?: string;
+  recipientEmail?: string;
+}
+
+interface DepositBalanceSnapshot {
+  nativeBalance: number;
+  nativeBalanceRaw?: string;
+  usdcBalance: number;
+  usdcBalanceRaw?: string;
+  usdcDecimals?: number;
 }
 
 export function WalletFunds({
@@ -33,6 +65,7 @@ export function WalletFunds({
   getExecutorAddress,
   isLiveMode,
   emergencyPaused,
+  authUserEmail,
   onDisconnect,
   onConnect,
 }: Props) {
@@ -51,6 +84,17 @@ export function WalletFunds({
   const [executorBalanceError, setExecutorBalanceError] = useState<string | null>(null);
   const [autoSweepBusy, setAutoSweepBusy] = useState(false);
   const [autoSweepMessage, setAutoSweepMessage] = useState<string | null>(null);
+  const [receiptNotice, setReceiptNotice] = useState<{
+    kind: 'sent' | 'queued' | 'error';
+    message: string;
+  } | null>(null);
+  const depositSnapshotsRef = useRef<{
+    walletAddress: string | null;
+    balances: Map<string, DepositBalanceSnapshot>;
+  }>({ walletAddress: null, balances: new Map() });
+  const pendingSweepCreditsRef = useRef(
+    new Map<string, { amount: number; createdAt: number }>()
+  );
 
   const address = wallet.address ?? '0x2aaF3c91d27fB4';
   const displayAddress = wallet.address
@@ -89,6 +133,44 @@ export function WalletFunds({
     }
   }, [executorAddressForSelectedChain, sampleMode, selectedChain]);
 
+  const sendTransactionReceipt = useCallback(
+    async (receipt: TransactionReceiptRequest) => {
+      try {
+        const response = await authFetch('/api/notifications/tx-receipt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(receipt),
+        });
+        const result = await readApiJson<TransactionReceiptResponse>(
+          response,
+          '/api/notifications/tx-receipt'
+        );
+        if (result.sent) {
+          const email = result.recipientEmail || authUserEmail || 'configured alert address';
+          setReceiptNotice({ kind: 'sent', message: `Receipt emailed to ${email}` });
+        } else if (result.queued) {
+          setReceiptNotice({
+            kind: 'queued',
+            message: result.reason
+              ? `Receipt queued · ${result.reason}`
+              : 'Receipt queued for email delivery',
+          });
+        } else {
+          setReceiptNotice({
+            kind: 'error',
+            message: result.reason || 'Receipt email could not be sent',
+          });
+        }
+      } catch (error) {
+        setReceiptNotice({
+          kind: 'error',
+          message: error instanceof Error ? `Receipt not sent · ${error.message}` : 'Receipt not sent',
+        });
+      }
+    },
+    [authUserEmail]
+  );
+
   useEffect(() => {
     if (sampleMode) {
       setExecutorBalanceReport(null);
@@ -102,6 +184,155 @@ export function WalletFunds({
     }, 30_000);
     return () => window.clearInterval(intervalId);
   }, [refreshExecutorBalance, sampleMode]);
+
+  useEffect(() => {
+    if (!wallet.connected || !wallet.address || !liveBalance) {
+      depositSnapshotsRef.current = { walletAddress: null, balances: new Map() };
+      return;
+    }
+
+    const previous = depositSnapshotsRef.current;
+    const currentAddress = wallet.address.toLowerCase();
+    const validBalances = liveBalance.chains.filter((chain) => chain.status === 'ok');
+    if (previous.walletAddress !== currentAddress) {
+      const initialBalances = new Map<string, DepositBalanceSnapshot>();
+      for (const chain of validBalances) {
+        initialBalances.set(`${chain.chainIdNum}`, {
+          nativeBalance: chain.nativeBalance,
+          nativeBalanceRaw: chain.nativeBalanceRaw,
+          usdcBalance: chain.usdcBalance,
+          usdcBalanceRaw: chain.usdcBalanceRaw,
+          usdcDecimals: chain.usdcDecimals,
+        });
+      }
+      depositSnapshotsRef.current = {
+        walletAddress: currentAddress,
+        balances: initialBalances,
+      };
+      return;
+    }
+
+    const nextBalances = new Map(previous.balances);
+    const detectedDeposits: TransactionReceiptRequest[] = [];
+    const observedAt = liveBalance.updatedAt || Date.now();
+    for (const chain of validBalances) {
+      const chainKey = `${chain.chainIdNum}`;
+      const oldBalance = nextBalances.get(chainKey);
+      nextBalances.set(chainKey, {
+        nativeBalance: chain.nativeBalance,
+        nativeBalanceRaw: chain.nativeBalanceRaw,
+        usdcBalance: chain.usdcBalance,
+        usdcBalanceRaw: chain.usdcBalanceRaw,
+        usdcDecimals: chain.usdcDecimals,
+      });
+      if (!oldBalance) continue;
+
+      const pendingNativeSweep = pendingSweepCreditsRef.current.get(`${chain.chainIdNum}:ETH`);
+      const nativeDeltaWei =
+        chain.nativeBalanceRaw &&
+        oldBalance.nativeBalanceRaw &&
+        /^\d+$/.test(chain.nativeBalanceRaw) &&
+        /^\d+$/.test(oldBalance.nativeBalanceRaw)
+          ? BigInt(chain.nativeBalanceRaw) - BigInt(oldBalance.nativeBalanceRaw)
+          : null;
+      const nativeAmount =
+        nativeDeltaWei !== null && nativeDeltaWei > 0n
+          ? ethers.formatEther(nativeDeltaWei)
+          : '';
+      const nativeDelta =
+        nativeDeltaWei !== null
+          ? nativeDeltaWei > 0n
+            ? Number(nativeAmount)
+            : 0
+          : chain.nativeBalance - oldBalance.nativeBalance;
+      const nativeSweepMatches =
+        pendingNativeSweep &&
+        observedAt - pendingNativeSweep.createdAt < 120_000 &&
+        nativeDelta > 0 &&
+        nativeDelta >= pendingNativeSweep.amount * 0.9 &&
+        nativeDelta <= pendingNativeSweep.amount * 1.1;
+      if (chain.nativeSymbol === 'ETH' && nativeDelta > 0.00000001 && !nativeSweepMatches) {
+        const amount =
+          nativeAmount || nativeDelta.toFixed(8).replace(/\.?0+$/, '');
+        detectedDeposits.push({
+          type: 'deposit',
+          chainName: chain.chainName,
+          chainId: chain.chainIdNum,
+          asset: 'ETH',
+          amount,
+          usdValue: Number((nativeDelta * chain.nativePriceUsd).toFixed(2)),
+          executorAddress: '',
+          walletAddress: wallet.address,
+          txHash: '',
+          explorerUrl: '',
+          recipientEmail: authUserEmail,
+          timestamp: observedAt,
+        });
+      }
+      if (nativeSweepMatches) {
+        pendingSweepCreditsRef.current.delete(`${chain.chainIdNum}:ETH`);
+      }
+
+      const pendingUsdcSweep = pendingSweepCreditsRef.current.get(`${chain.chainIdNum}:USDC`);
+      const usdcDecimals = chain.usdcDecimals ?? oldBalance.usdcDecimals ?? 6;
+      const usdcDeltaRaw =
+        chain.usdcBalanceRaw &&
+        oldBalance.usdcBalanceRaw &&
+        /^\d+$/.test(chain.usdcBalanceRaw) &&
+        /^\d+$/.test(oldBalance.usdcBalanceRaw)
+          ? BigInt(chain.usdcBalanceRaw) - BigInt(oldBalance.usdcBalanceRaw)
+          : null;
+      const usdcAmount =
+        usdcDeltaRaw !== null && usdcDeltaRaw > 0n
+          ? ethers.formatUnits(usdcDeltaRaw, usdcDecimals)
+          : '';
+      const usdcDelta =
+        usdcDeltaRaw !== null
+          ? usdcDeltaRaw > 0n
+            ? Number(usdcAmount)
+            : 0
+          : chain.usdcBalance - oldBalance.usdcBalance;
+      const usdcSweepMatches =
+        pendingUsdcSweep &&
+        observedAt - pendingUsdcSweep.createdAt < 120_000 &&
+        usdcDelta > 0 &&
+        usdcDelta >= pendingUsdcSweep.amount * 0.9 &&
+        usdcDelta <= pendingUsdcSweep.amount * 1.1;
+      if (usdcDelta > 0.0001 && !usdcSweepMatches) {
+        const amount =
+          usdcAmount || usdcDelta.toFixed(usdcDecimals).replace(/\.?0+$/, '');
+        detectedDeposits.push({
+          type: 'deposit',
+          chainName: chain.chainName,
+          chainId: chain.chainIdNum,
+          asset: 'USDC',
+          amount,
+          usdValue: Number(usdcDelta.toFixed(2)),
+          executorAddress: '',
+          walletAddress: wallet.address,
+          txHash: '',
+          explorerUrl: '',
+          recipientEmail: authUserEmail,
+          timestamp: observedAt,
+        });
+      }
+      if (usdcSweepMatches) {
+        pendingSweepCreditsRef.current.delete(`${chain.chainIdNum}:USDC`);
+      }
+    }
+    depositSnapshotsRef.current = {
+      walletAddress: currentAddress,
+      balances: nextBalances,
+    };
+    for (const deposit of detectedDeposits) {
+      void sendTransactionReceipt(deposit);
+    }
+    for (const [key, pending] of pendingSweepCreditsRef.current) {
+      if (observedAt - pending.createdAt >= 120_000) {
+        pendingSweepCreditsRef.current.delete(key);
+      }
+    }
+  }, [authUserEmail, liveBalance, sendTransactionReceipt, wallet.address, wallet.connected]);
 
   const chainRows = useMemo(() => [
     { chain: 'Ethereum', native: '0.0412 ETH', usdc: '125.00', profit: '$507.20', value: '$588.96' },
@@ -253,6 +484,15 @@ export function WalletFunds({
         arbitrum: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
         base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bDa02913',
       };
+      const amountForReceipt =
+        autoSweepAsset === 'ETH'
+          ? ethers.formatEther(BigInt(currentExecutorBalanceReport?.nativeBalanceRaw ?? '0'))
+          : usdcExecutorBalance?.formattedBalance ?? '0';
+      const sweepCreditKey = `${chainIdNum}:${autoSweepAsset}`;
+      pendingSweepCreditsRef.current.set(sweepCreditKey, {
+        amount: Number(amountForReceipt),
+        createdAt: Date.now(),
+      });
       const receipt = await sweepExecutorProfit({
         chainId: selectedChain,
         chainIdNum,
@@ -265,9 +505,27 @@ export function WalletFunds({
       });
       setAutoSweepMessage(receipt.detail);
       if (receipt.status === 'confirmed') {
+        void sendTransactionReceipt({
+          type: 'withdrawal',
+          chainName: currentExecutorBalanceReport?.chainName ?? selectedChain,
+          chainId: chainIdNum,
+          asset: autoSweepAsset,
+          amount: amountForReceipt,
+          usdValue: executorBalanceUsd,
+          executorAddress: executorAddressForSelectedChain,
+          walletAddress: wallet.address,
+          txHash: receipt.txHash,
+          explorerUrl: receipt.explorerUrl ?? '',
+          recipientEmail: authUserEmail,
+          timestamp: receipt.timestamp,
+        });
         await refreshExecutorBalance();
+      } else {
+        pendingSweepCreditsRef.current.delete(sweepCreditKey);
       }
     } catch (error) {
+      const chainIdNum = selectedChain === 'ethereum' ? 1 : selectedChain === 'arbitrum' ? 42161 : 8453;
+      pendingSweepCreditsRef.current.delete(`${chainIdNum}:${autoSweepAsset}`);
       setAutoSweepMessage(error instanceof Error ? error.message : 'Sweep transaction failed');
     } finally {
       setAutoSweepBusy(false);
@@ -404,6 +662,20 @@ export function WalletFunds({
             <div className="mb-1 font-sans text-[10px] text-slate-300">Recent activity</div>
             <div className="flex justify-between text-[8px] text-slate-600"><span>Deposit · Ethereum</span><span>+0.1598 ETH</span></div>
             <div className="mt-1 flex justify-between text-[8px] text-slate-600"><span>Withdrawal · Arbitrum</span><span>-0.0500 ETH</span></div>
+            {receiptNotice && (
+              <div
+                role={receiptNotice.kind === 'error' ? 'alert' : 'status'}
+                className={`mt-2 inline-flex max-w-full rounded border px-1.5 py-1 text-[8px] ${
+                  receiptNotice.kind === 'sent'
+                    ? 'border-emerald-500/25 bg-emerald-500/5 text-emerald-300'
+                    : receiptNotice.kind === 'queued'
+                      ? 'border-amber-500/25 bg-amber-500/5 text-amber-300'
+                      : 'border-rose-500/25 bg-rose-500/5 text-rose-300'
+                }`}
+              >
+                {receiptNotice.message}
+              </div>
+            )}
           </div>
 
           <section className="mt-3 border-t border-slate-800 pt-3">
