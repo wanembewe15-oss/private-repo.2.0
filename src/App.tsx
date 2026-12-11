@@ -324,7 +324,11 @@ export default function App() {
   }, []);
 
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
-  const [forkSimInitialLoanUsd, setForkSimInitialLoanUsd] = useState<number | null>(null);
+  const [forkSimInitialLoan, setForkSimInitialLoan] = useState<{
+    amountToken: number;
+    assetSymbol: string;
+    assetPriceUsd: number;
+  } | null>(null);
   const [gasUnits, setGasUnits] = useState<number>(() => {
     try {
       const saved = window.localStorage.getItem('vektor:gas_units_v1');
@@ -2060,7 +2064,24 @@ export default function App() {
               cooldownStartedAt={consecutiveLiveReverts.cooldownStartedAt}
               onSimulate={(opportunity, optimalLoanUsd) => {
                 setSelectedOpportunityId(opportunity.id);
-                setForkSimInitialLoanUsd(optimalLoanUsd);
+                const assetSymbol = opportunity.baseSymbol.toUpperCase();
+                const assetPriceUsd =
+                  Number.isFinite(opportunity.buyPriceUsd) && opportunity.buyPriceUsd > 0
+                    ? opportunity.buyPriceUsd
+                    : Number.isFinite(opportunity.sellPriceUsd) && opportunity.sellPriceUsd > 0
+                      ? opportunity.sellPriceUsd
+                      : ['USDC', 'USDT'].includes(assetSymbol)
+                        ? 1
+                        : null;
+                setForkSimInitialLoan(
+                  assetPriceUsd === null
+                    ? null
+                    : {
+                        amountToken: Number((optimalLoanUsd / assetPriceUsd).toFixed(4)),
+                        assetSymbol,
+                        assetPriceUsd,
+                      }
+                );
                 setActiveTab('fork_sim');
               }}
             />
@@ -2129,7 +2150,7 @@ export default function App() {
             onQueueExecution={handleCreateExecution}
             liveExecutionEnabled={effectiveLiveMode}
             executionMode={modeResolution.mode}
-            initialLoanUsd={forkSimInitialLoanUsd}
+            initialLoanToken={forkSimInitialLoan}
             customPrivateRpcUrls={customPrivateRpcUrls}
             mevProtectionDefault={mevProtectionDefault}
             isAuthenticated={Boolean(authUser)}

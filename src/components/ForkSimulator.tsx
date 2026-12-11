@@ -32,7 +32,11 @@ interface ForkSimulatorProps {
   executionMode?: 'simulation' | 'live';
   isAuthenticated?: boolean;
   onRequestAuth?: () => void;
-  initialLoanUsd?: number | null;
+  initialLoanToken?: {
+    amountToken: number;
+    assetSymbol: string;
+    assetPriceUsd: number;
+  } | null;
   customPrivateRpcUrls: Partial<Record<ChainKey, string>>;
   mevProtectionDefault: MevProtectionMode;
 }
@@ -48,7 +52,7 @@ export function ForkSimulator({
   executionMode = 'simulation',
   isAuthenticated = true,
   onRequestAuth,
-  initialLoanUsd = null,
+  initialLoanToken = null,
   customPrivateRpcUrls,
   mevProtectionDefault,
 }: ForkSimulatorProps) {
@@ -58,6 +62,8 @@ export function ForkSimulator({
   const [assetSymbol, setAssetSymbol] = useState<string>('');
   const [assetDecimalsInput, setAssetDecimalsInput] = useState<string>('');
   const [borrowUsd, setBorrowUsd] = useState<number>(20000);
+  const [loanAssetPriceUsd, setLoanAssetPriceUsd] = useState<number | null>(null);
+  const [loanAmountTokenInput, setLoanAmountTokenInput] = useState<string>('');
   const [buyDex, setBuyDex] = useState<string>('Camelot V3');
   const [sellDex, setSellDex] = useState<string>('Uniswap V3');
   const [buyPriceUsd, setBuyPriceUsd] = useState<number>(3170.0);
@@ -81,10 +87,19 @@ export function ForkSimulator({
   const decodedCustomHex = rawHexInput.trim() ? decodeEvmRevertData(rawHexInput.trim()) : null;
 
   useEffect(() => {
-    if (initialLoanUsd !== null && Number.isFinite(initialLoanUsd) && initialLoanUsd >= 0) {
-      setBorrowUsd(initialLoanUsd);
+    if (
+      initialLoanToken &&
+      Number.isFinite(initialLoanToken.amountToken) &&
+      initialLoanToken.amountToken >= 0 &&
+      Number.isFinite(initialLoanToken.assetPriceUsd) &&
+      initialLoanToken.assetPriceUsd > 0
+    ) {
+      setAssetSymbol(initialLoanToken.assetSymbol);
+      setLoanAssetPriceUsd(initialLoanToken.assetPriceUsd);
+      setLoanAmountTokenInput(String(initialLoanToken.amountToken));
+      setBorrowUsd(initialLoanToken.amountToken * initialLoanToken.assetPriceUsd);
     }
-  }, [initialLoanUsd]);
+  }, [initialLoanToken]);
 
   const activeExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
   const mevRoute = resolveMevRoute(chainId, customPrivateRpcUrls, mevProtectionDefault);
@@ -184,7 +199,29 @@ export function ForkSimulator({
             <label className="text-[9px] text-slate-500">Sell<select value={sellDex} onChange={(event) => setSellDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option>Uniswap V3</option><option>Camelot V3</option><option>Pangolin</option></select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Loan size<input type="number" value={borrowUsd} onChange={(event) => setBorrowUsd(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
+            <label className="text-[9px] text-slate-500">
+              Loan size · {loanAssetPriceUsd ? assetSymbol : 'USD'}
+              <span className="mt-1 flex rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">
+                <input
+                  type="number"
+                  value={loanAssetPriceUsd ? loanAmountTokenInput : borrowUsd}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (loanAssetPriceUsd) {
+                      setLoanAmountTokenInput(value);
+                      const amount = Number(value);
+                      if (value === '' || Number.isFinite(amount)) {
+                        setBorrowUsd(value === '' ? 0 : amount * loanAssetPriceUsd);
+                      }
+                    } else {
+                      setBorrowUsd(Number(value));
+                    }
+                  }}
+                  className="min-w-0 flex-1 bg-transparent outline-none"
+                />
+                <span className="ml-2 shrink-0 text-slate-500">{loanAssetPriceUsd ? assetSymbol : 'USD'}</span>
+              </span>
+            </label>
             <label className="text-[9px] text-slate-500">Max slippage (bps)<input type="number" value={slippageBps} onChange={(event) => setSlippageBps(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
           </div>
           <input value={buyCalldataOverride} onChange={(event) => setBuyCalldataOverride(event.target.value)} placeholder="Advanced: token, executor, custom calldata" className="mt-2 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[9px] text-slate-300 placeholder:text-slate-600" />

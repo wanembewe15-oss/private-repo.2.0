@@ -214,12 +214,13 @@ export function ArbitrageFeed(props: Props) {
                 <div><span className="block text-slate-500">Gas + fees</span><span>${selectedLoan?.expectedFeesUsd.toFixed(2) ?? '0.00'}</span></div>
                 <div><span className="block text-slate-500">Net</span><span className="text-cyan-300">${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
               </div>
-              {selectedMevRoute && <div title={selectedMevRoute.warning ?? selectedMevRoute.endpointUrl} className={`mt-2 flex items-center justify-between rounded border px-2 py-1 text-[9px] ${selectedMevRoute.protected ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-300' : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-300'}`}>
-                <span>{selectedMevRoute.status === 'sequencer_direct' ? 'Sequencer Direct' : selectedMevRoute.protected && selectedMevRoute.revertProtection ? `${selectedMevRoute.providerLabel.startsWith('Flashbots Protect') ? 'Flashbots Protect' : selectedMevRoute.providerLabel} · Revert-Safe` : selectedMevRoute.protected ? selectedMevRoute.providerLabel : 'Public RPC Warning'}</span>
-                <span>{selectedMevRoute.protected ? 'MEV protected' : 'Unprotected'}</span>
-              </div>}
               {circuitBreakerMessage && <div role="alert" className="mt-2 rounded border border-amber-500/30 bg-amber-500/[0.08] px-2 py-1.5 text-[9px] text-amber-300">{circuitBreakerMessage}</div>}
-              <button type="button" onClick={() => simulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans font-bold text-slate-950">Simulate this route</button>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                {selectedMevRoute && <span title={`${selectedMevRoute.providerLabel} · ${selectedMevRoute.warning ?? selectedMevRoute.endpointUrl}`} className={`max-w-[180px] shrink truncate rounded border px-2 py-1 text-[9px] ${selectedMevRoute.protected ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-300' : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-300'}`}>
+                  {selectedMevRoute.endpointUrl || selectedMevRoute.providerLabel}
+                </span>}
+                <button type="button" onClick={() => simulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="h-8 shrink-0 rounded bg-cyan-400 px-3 font-sans font-bold text-slate-950">Simulate this route</button>
+              </div>
             </div>}
           </div>
           <div className="h-[118px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">

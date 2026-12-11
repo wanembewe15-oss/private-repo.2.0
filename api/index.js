@@ -96418,38 +96418,73 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
 app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
-    res.status(400).json({ error: "Receipt payload must be an object." });
+    res.status(400).json({ error: "Invalid transaction receipt field: body (expected an object)." });
     return;
   }
   const receiptType = body.type;
   const chainId = Number(body.chainId);
-  const chain = Object.values(CHAIN_CONFIGS).find((item) => item.chainIdNum === chainId);
+  const isSepoliaTestReceipt = body.isTest === true && receiptType === "withdrawal" && chainId === 11155111 && body.chainName === "Sepolia";
+  const chain = Object.values(CHAIN_CONFIGS).find((item) => item.chainIdNum === chainId) ?? (isSepoliaTestReceipt ? { name: "Sepolia", explorerUrl: "https://sepolia.etherscan.io" } : null);
   const asset = body.asset;
   const rawAmount = typeof body.amount === "string" ? body.amount.trim() : typeof body.amount === "number" && Number.isFinite(body.amount) ? String(body.amount) : "";
   const amountValue = Number(rawAmount);
-  const usdValue = body.usdValue;
+  const usdValue = typeof body.usdValue === "number" ? body.usdValue : typeof body.usdValue === "string" && /^\d+(?:\.\d+)?$/.test(body.usdValue) ? Number(body.usdValue) : Number.NaN;
   const walletAddress = typeof body.walletAddress === "string" ? body.walletAddress.trim() : "";
   const executorAddress = typeof body.executorAddress === "string" ? body.executorAddress.trim() : "";
   const txHash = typeof body.txHash === "string" ? body.txHash.trim() : "";
   const timestamp = Number(body.timestamp);
-  if (receiptType !== "withdrawal" && receiptType !== "deposit" || typeof body.chainName !== "string" || !chain || asset !== "ETH" && asset !== "USDC" || !/^\d+(?:\.\d+)?$/.test(rawAmount) || !Number.isFinite(amountValue) || amountValue <= 0 || typeof usdValue !== "number" || !Number.isFinite(usdValue) || usdValue < 0 || !ethers_exports.isAddress(walletAddress) || isZeroOrBurnAddress(walletAddress) || executorAddress.length > 0 && (!ethers_exports.isAddress(executorAddress) || isZeroOrBurnAddress(executorAddress)) || receiptType === "withdrawal" && !executorAddress || txHash.length > 0 && !/^0x[0-9a-fA-F]{64}$/.test(txHash) || receiptType === "withdrawal" && !txHash || !Number.isFinite(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) {
-    res.status(400).json({ error: "Invalid transaction receipt details." });
+  let invalidField = null;
+  if (receiptType !== "withdrawal" && receiptType !== "deposit") {
+    invalidField = "type";
+  } else if (typeof body.chainName !== "string") {
+    invalidField = "chainName";
+  } else if (body.isTest !== void 0 && typeof body.isTest !== "boolean") {
+    invalidField = "isTest";
+  } else if (!chain) {
+    invalidField = "chainId";
+  } else if (asset !== "ETH" && asset !== "USDC") {
+    invalidField = "asset";
+  } else if (!/^\d+(?:\.\d+)?$/.test(rawAmount) || !Number.isFinite(amountValue) || amountValue <= 0) {
+    invalidField = "amount";
+  } else if (typeof usdValue !== "number" || !Number.isFinite(usdValue) || usdValue < 0) {
+    invalidField = "usdValue";
+  } else if (!ethers_exports.isAddress(walletAddress) || isZeroOrBurnAddress(walletAddress)) {
+    invalidField = "walletAddress";
+  } else if (executorAddress.length > 0 && (!ethers_exports.isAddress(executorAddress) || isZeroOrBurnAddress(executorAddress))) {
+    invalidField = "executorAddress";
+  } else if (receiptType === "withdrawal" && !executorAddress) {
+    invalidField = "executorAddress";
+  } else if (txHash.length > 0 && !/^0x[0-9a-fA-F]{64}$/.test(txHash) || receiptType === "withdrawal" && !txHash) {
+    invalidField = "txHash";
+  } else if (!Number.isFinite(timestamp) || !Number.isFinite(new Date(timestamp).getTime())) {
+    invalidField = "timestamp";
+  }
+  if (invalidField) {
+    res.status(400).json({ error: `Invalid transaction receipt field: ${invalidField}.` });
+    return;
+  }
+  if (!chain) {
+    res.status(400).json({ error: "Invalid transaction receipt field: chainId." });
+    return;
+  }
+  if (asset !== "ETH" && asset !== "USDC") {
+    res.status(400).json({ error: "Invalid transaction receipt field: asset." });
     return;
   }
   if (body.recipientEmail !== void 0 && body.recipientEmail !== null && typeof body.recipientEmail !== "string") {
-    res.status(400).json({ error: "Invalid recipient email." });
+    res.status(400).json({ error: "Invalid transaction receipt field: recipientEmail." });
     return;
   }
   const recipientEmail = (typeof body.recipientEmail === "string" ? body.recipientEmail.trim() : "") || process.env.ALERT_EMAIL?.trim() || "";
   if (!recipientEmail || recipientEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
-    res.status(400).json({ error: "A valid recipient email is required." });
+    res.status(400).json({ error: "Invalid transaction receipt field: recipientEmail." });
     return;
   }
   const transactionDate = new Date(timestamp);
   const transactionType = receiptType === "withdrawal" ? "Withdrawal / Profit Sweep" : "Deposit";
   const chainName = chain.name;
   const explorerBase = chain.explorerUrl.replace(/\/+$/, "");
-  const fallbackExplorerUrl = txHash ? `${explorerBase}/tx/${txHash}` : `${explorerBase}/address/${walletAddress}`;
+  const fallbackExplorerUrl = isSepoliaTestReceipt ? explorerBase : txHash ? `${explorerBase}/tx/${txHash}` : `${explorerBase}/address/${walletAddress}`;
   let explorerUrl = fallbackExplorerUrl;
   if (typeof body.explorerUrl === "string" && body.explorerUrl.trim()) {
     try {
@@ -96469,7 +96504,8 @@ app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) 
     hour12: false
   });
   const fromLabel = executorAddress || "External wallet transfer (sender not identified)";
-  const txHashLabel = txHash || "Not available \u2014 detected from wallet balance change";
+  const txHashLabel = isSepoliaTestReceipt ? `${txHash} (test placeholder; no on-chain transaction)` : txHash || "Not available \u2014 detected from wallet balance change";
+  const receiptHeading = isSepoliaTestReceipt ? `TEST \xB7 ${transactionType}` : transactionType;
   const receiptLog = {
     type: receiptType,
     chainName,
@@ -96480,6 +96516,7 @@ app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) 
     executorAddress: executorAddress || null,
     walletAddress,
     txHash: txHash || null,
+    testReceipt: isSepoliaTestReceipt,
     explorerUrl,
     timestamp: transactionDate.toISOString()
   };
@@ -96515,7 +96552,7 @@ app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) 
     <div style="margin:0;background:#090d16;padding:32px 16px;color:#cbd5e1;font-family:Arial,sans-serif">
       <div style="max-width:560px;margin:0 auto;border:1px solid #1e293b;border-radius:12px;background:#0f1622;padding:24px">
         <div style="color:#67e8f9;font-size:12px;font-weight:700;letter-spacing:2px">VEKTOR</div>
-        <h1 style="margin:12px 0 20px;color:#f8fafc;font-size:20px">${escapeHtml(transactionType)} receipt</h1>
+        <h1 style="margin:12px 0 20px;color:#f8fafc;font-size:20px">${escapeHtml(receiptHeading)} receipt</h1>
         <table style="width:100%;border-collapse:collapse;font-size:13px">
           <tr><td style="padding:9px 0;color:#94a3b8">Network</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(chainName)}</td></tr>
           <tr><td style="padding:9px 0;color:#94a3b8">Transaction</td><td style="padding:9px 0;text-align:right;color:#e2e8f0">${escapeHtml(txHashLabel)}</td></tr>
@@ -96529,7 +96566,7 @@ app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) 
       </div>
     </div>`;
   const text = [
-    `Vektor ${transactionType} receipt`,
+    `Vektor ${receiptHeading} receipt`,
     `Network: ${chainName}`,
     `Transaction: ${txHashLabel}`,
     `Asset & amount: ${asset} ${rawAmount} ($${usdValue.toFixed(2)})`,
@@ -96549,7 +96586,7 @@ app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) 
       body: JSON.stringify({
         from: process.env.RESEND_FROM_EMAIL || "Vektor Alerts <onboarding@resend.dev>",
         to: [recipientEmail],
-        subject: `Vektor ${transactionType} \xB7 ${chainName}`,
+        subject: `Vektor ${receiptHeading} \xB7 ${chainName}`,
         html,
         text
       })
