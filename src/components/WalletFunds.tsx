@@ -24,6 +24,7 @@ interface Props {
   emergencyPaused: boolean;
   isSignedIn: boolean;
   authUserEmail: string | null;
+  onRequestAuth?: () => void;
   onDisconnect: () => void;
   onConnect: () => void;
 }
@@ -69,6 +70,7 @@ export function WalletFunds({
   emergencyPaused,
   isSignedIn,
   authUserEmail,
+  onRequestAuth,
   onDisconnect,
   onConnect,
 }: Props) {
@@ -217,13 +219,26 @@ export function WalletFunds({
       }
       const email = result.recipientEmail || authUserEmail || 'configured alert address';
       setTestReceiptStatus('sent');
-      setTestReceiptMessage(`Test receipt sent to ${email}`);
+      setTestReceiptMessage(`Receipt sent to ${email}`);
     } catch (error) {
       setTestReceiptStatus('error');
       setTestReceiptMessage(
         error instanceof Error ? error.message : 'Test receipt could not be sent.'
       );
     }
+  };
+
+  const handleTestReceiptClick = () => {
+    if (!isSignedIn) {
+      if (onRequestAuth) {
+        onRequestAuth();
+      } else {
+        setTestReceiptStatus('error');
+        setTestReceiptMessage('Sign in with Google first to send test receipt.');
+      }
+      return;
+    }
+    void sendTestReceipt();
   };
 
   useEffect(() => {
@@ -716,20 +731,18 @@ export function WalletFunds({
           <div className="mt-3 border-t border-slate-800 pt-2">
             <div className="mb-1 flex items-center justify-between gap-2">
               <span className="font-sans text-[10px] text-slate-300">Recent activity</span>
-              {isSignedIn && (
-                <button
-                  type="button"
-                  onClick={() => void sendTestReceipt()}
-                  disabled={testReceiptStatus === 'sending'}
-                  className="rounded border border-slate-700 bg-[#111724] px-1.5 py-1 text-[8px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {testReceiptStatus === 'sending' ? 'Sending...' : 'Send test receipt'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleTestReceiptClick}
+                disabled={testReceiptStatus === 'sending'}
+                className="rounded border border-slate-700 bg-[#111724] px-1.5 py-1 text-[8px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+              >
+                Send test receipt
+              </button>
             </div>
             <div className="flex justify-between text-[8px] text-slate-600"><span>Deposit · Ethereum</span><span>+0.1598 ETH</span></div>
             <div className="mt-1 flex justify-between text-[8px] text-slate-600"><span>Withdrawal · Arbitrum</span><span>-0.0500 ETH</span></div>
-            {isSignedIn && testReceiptStatus !== 'idle' && (
+            {testReceiptStatus !== 'idle' && (
               <div
                 role={testReceiptStatus === 'error' ? 'alert' : 'status'}
                 className={`mt-2 inline-flex max-w-full rounded border px-1.5 py-1 text-[8px] ${

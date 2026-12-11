@@ -2183,7 +2183,9 @@ export default function App() {
             getExecutorAddress={getExecutorAddress}
             isLiveMode={effectiveLiveMode}
             emergencyPaused={emergencyPaused}
+            isSignedIn={Boolean(authUser)}
             authUserEmail={authUser?.email ?? null}
+            onRequestAuth={() => setAuthPromptOpen(true)}
             onDisconnect={() => {
               void disconnectActiveWallet();
               handleWalletDisconnected();
