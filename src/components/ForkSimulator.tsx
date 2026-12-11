@@ -20,9 +20,16 @@ import { resolveMevRoute } from '../utils/mevRouter.ts';
 import type { MevProtectionMode } from '../types/arbitrage.ts';
 import { CANONICAL_TOKENS } from '../lib/tokenDecimals.ts';
 import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
+import { FORK_SIMULATION_LENDER_PROVIDER } from '../lib/forkSimulationLender.ts';
 
 const CUSTOM_ASSET = '__custom__';
 const SEPOLIA_DEFAULT_EXECUTOR = '0x275F6B0bbd83cb2B27dd39212aD3e2cA8a8A3676';
+const DEFAULT_LOAN_TOKEN_AMOUNTS: Partial<Record<string, number>> = {
+  WETH: 1,
+  WBTC: 0.05,
+  USDC: 1_000,
+  USDT: 1_000,
+};
 const SEPOLIA_ASSETS: LoanAssetOption[] = [
   {
     symbol: 'WETH',
@@ -154,7 +161,7 @@ export function ForkSimulator({
 }: ForkSimulatorProps) {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
   const [isSepolia, setIsSepolia] = useState(false);
-  const [lender, setLender] = useState<'aave_v3' | 'balancer_v2' | 'uniswap_v3'>('balancer_v2');
+  const [lender, setLender] = useState<ForkSimulationRequest['lender']>('balancer');
   const [assetAddress, setAssetAddress] = useState<string>('0x82af49447d8a07e3bd95bd0d56f35241523fbab1');
   const [assetSymbol, setAssetSymbol] = useState<string>('WETH');
   const [assetDecimalsInput, setAssetDecimalsInput] = useState<string>('18');
@@ -166,7 +173,7 @@ export function ForkSimulator({
   const [quoteAssetSymbol, setQuoteAssetSymbol] = useState('USDC');
   const [isCustomOverride, setIsCustomOverride] = useState(false);
   const defaultLoanAssetPriceUsd = APPROXIMATE_ASSET_PRICES_USD.WETH;
-  const defaultLoanTokenAmount = Number((20_000 / defaultLoanAssetPriceUsd).toFixed(4));
+  const defaultLoanTokenAmount = 1;
   const [borrowUsd, setBorrowUsd] = useState<number>(
     defaultLoanTokenAmount * defaultLoanAssetPriceUsd
   );
@@ -228,7 +235,8 @@ export function ForkSimulator({
         : symbol === assetSymbol && loanAssetPriceUsd
           ? loanAssetPriceUsd
           : asset.approximatePriceUsd;
-    const loanAmount = Number((borrowUsd / priceUsd).toFixed(4));
+    const loanAmount =
+      DEFAULT_LOAN_TOKEN_AMOUNTS[symbol] ?? Number((borrowUsd / priceUsd).toFixed(4));
     setSelectedAsset(asset.symbol);
     setAssetAddress(asset.address);
     setAssetSymbol(asset.symbol);
@@ -284,7 +292,7 @@ export function ForkSimulator({
     );
 
     if (isSepoliaPrefill) {
-      setLender('aave_v3');
+      setLender('aave');
     }
 
     if (
@@ -431,7 +439,7 @@ export function ForkSimulator({
               const nextChainId = nextIsSepolia ? 'ethereum' : event.target.value as ChainKey;
               setChainId(nextChainId);
               setIsSepolia(nextIsSepolia);
-              setLender(nextIsSepolia ? 'aave_v3' : 'balancer_v2');
+              setLender(nextIsSepolia ? 'aave' : 'balancer');
               const nextDexOptions = getDexOptions(nextChainId, nextIsSepolia);
               const matchingPrefill =
                 prefill?.chainId === nextChainId &&
@@ -448,7 +456,7 @@ export function ForkSimulator({
                 selectLoanAsset(CUSTOM_ASSET, nextChainId, true, nextIsSepolia);
               }
             }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum Mainnet</option><option value="sepolia">Sepolia (Testnet)</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="bsc">BNB Chain</option><option value="avalanche">Avalanche</option></select></label>
-            <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="balancer_v2">Balancer V2 Vault</option><option value="aave_v3">Aave V3 Pool</option><option value="uniswap_v3">Uniswap V3 Flash</option></select></label>
+            <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="aave">Aave V3 Pool</option><option value="balancer">Balancer V2 Vault</option><option value="uniswap">Uniswap V3 Flash</option></select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
             <label className="text-[9px] text-slate-500">Buy<select value={buyDex} onChange={(event) => setBuyDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">{buyDexOptions.map((dex) => <option key={dex} value={dex}>{dex}</option>)}</select></label>
@@ -460,6 +468,8 @@ export function ForkSimulator({
               <span className="mt-1 flex rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">
                 <input
                   type="number"
+                  step="any"
+                  min="0.0001"
                   value={loanAssetPriceUsd ? loanAmountTokenInput : borrowUsd}
                   onChange={(event) => {
                     const value = event.target.value;
@@ -610,7 +620,7 @@ export function ForkSimulator({
                   chainId,
                   pair: `${assetSymbol.trim().toUpperCase() || 'WETH'}/USDC`,
                   route: `${buyDex} -> ${sellDex}`,
-                  flashLoanProvider: lender,
+                  flashLoanProvider: FORK_SIMULATION_LENDER_PROVIDER[lender],
                   targetContract: activeExecutor,
                   calldataHex: result.calldataHex,
                   borrowUsd,
@@ -680,13 +690,13 @@ export function ForkSimulator({
                 id="fk-lender"
                 value={lender}
                 onChange={(e) =>
-                  setLender(e.target.value as 'aave_v3' | 'balancer_v2' | 'uniswap_v3')
+                  setLender(e.target.value as ForkSimulationRequest['lender'])
                 }
                 className="w-full px-2.5 py-2 text-xs rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
               >
-                <option value="balancer_v2">Balancer V2 Vault</option>
-                <option value="aave_v3">Aave V3 Pool</option>
-                <option value="uniswap_v3">Uniswap V3 Flash</option>
+                <option value="aave">Aave V3 Pool</option>
+                <option value="balancer">Balancer V2 Vault</option>
+                <option value="uniswap">Uniswap V3 Flash</option>
               </select>
             </div>
 

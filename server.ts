@@ -34,6 +34,7 @@ import {
   isSupportedExecutorLender,
   type EncodeFlashArbitrageParams,
 } from './src/lib/executorAbi.ts';
+import { resolveForkSimulationLender } from './src/lib/forkSimulationLender.ts';
 import {
   MAX_BATCH_OPPORTUNITIES,
   validateNonConflictingBatch,
@@ -5111,10 +5112,11 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     }
     const customForkRpcUrl = validateForkRpcUrl(body.forkRpcUrl);
     const activeRpcUrls = customForkRpcUrl ? [customForkRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
-    const lender: 'aave_v3' | 'balancer_v2' | 'uniswap_v3' =
-      body.lender === 'aave_v3' || body.lender === 'balancer_v2' || body.lender === 'uniswap_v3'
-        ? body.lender
-        : 'balancer_v2';
+    const lender = resolveForkSimulationLender(body.lender);
+    if (!lender) {
+      res.status(400).json({ error: 'Invalid or unsupported lender.' });
+      return;
+    }
     const rawBorrowUsd = parseOptionalFiniteNumber(body.borrowUsd, 25_000);
     const rawBuyPrice = parseOptionalFiniteNumber(body.buyPriceUsd, 3175);
     const rawSellPrice = parseOptionalFiniteNumber(body.sellPriceUsd, 3183);
