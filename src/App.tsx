@@ -1520,6 +1520,53 @@ export default function App() {
                   : '0x2aaF…7fB4 · 0.0000 ETH'}
               </span>
             </button>
+            {authReady && !authUser && (
+              <button
+                type="button"
+                onClick={() => setAuthPromptOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded border border-slate-800 bg-[#111724] px-2 py-1 text-slate-200 hover:bg-slate-800"
+              >
+                <LogIn className="h-3.5 w-3.5 text-cyan-400" />
+                <span>Sign In</span>
+              </button>
+            )}
+            {authReady && authUser && (
+              <div className="inline-flex max-w-[220px] items-center gap-1.5 rounded border border-slate-800 bg-[#0F1622] px-2 py-1 text-slate-200">
+                {authUser.photoURL ? (
+                  <img
+                    src={authUser.photoURL}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="h-5 w-5 shrink-0 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-slate-700 text-[9px] font-bold text-cyan-300">
+                    {(authUser.displayName || authUser.email || 'U')
+                      .split(/[\s@._-]+/)
+                      .filter(Boolean)
+                      .slice(0, 2)
+                      .map((part) => part[0])
+                      .join('')
+                      .toUpperCase()}
+                  </span>
+                )}
+                <span
+                  title={authUser.displayName || authUser.email || 'Signed in'}
+                  className="hidden max-w-[105px] truncate sm:inline"
+                >
+                  {authUser.displayName || authUser.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={authBusy}
+                  className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[9px] text-slate-400 hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50"
+                >
+                  <LogOut className="h-3 w-3" />
+                  <span>{authBusy ? 'Signing out…' : 'Sign out'}</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </header>
