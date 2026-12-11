@@ -32,6 +32,15 @@ const APPROXIMATE_ASSET_PRICES_USD: Record<string, number> = {
   AERO: 0.7,
 };
 const ASSET_ORDER = ['WETH', 'USDC', 'USDT', 'WBTC', 'ARB', 'wstETH', 'cbBTC', 'AERO'];
+const DEX_OPTIONS_BY_CHAIN: Partial<Record<ChainKey, string[]>> = {
+  base: ['Aerodrome', 'Uniswap V3', 'BaseSwap', 'PancakeSwap V3', 'Curve'],
+  arbitrum: ['Camelot V3', 'Uniswap V3', 'SushiSwap', 'Curve', 'Balancer V2'],
+  ethereum: ['Uniswap V3', 'Curve', 'SushiSwap', 'Balancer V2'],
+  avalanche: ['Trader Joe', 'Pangolin', 'Uniswap V3', 'Curve'],
+  polygon: ['QuickSwap', 'Uniswap V3', 'Curve'],
+  optimism: ['Velodrome', 'Uniswap V3', 'Curve'],
+  bsc: ['PancakeSwap V3', 'Uniswap V3', 'Curve'],
+};
 const CHAIN_SPECIFIC_ASSETS: Partial<
   Record<ChainKey, Array<{ symbol: string; address: string; decimals: number }>>
 > = {
@@ -73,6 +82,10 @@ function getLoanAssetOptions(chainId: ChainKey): LoanAssetOption[] {
   });
 }
 
+function getDexOptions(chainId: ChainKey): string[] {
+  return DEX_OPTIONS_BY_CHAIN[chainId] ?? ['Uniswap V3', 'Curve'];
+}
+
 interface ForkSimulatorPrefill {
   chainId: ChainKey;
   baseAsset: string;
@@ -81,6 +94,8 @@ interface ForkSimulatorPrefill {
   quoteAsset: string;
   optimalLoanUsd: number;
   assetPriceUsd: number | null;
+  buyDex: string;
+  sellDex: string;
 }
 
 interface ForkSimulatorProps {
@@ -226,6 +241,8 @@ export function ForkSimulator({
     setQuoteAssetSymbol(prefill.quoteAsset || 'USDC');
     setIsCustomOverride(false);
     setAssetSymbol(baseAsset);
+    setBuyDex(prefill.buyDex);
+    setSellDex(prefill.sellDex);
     setAssetAddress(suppliedAddress || tokenOption?.address || '');
     setAssetDecimalsInput(
       prefill.baseAssetDecimals !== undefined
@@ -253,6 +270,18 @@ export function ForkSimulator({
   }, [prefill]);
 
   const activeExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
+  const buyDexOptions = [
+    ...new Set([
+      ...(prefill?.chainId === chainId ? [prefill.buyDex] : []),
+      ...getDexOptions(chainId),
+    ]),
+  ];
+  const sellDexOptions = [
+    ...new Set([
+      ...(prefill?.chainId === chainId ? [prefill.sellDex] : []),
+      ...getDexOptions(chainId),
+    ]),
+  ];
   const mevRoute = resolveMevRoute(chainId, customPrivateRpcUrls, mevProtectionDefault);
   const effectiveMode: 'simulation' | 'live' =
     executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation';
@@ -345,6 +374,10 @@ export function ForkSimulator({
             <label className="text-[9px] text-slate-500">Network<select value={chainId} onChange={(event) => {
               const nextChainId = event.target.value as ChainKey;
               setChainId(nextChainId);
+              const nextDexOptions = getDexOptions(nextChainId);
+              const matchingPrefill = prefill?.chainId === nextChainId ? prefill : null;
+              setBuyDex(matchingPrefill?.buyDex ?? nextDexOptions[0]);
+              setSellDex(matchingPrefill?.sellDex ?? nextDexOptions[1] ?? nextDexOptions[0]);
               const assets = getLoanAssetOptions(nextChainId);
               const nextAsset = assets.find((asset) => asset.symbol === selectedAsset) ?? assets[0];
               if (nextAsset) {
@@ -352,12 +385,12 @@ export function ForkSimulator({
               } else {
                 selectLoanAsset(CUSTOM_ASSET, nextChainId);
               }
-            }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="avalanche">Avalanche</option></select></label>
+            }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="bsc">BNB Chain</option><option value="avalanche">Avalanche</option></select></label>
             <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="balancer_v2">Balancer V2 Vault</option><option value="aave_v3">Aave V3 Pool</option><option value="uniswap_v3">Uniswap V3 Flash</option></select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Buy<select value={buyDex} onChange={(event) => setBuyDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option>Camelot V3</option><option>Uniswap V3</option><option>Trader Joe</option></select></label>
-            <label className="text-[9px] text-slate-500">Sell<select value={sellDex} onChange={(event) => setSellDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option>Uniswap V3</option><option>Camelot V3</option><option>Pangolin</option></select></label>
+            <label className="text-[9px] text-slate-500">Buy<select value={buyDex} onChange={(event) => setBuyDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">{buyDexOptions.map((dex) => <option key={dex} value={dex}>{dex}</option>)}</select></label>
+            <label className="text-[9px] text-slate-500">Sell<select value={sellDex} onChange={(event) => setSellDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">{sellDexOptions.map((dex) => <option key={dex} value={dex}>{dex}</option>)}</select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
             <label className="text-[9px] text-slate-500">
