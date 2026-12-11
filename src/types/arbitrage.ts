@@ -546,6 +546,9 @@ export interface ContractExecutionRecord {
   grossProfitUsd?: number;
   feesAndGasUsd?: number;
   gasPaidUsd?: number;
+  estimatedGasUsd?: number;
+  expectedSlippageUsd?: number;
+  actualSlippageUsd?: number;
   netPnlUsd?: number;
   isDryRun?: boolean;
   estimatedGasUnits: number;
@@ -557,6 +560,7 @@ export interface ContractExecutionRecord {
   blockNumber?: number | null;
   liquidityBlockHeight?: number | null;
   blockAgeAtExecution?: number | null;
+  blockDelayMs?: number | null;
   mevProtection?: MevProtectionMode;
   explorerUrl?: string;
   detail: string;

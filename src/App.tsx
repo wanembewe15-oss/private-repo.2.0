@@ -2093,6 +2093,8 @@ export default function App() {
         {activeTab === 'backtester' && btSubTab === 'backtest' && (
           <StrategyBacktester
             initialConfig={importedBacktestConfig}
+            executions={executions}
+            dryRunLedger={dryRunLedger}
             isAuthenticated={Boolean(authUser)}
             onRequestAuth={() => setAuthPromptOpen(true)}
           />

@@ -235,6 +235,11 @@ export async function loadUserExecutions(uid: string): Promise<ContractExecution
         grossProfitUsd: typeof data.grossProfitUsd === 'number' ? data.grossProfitUsd : undefined,
         feesAndGasUsd: typeof data.feesAndGasUsd === 'number' ? data.feesAndGasUsd : undefined,
         gasPaidUsd: typeof data.gasPaidUsd === 'number' ? data.gasPaidUsd : undefined,
+        estimatedGasUsd: typeof data.estimatedGasUsd === 'number' ? data.estimatedGasUsd : undefined,
+        expectedSlippageUsd:
+          typeof data.expectedSlippageUsd === 'number' ? data.expectedSlippageUsd : undefined,
+        actualSlippageUsd:
+          typeof data.actualSlippageUsd === 'number' ? data.actualSlippageUsd : undefined,
         netPnlUsd: typeof data.netPnlUsd === 'number' ? data.netPnlUsd : undefined,
         isDryRun: Boolean(data.isDryRun),
         estimatedGasUnits: Number(data.estimatedGasUnits ?? 0),
@@ -248,6 +253,7 @@ export async function loadUserExecutions(uid: string): Promise<ContractExecution
           typeof data.liquidityBlockHeight === 'number' ? data.liquidityBlockHeight : null,
         blockAgeAtExecution:
           typeof data.blockAgeAtExecution === 'number' ? data.blockAgeAtExecution : null,
+        blockDelayMs: typeof data.blockDelayMs === 'number' ? data.blockDelayMs : null,
         mevProtection: data.mevProtection as MevProtectionMode | undefined,
         explorerUrl: typeof data.explorerUrl === 'string' ? data.explorerUrl : undefined,
         detail: String(data.detail ?? ''),
@@ -300,6 +306,16 @@ export async function saveUserExecutionRecord(
       grossProfitUsd: finiteNum(record.grossProfitUsd ?? safeExpectedNet, 0),
       feesAndGasUsd: nonNegNum(record.feesAndGasUsd, 0),
       gasPaidUsd: safeGasPaid,
+      estimatedGasUsd:
+        typeof record.estimatedGasUsd === 'number' ? nonNegNum(record.estimatedGasUsd, 0) : null,
+      expectedSlippageUsd:
+        typeof record.expectedSlippageUsd === 'number'
+          ? nonNegNum(record.expectedSlippageUsd, 0)
+          : null,
+      actualSlippageUsd:
+        typeof record.actualSlippageUsd === 'number'
+          ? nonNegNum(record.actualSlippageUsd, 0)
+          : null,
       netPnlUsd: finiteNum(
         record.netPnlUsd ?? (record.status === 'failed' ? -safeGasPaid : safeExpectedNet),
         0
@@ -322,6 +338,10 @@ export async function saveUserExecutionRecord(
       blockAgeAtExecution:
         typeof record.blockAgeAtExecution === 'number' && Number.isFinite(record.blockAgeAtExecution)
           ? record.blockAgeAtExecution
+          : null,
+      blockDelayMs:
+        typeof record.blockDelayMs === 'number' && Number.isFinite(record.blockDelayMs)
+          ? record.blockDelayMs
           : null,
       mevProtection: (record.mevProtection ?? 'public_mempool').slice(0, 32),
       explorerUrl: (record.explorerUrl ?? '').slice(0, 256),

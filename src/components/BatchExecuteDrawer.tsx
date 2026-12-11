@@ -638,6 +638,8 @@ export function BatchExecuteDrawer({
         grossProfitUsd: batchSim.totalGrossSpreadUsd,
         feesAndGasUsd: totalFeesAndGasUsd,
         gasPaidUsd: resolvedGasPaidUsd,
+        estimatedGasUsd: batchSim.gasCostUsd,
+        expectedSlippageUsd: batchSim.totalSlippageImpactUsd,
         netPnlUsd: resolvedNetPnlUsd,
         isDryRun: res.mode === 'paper_dry_run',
         estimatedGasUnits: batchSim.estimatedGasUnits,
@@ -700,6 +702,8 @@ export function BatchExecuteDrawer({
           batchSim.gasCostUsd +
           batchSim.totalMevBribeUsd,
         gasPaidUsd: 0,
+        estimatedGasUsd: batchSim.gasCostUsd,
+        expectedSlippageUsd: batchSim.totalSlippageImpactUsd,
         netPnlUsd: 0,
         isDryRun: executionMode !== 'live',
         estimatedGasUnits: batchSim.estimatedGasUnits,

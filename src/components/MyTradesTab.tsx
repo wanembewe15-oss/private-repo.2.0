@@ -44,6 +44,10 @@ import { ContractExecutionHistory } from './ContractExecutionHistory.tsx';
 import { PerformanceChart } from './PerformanceChart.tsx';
 import { ChainIcon, PairIcons } from './TerminalBadges.tsx';
 import { evaluateCircuitBreakers, type CircuitBreakerEvaluation } from '../utils/circuitBreaker.ts';
+import {
+  classifyExecutionBottleneck,
+  type ExecutionBottleneck,
+} from '../utils/bottleneckTagger.ts';
 
 interface MyTradesTabProps {
   executions: ContractExecutionRecord[];
@@ -80,6 +84,18 @@ interface MyTradesTabProps {
 }
 
 type TradeStatusFilter = 'all' | 'success' | 'failed' | 'pending';
+type BottleneckFilter = 'all' | Exclude<ExecutionBottleneck, 'None'>;
+
+function bottleneckBadgeClass(tag: Exclude<ExecutionBottleneck, 'None'>): string {
+  switch (tag) {
+    case 'Frontrun':
+      return 'border-rose-500/35 bg-rose-500/10 text-rose-400';
+    case 'Slippage':
+      return 'border-amber-500/35 bg-amber-500/10 text-amber-400';
+    case 'Gas spike':
+      return 'border-purple-500/35 bg-purple-500/10 text-purple-400';
+  }
+}
 
 interface TodayChartPoint {
   time: string;
@@ -132,6 +148,7 @@ export function MyTradesTab({
 }: MyTradesTabProps) {
   const [viewMode, setViewMode] = useState<'today' | 'full_ledger'>('today');
   const [statusFilter, setStatusFilter] = useState<TradeStatusFilter>('all');
+  const [bottleneckFilter, setBottleneckFilter] = useState<BottleneckFilter>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
@@ -244,11 +261,15 @@ export function MyTradesTab({
   const filteredTrades = useMemo(() => {
     return executions
       .filter((item) => {
-        if (statusFilter === 'all') return true;
-        return getNormalizedStatus(item) === statusFilter;
+        const statusMatches =
+          statusFilter === 'all' || getNormalizedStatus(item) === statusFilter;
+        const bottleneckMatches =
+          bottleneckFilter === 'all' ||
+          classifyExecutionBottleneck(item) === bottleneckFilter;
+        return statusMatches && bottleneckMatches;
       })
       .sort((a, b) => (b.executedAt ?? b.createdAt) - (a.executedAt ?? a.createdAt));
-  }, [executions, statusFilter]);
+  }, [executions, statusFilter, bottleneckFilter]);
 
   const handleCopy = async (id: string, value: string) => {
     try {
@@ -517,28 +538,55 @@ export function MyTradesTab({
             </h2>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
-            {(
-              [
-                ['all', 'All'],
-                ['success', 'Success'],
-                ['failed', 'Failed'],
-                ['pending', 'Pending'],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setStatusFilter(key)}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                  statusFilter === key
-                    ? 'bg-sky-600 text-white shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+              {(
+                [
+                  ['all', 'All status'],
+                  ['success', 'Success'],
+                  ['failed', 'Failed'],
+                  ['pending', 'Pending'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setStatusFilter(key)}
+                  className={`px-2.5 py-1 text-[10px] font-medium rounded-md transition-colors cursor-pointer ${
+                    statusFilter === key
+                      ? 'bg-sky-600 text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800">
+              {(
+                [
+                  ['all', 'All'],
+                  ['Frontrun', 'Frontrun'],
+                  ['Slippage', 'Slippage'],
+                  ['Gas spike', 'Gas spike'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setBottleneckFilter(key)}
+                  className={`px-2.5 py-1 text-[10px] font-medium rounded-md transition-colors cursor-pointer ${
+                    bottleneckFilter === key
+                      ? key === 'all'
+                        ? 'bg-slate-700 text-white shadow-sm'
+                        : bottleneckBadgeClass(key)
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -595,6 +643,7 @@ export function MyTradesTab({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
                   {filteredTrades.map((item) => {
                     const normStatus = getNormalizedStatus(item);
+                    const bottleneck = classifyExecutionBottleneck(item);
                     const isExpanded = expandedId === item.id;
                     const [baseSym, quoteSym] = parsePairSymbols(item.pair);
                     const ts = item.executedAt ?? item.createdAt;
@@ -678,6 +727,12 @@ export function MyTradesTab({
                                 <span>Pending</span>
                               </span>
                             )}
+                            {(normStatus === 'failed' || bottleneck !== 'None') &&
+                              bottleneck !== 'None' && (
+                                <span className={`mt-1 inline-flex px-2 py-0.5 rounded-md border text-[10px] font-semibold ${bottleneckBadgeClass(bottleneck)}`}>
+                                  {bottleneck}
+                                </span>
+                              )}
                           </td>
                         </tr>
 
@@ -771,6 +826,7 @@ export function MyTradesTab({
             <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
               {filteredTrades.map((item) => {
                 const normStatus = getNormalizedStatus(item);
+                const bottleneck = classifyExecutionBottleneck(item);
                 const isExpanded = expandedId === item.id;
                 const [baseSym, quoteSym] = parsePairSymbols(item.pair);
                 const ts = item.executedAt ?? item.createdAt;
@@ -821,6 +877,12 @@ export function MyTradesTab({
                         {normStatus === 'pending' && (
                           <span className="text-[10px] font-semibold text-amber-500">Pending</span>
                         )}
+                        {(normStatus === 'failed' || bottleneck !== 'None') &&
+                          bottleneck !== 'None' && (
+                            <span className={`mt-1 inline-flex px-2 py-0.5 rounded-md border text-[10px] font-semibold ${bottleneckBadgeClass(bottleneck)}`}>
+                              {bottleneck}
+                            </span>
+                          )}
                       </div>
                     </div>
 
