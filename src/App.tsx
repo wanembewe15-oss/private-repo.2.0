@@ -100,7 +100,7 @@ import {
   type WalletState,
 } from './utils/wallet.ts';
 
-type NavTab = 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual' | 'wallet_funds';
+type NavTab = 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual' | 'wallet';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('opportunities');
@@ -1376,6 +1376,7 @@ export default function App() {
                 ['lenders', 'Live Lenders'],
                 ['fork_sim', 'Fork Sim'],
                 ['backtester', 'Backtester'],
+                ['wallet', 'Wallet & Funds'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -1402,11 +1403,11 @@ export default function App() {
             <button type="button" onClick={() => setEmergencyPaused((value) => !value)} className={`rounded border px-2 py-1 font-bold ${emergencyPaused ? 'border-red-500 bg-red-600 text-white' : 'border-slate-800 bg-[#0F1622] text-slate-200 hover:border-red-500/60'}`}>
               Kill switch
             </button>
-            <button type="button" onClick={() => setActiveTab('wallet_funds')} className="rounded border border-slate-800 bg-[#0F1622] px-2 py-1 text-slate-200 hover:border-cyan-400/60">
+            <button type="button" onClick={() => setActiveTab('wallet')} className={`rounded border px-2 py-1 text-slate-200 ${activeTab === 'wallet' ? 'border-cyan-400/60 bg-cyan-400/10' : 'border-slate-800 bg-[#0F1622] hover:border-cyan-400/60'}`}>
               <span className="font-mono tabular-nums">
                 {wallet.connected
-                  ? `${truncatedAddress ?? '0x2aaF…7fB4'} · ${(liveBalance?.activeChain?.nativeBalance ?? Number(wallet.balanceNative ?? 0)).toFixed(2)} ETH`
-                  : '0x2aaF…7fB4 · 0.00 ETH'}
+                  ? `${truncatedAddress ?? '0x2aaF…7fB4'} · ${(liveBalance?.activeChain?.nativeBalance ?? Number(wallet.balanceNative ?? 0)).toFixed(4)} ETH`
+                  : '0x2aaF…7fB4 · 0.0000 ETH'}
               </span>
             </button>
           </div>
@@ -1416,7 +1417,7 @@ export default function App() {
       {/* Main Content Container */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 pb-24 md:pb-4">
         {/* Workspace Utility Row */}
-        <div className={`${activeTab === 'opportunities' && oppSubTab === 'feed' ? 'hidden' : 'flex'} flex-wrap items-center justify-between gap-3 py-3 border-b border-slate-200/80 dark:border-slate-800/80`}>
+        <div className={`${(activeTab === 'opportunities' && oppSubTab === 'feed') || activeTab === 'wallet' ? 'hidden' : 'flex'} flex-wrap items-center justify-between gap-3 py-3 border-b border-slate-200/80 dark:border-slate-800/80`}>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
             <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-md mr-2 overflow-x-auto no-scrollbar">
               <button
@@ -2106,7 +2107,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'wallet_funds' && (
+        {activeTab === 'wallet' && (
           <WalletFunds
             wallet={wallet}
             liveBalance={liveBalance}
@@ -2182,16 +2183,10 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => {
-            if (!wallet.connected) {
-              setWalletModalOpen(true);
-            } else {
-              setShowMultiChainBalances((prev) => !prev);
-            }
-          }}
+          onClick={() => setActiveTab('wallet')}
           className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
-            wallet.connected
-              ? 'text-emerald-600 dark:text-emerald-400'
+            activeTab === 'wallet'
+              ? 'text-sky-600 dark:text-sky-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
