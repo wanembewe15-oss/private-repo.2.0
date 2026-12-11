@@ -1731,44 +1731,9 @@ export default function App() {
                 </>
               )}
 
-              <div className="font-mono tabular-nums">
-                <span className="text-slate-500 dark:text-slate-400 font-sans">Dry-Run Balance: </span>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                  ${dryRunLedger.currentBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </span>
-              </div>
-
-              <div className="font-mono tabular-nums">
-                <span className="text-slate-500 dark:text-slate-400 font-sans">Dry-Run P&amp;L: </span>
-                <span
-                  className={`font-semibold ${
-                    dryRunLedger.netPnlUsd >= 0
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-red-600 dark:text-red-400'
-                  }`}
-                >
-                  {dryRunLedger.netPnlUsd >= 0 ? '+' : '-'}$
-                  {Math.abs(dryRunLedger.netPnlUsd).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
-                  ({dryRunLedger.roiPct >= 0 ? '+' : ''}
-                  {dryRunLedger.roiPct.toFixed(2)}%)
-                </span>
-                <span className="ml-1.5 text-slate-400">
-                  · {dryRunLedger.winningCount}W/{dryRunLedger.losingCount}L
-                </span>
-              </div>
             </div>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('opportunities');
-                  setOppSubTab('executions');
-                }}
-                className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                Dry-Run Ledger
-              </button>
               {wallet.connected && (
                 <>
                   {liveBalance && (
@@ -1800,52 +1765,6 @@ export default function App() {
                   </button>
                 </>
               )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 text-xs">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="font-medium text-slate-500 dark:text-slate-400">
-                Executor Status:
-              </span>
-              {executorStatus.connected ? (
-                <>
-                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                    <span>Executor Connected</span>
-                  </span>
-                  <span className="font-mono text-slate-800 dark:text-slate-200 break-all">
-                    {executorStatus.chainShortName}: {executorStatus.address}
-                  </span>
-                  {!executorStatus.isValidEvmAddress && (
-                    <span className="text-[11px] text-amber-600 dark:text-amber-400">
-                      (Check EVM address format — expected 42 chars with 0x prefix)
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-400">
-                  <span>No Executor</span>
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-3 shrink-0">
-              {executorStatus.connected && (
-                <button
-                  type="button"
-                  onClick={() => openExecutorWithdraw(executorStatus.chainId)}
-                  className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
-                >
-                  Withdraw Profits
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => openExecutorSetup(executorStatus.chainId)}
-                className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
-              >
-                Manage Executors
-              </button>
             </div>
           </div>
 
@@ -1924,53 +1843,6 @@ export default function App() {
             </button>
           </div>
         )}
-
-        {(() => {
-          const unreadProfitAlerts = alertEvents.filter((e) => !e.acknowledged);
-          if (!profitAlertConfig.enabled || unreadProfitAlerts.length === 0) return null;
-          const top = unreadProfitAlerts[0];
-          const topIsLive = opportunities.some((o) => o.id === top.opportunityId);
-          return (
-            <div
-              role="status"
-              className="px-4 py-2.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-3"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <BellRing className="w-4 h-4 text-emerald-500 shrink-0" />
-                <span className="truncate">
-                  <strong>Profitable Alert ({unreadProfitAlerts.length}):</strong> {top.pair} on{' '}
-                  {top.chainName} ({top.buyDex} → {top.sellDex}) ·{' '}
-                  <span className="font-mono font-semibold">
-                    +${top.netProfitUsd.toFixed(2)} net ({top.grossSpreadBps.toFixed(1)} bps)
-                  </span>
-                </span>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                {topIsLive && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleAcknowledgeAlert(top.id);
-                      setActiveTab('opportunities');
-                      setOppSubTab('feed');
-                      setSelectedOpportunityId(top.opportunityId);
-                    }}
-                    className="px-2.5 py-1 text-[11px] font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
-                  >
-                    Simulate Route
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleAcknowledgeAllAlerts}
-                  className="font-medium underline cursor-pointer"
-                >
-                  Acknowledge
-                </button>
-              </div>
-            </div>
-          );
-        })()}
 
         {error && (
           <div className="px-4 py-3 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400">
@@ -2191,7 +2063,7 @@ export default function App() {
           }`}
         >
           <Wallet className="w-4 h-4 mb-0.5" />
-          <span>Wallet</span>
+          <span className="whitespace-nowrap text-[8px]">Wallet &amp; Funds</span>
         </button>
 
         <button
