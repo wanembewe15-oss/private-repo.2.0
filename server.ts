@@ -5100,6 +5100,15 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       return;
     }
     const cfg = CHAIN_CONFIGS[body.chainId];
+    if (body.chainIdNum !== undefined && body.chainIdNum !== cfg.chainIdNum) {
+      res.status(400).json({
+        error:
+          body.chainIdNum === 11155111
+            ? 'Sepolia fork simulation requires the server to be configured with SEPOLIA_RPC_URL.'
+            : `Requested chain ID ${body.chainIdNum} does not match configured ${cfg.name} (${cfg.chainIdNum}).`,
+      });
+      return;
+    }
     const customForkRpcUrl = validateForkRpcUrl(body.forkRpcUrl);
     const activeRpcUrls = customForkRpcUrl ? [customForkRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
     const lender: 'aave_v3' | 'balancer_v2' | 'uniswap_v3' =
