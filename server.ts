@@ -5207,6 +5207,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       chainId: body.chainId,
       address: quoteAddress,
       tokenLabel: 'quoteToken',
+      providedDecimals: body.quoteDecimals,
       fetchOnChainDecimals: async (tokenAddr) => {
         try {
           const resHex = await runPinnedEthCall(activeRpcUrls, tokenAddr, '0x313ce567', blockTag);
