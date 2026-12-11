@@ -94,6 +94,7 @@ export function matchesProfitAlertRule(
   config: ProfitAlertConfig
 ): boolean {
   if (!config.enabled) return false;
+  if (opp.dataSource === 'demo') return false;
   if (config.liveDexOnly && opp.dataSource !== 'live_dex') return false;
   if (opp.status === 'gas_unprofitable' || opp.status === 'slippage_risk' || opp.status === 'low_liquidity') {
     return false;

@@ -326,16 +326,16 @@ export default function App() {
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
   const [forkSimPrefill, setForkSimPrefill] = useState<{
     chainId: ChainKey;
+    chainIdNum: number;
     baseAsset: string;
     baseAssetAddress: string;
     baseAssetDecimals?: number;
     quoteAsset: string;
     optimalLoanUsd: number;
     assetPriceUsd: number | null;
-    loanAmountToken?: number;
-    lender?: 'aave_v3' | 'balancer_v2' | 'uniswap_v3';
-    buyDex?: string;
-    sellDex?: string;
+    buyDex: string;
+    sellDex: string;
+    dataSource: 'live_dex' | 'reference_feed' | 'demo';
   } | null>(null);
   const [gasUnits, setGasUnits] = useState<number>(() => {
     try {
@@ -497,7 +497,7 @@ export default function App() {
           netProfitUsd: Math.max(sample.netProfitUsd, profitAlertConfig.minNetProfitUsd),
           grossSpreadBps: Math.max(sample.grossSpreadBps, profitAlertConfig.minSpreadBps),
           optimalBorrowUsd: sample.optimalBorrowUsd,
-          dataSource: sample.dataSource,
+          dataSource: 'demo',
           triggeredAt: now,
           acknowledged: false,
         }
@@ -512,7 +512,7 @@ export default function App() {
           netProfitUsd: Math.max(12.5, profitAlertConfig.minNetProfitUsd),
           grossSpreadBps: Math.max(28.4, profitAlertConfig.minSpreadBps),
           optimalBorrowUsd: 25000,
-          dataSource: 'live_dex',
+          dataSource: 'demo',
           triggeredAt: now,
           acknowledged: false,
         };
@@ -1334,6 +1334,7 @@ export default function App() {
     let loss = 0;
     for (const item of executions) {
       if (item.mode !== 'onchain') continue;
+      if (item.dataSource === 'demo') continue;
       const ts = item.executedAt ?? item.createdAt;
       if (toLocalDateKey(ts) !== todayKey) continue;
       const pnl =
@@ -1352,6 +1353,7 @@ export default function App() {
       .filter(
         (item) =>
           item.mode === 'onchain' &&
+          item.dataSource !== 'demo' &&
           (item.executedAt ?? item.createdAt) > circuitBreakerResetAt
       )
       .sort((a, b) => (b.executedAt ?? b.createdAt) - (a.executedAt ?? a.createdAt));
@@ -2083,6 +2085,7 @@ export default function App() {
                         : null;
                 setForkSimPrefill({
                   chainId: opportunity.chainId,
+                  chainIdNum: opportunity.chainIdNum,
                   baseAsset,
                   baseAssetAddress: opportunity.baseAddress,
                   ...(opportunity.baseDecimals !== undefined
@@ -2093,6 +2096,7 @@ export default function App() {
                   assetPriceUsd,
                   buyDex: opportunity.buyDex,
                   sellDex: opportunity.sellDex,
+                  dataSource: opportunity.dataSource,
                 });
                 setActiveTab('fork_sim');
               }}
@@ -2151,30 +2155,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'lenders' && (
-          <LenderVerifier
-            onSimulateWithLender={({ chainId, lender, asset, loanAmount }) => {
-              const provider =
-                lender === 'balancer'
-                  ? 'balancer_v2'
-                  : lender === 'aave'
-                    ? 'aave_v3'
-                    : 'uniswap_v3';
-              setForkSimPrefill({
-                chainId,
-                baseAsset: asset.symbol,
-                baseAssetAddress: asset.address,
-                baseAssetDecimals: asset.decimals,
-                quoteAsset: 'USDC',
-                optimalLoanUsd: loanAmount * asset.priceUsd,
-                assetPriceUsd: asset.priceUsd,
-                loanAmountToken: loanAmount,
-                lender: provider,
-              });
-              setActiveTab('fork_sim');
-            }}
-          />
-        )}
+        {activeTab === 'lenders' && <LenderVerifier />}
 
         {activeTab === 'fork_sim' && (
           <ForkSimulator

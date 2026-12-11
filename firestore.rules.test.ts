@@ -38,6 +38,11 @@ test('Firestore Rules: enforces ExecutionAuditLog & ScanAuditLog ownership, boun
   assert.match(rules, /data\.status in \['waiting', 'confirmed', 'dry_run', 'failed'\]/);
   assert.match(rules, /data\.mode in \['onchain', 'paper_dry_run', 'queued'\]/);
   assert.match(rules, /existing\(\)\.status == 'waiting'/);
+  assert.match(rules, /incoming\(\)\.status in \['waiting', 'confirmed', 'dry_run', 'failed'\]/);
+  assert.match(rules, /incoming\(\)\.status != 'confirmed' \|\| incoming\(\)\.mode == 'onchain'/);
+  assert.match(rules, /incoming\(\)\.status != 'dry_run' \|\| incoming\(\)\.mode == 'paper_dry_run'/);
+  assert.match(rules, /existing\(\)\.txHash == '' \|\| incoming\(\)\.txHash == existing\(\)\.txHash/);
+  assert.match(rules, /existing\(\)\.walletAddress == '' \|\| incoming\(\)\.walletAddress == existing\(\)\.walletAddress/);
   assert.match(rules, /match \/executions\/\{executionId\}[\s\S]*allow get:.*resource == null \|\| existing\(\)\.uid == request\.auth\.uid/);
   assert.match(rules, /match \/executions\/\{executionId\}[\s\S]*allow list: if isValidId\(userId\) && isOwner\(userId\);/);
   assert.match(rules, /match \/scanAudits\/\{auditId\}[\s\S]*allow get:.*resource == null \|\| existing\(\)\.uid == request\.auth\.uid/);

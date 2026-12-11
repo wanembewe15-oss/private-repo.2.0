@@ -179,6 +179,11 @@ export function BatchExecuteDrawer({
   const runBatchSimulation = useCallback(
     async (reason: 'params' | 'quote' | 'manual' = 'params') => {
       const activeOpps = opportunitiesRef.current;
+      if (activeOpps.some((opportunity) => opportunity.dataSource === 'demo')) {
+        setSimError('Demo opportunities cannot be included in batch execution.');
+        setBatchSim(null);
+        return;
+      }
       if (activeOpps.length < 2) return;
 
       if (!authReady) {
@@ -557,6 +562,18 @@ export function BatchExecuteDrawer({
   };
 
   const handleExecuteBatch = async (dryRunOnly: boolean) => {
+    if (opportunities.some((opportunity) => opportunity.dataSource === 'demo')) {
+      setReceipt({
+        mode: 'paper_dry_run',
+        txHash: '',
+        chainIdNum: opportunities[0]?.chainIdNum ?? 0,
+        blockNumber: null,
+        status: 'failed',
+        detail: 'Demo opportunities cannot be included in batch execution.',
+        timestamp: Date.now(),
+      });
+      return;
+    }
     if (!batchSim) return;
 
     if (!dryRunOnly && (liveBlockers.length > 0 || !preflight?.ready)) {

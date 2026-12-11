@@ -124,6 +124,7 @@ interface ForkSimulatorPrefill {
   assetPriceUsd: number | null;
   buyDex: string;
   sellDex: string;
+  dataSource: 'live_dex' | 'reference_feed' | 'demo';
 }
 
 interface ForkSimulatorProps {
@@ -341,7 +342,9 @@ export function ForkSimulator({
     mevProtectionDefault
   );
   const effectiveMode: 'simulation' | 'live' =
-    executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation';
+    executionMode === 'live' && liveExecutionEnabled && prefill?.dataSource !== 'demo'
+      ? 'live'
+      : 'simulation';
 
   const runSimulation = async () => {
     if (!isAuthenticated) {
@@ -364,6 +367,7 @@ export function ForkSimulator({
         body: JSON.stringify({
           chainId,
           ...(isSepolia ? { chainIdNum: 11155111 } : {}),
+          ...(prefill ? { dataSource: prefill.dataSource } : {}),
           lender,
           assetAddress: assetAddress.trim(),
           assetSymbol: assetSymbol.trim(),
@@ -423,6 +427,7 @@ export function ForkSimulator({
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-[250px_1fr]">
         <aside className="h-fit rounded-md border border-slate-800 bg-[#0F1622] p-3">
+          {prefill?.dataSource === 'demo' && <div className="mb-2 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1.5 text-[9px] text-amber-300">DEMO SAMPLE — illustrative data only. This route is forced to simulation and cannot be queued as live execution.</div>}
           <div className="mb-3 flex items-center gap-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">
             <span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/15 text-cyan-300">⌁</span>
             <div><span className="block text-slate-300">{isCustomOverride ? 'Custom override' : prefill ? 'Prefilled from feed' : 'Default asset'}</span><span className="text-[9px] text-slate-500">{assetSymbol || 'Custom ERC-20'}/{quoteAssetSymbol} · {buyDex} &rarr; {sellDex}</span></div>
@@ -589,10 +594,10 @@ export function ForkSimulator({
             ))}
           </div>
           <div className="mt-3 grid grid-cols-4 border-t border-slate-800 pt-3">
-            <div><span className="text-[9px] text-slate-500">Gross spread</span><span className="mt-1 block text-slate-100">$61,200</span></div>
-            <div><span className="text-[9px] text-slate-500">Gas used</span><span className="mt-1 block text-slate-100">{result ? result.estimatedGasUsed.toLocaleString() : '61,200'} gas · $1.08</span></div>
-            <div><span className="text-[9px] text-slate-500">Loan fee</span><span className="mt-1 block text-slate-100">${result ? (borrowUsd * result.lenderFeeBps / 10000).toFixed(2) : '0.00'}</span></div>
-            <div><span className="text-[9px] text-slate-500">Net result</span><span className={`mt-1 block ${result?.success ? 'text-cyan-300' : 'text-red-400'}`}>{result?.success ? `+$${result.netProfitUsd.toFixed(2)}` : 'Reverted · $0 loss'}</span></div>
+            <div><span className="text-[9px] text-slate-500">Gross spread</span><span className="mt-1 block text-slate-100">{prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}$61,200</span></div>
+            <div><span className="text-[9px] text-slate-500">Gas used</span><span className="mt-1 block text-slate-100">{prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}{result ? result.estimatedGasUsed.toLocaleString() : '61,200'} gas · $1.08</span></div>
+            <div><span className="text-[9px] text-slate-500">Loan fee</span><span className="mt-1 block text-slate-100">{prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}${result ? (borrowUsd * result.lenderFeeBps / 10000).toFixed(2) : '0.00'}</span></div>
+            <div><span className="text-[9px] text-slate-500">Net result</span><span className={`mt-1 block ${result?.success ? 'text-cyan-300' : 'text-red-400'}`}>{prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}{result?.success ? `+$${result.netProfitUsd.toFixed(2)}` : 'Reverted · $0 loss'}</span></div>
           </div>
           <div className="mt-4"><div className="font-sans text-sm font-semibold text-slate-200">Revert decoder</div><label className="mt-2 block text-[9px] text-slate-500">Revert payload (hex)<textarea value={rawHexInput} onChange={(event) => setRawHexInput(event.target.value)} rows={3} className="mt-1 w-full resize-none rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[9px] text-slate-400" /></label><div className="mt-2 rounded border border-amber-500/20 bg-amber-500/[0.08] px-3 py-2"><div className="text-[9px] text-amber-300">{decodedCustomHex?.errorType ?? 'BALANCER'} · BalancerVaultError</div><div className="mt-1 text-[9px] text-slate-300">{decodedCustomHex?.name ? `${decodedCustomHex.name}: ${decodedCustomHex.reason}` : 'INSUFFICIENT_FLASHLOAN_BALANCE: The Vault holds less of the requested loan asset.'}</div></div></div>
         </section>
@@ -612,7 +617,7 @@ export function ForkSimulator({
         </div>
 
         <div className="flex items-center gap-2 self-start">
-          {result?.success && onQueueExecution && (
+          {result?.success && onQueueExecution && prefill?.dataSource !== 'demo' && (
             <button
               type="button"
               onClick={async () => {
@@ -979,7 +984,7 @@ export function ForkSimulator({
                   )}
                   <div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {result.success
+                      {prefill?.dataSource === 'demo' ? 'DEMO SAMPLE · ' : ''}{result.success
                         ? `Verified Simulation Succeeded · Net +$${result.netProfitUsd.toFixed(2)}`
                         : result.revertInfo
                           ? `Simulation Reverted · ${result.revertInfo.name}`

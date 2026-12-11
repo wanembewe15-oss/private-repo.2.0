@@ -79,7 +79,7 @@ export interface OpportunityEconomicsParams {
   sellLiquidityUsd: number;
   estGasUsd: number;
   flashProvider: FlashLoanProviderKey;
-  dataSource?: 'live_dex' | 'reference_feed';
+  dataSource?: 'live_dex' | 'reference_feed' | 'demo';
   baseAddress?: string;
   quoteAddress?: string;
   lenderConfigured?: boolean;
@@ -153,7 +153,7 @@ export function evaluateOpportunityEconomics(
     ethers.getAddress(params.quoteAddress!) !== ethers.ZeroAddress;
   const lenderConfigured = params.lenderConfigured !== false;
   const routersVerified = params.buyRouterVerified !== false && params.sellRouterVerified !== false;
-  const isLiveFeed = params.dataSource !== 'reference_feed';
+  const isLiveFeed = params.dataSource !== 'reference_feed' && params.dataSource !== 'demo';
 
   const safetyNotes: string[] = [];
   let status: OpportunityStatus = 'estimated_profitable';
@@ -177,7 +177,11 @@ export function evaluateOpportunityEconomics(
     status = 'observed';
     validationStage = 'observed';
     if (!isLiveFeed) {
-      safetyNotes.push('Reference benchmark observation only — not backed by live DEX pool quotes.');
+      safetyNotes.push(
+        params.dataSource === 'demo'
+          ? 'Demo sample observation only — values are illustrative, not live DEX pool quotes.'
+          : 'Reference benchmark observation only — not backed by live DEX pool quotes.'
+      );
     }
     if (!hasValidTokens) {
       safetyNotes.push('Base or quote token address missing or unverified.');

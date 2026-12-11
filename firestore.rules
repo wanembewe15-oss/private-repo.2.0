@@ -331,6 +331,12 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidExecutionAuditLog(incoming())
           && existing().status == 'waiting'
+          && incoming().status in ['waiting', 'confirmed', 'dry_run', 'failed']
+          && (incoming().status != 'confirmed' || incoming().mode == 'onchain')
+          && (incoming().status != 'dry_run' || incoming().mode == 'paper_dry_run')
+          && (incoming().status != 'waiting' || incoming().mode == 'queued')
+          && (!('txHash' in existing()) || existing().txHash == null || existing().txHash == '' || incoming().txHash == existing().txHash)
+          && (!('walletAddress' in existing()) || existing().walletAddress == null || existing().walletAddress == '' || incoming().walletAddress == existing().walletAddress)
           && incoming().uid == existing().uid
           && incoming().id == existing().id
           && incoming().createdAt == existing().createdAt

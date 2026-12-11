@@ -83,7 +83,7 @@ export function TopProfitDashboard({
   const todayStats = useMemo(() => {
     const todayKey = toLocalDateKey(Date.now());
     const todayTrades = executions.filter((item) => {
-      if (item.status === 'waiting') return false;
+      if (item.status === 'waiting' || item.dataSource === 'demo') return false;
       const ts = item.executedAt ?? item.createdAt;
       return toLocalDateKey(ts) === todayKey;
     });

@@ -15,6 +15,7 @@ import {
   flashExecutorInterface,
   isSupportedExecutorLender,
 } from '../src/lib/executorAbi.ts';
+import { resolveForkSimulationLender } from '../src/lib/forkSimulationLender.ts';
 import {
   detectBatchOpportunityConflict,
   selectNonConflictingBatch,
@@ -218,6 +219,44 @@ test('Contract ABI: encodeExecuteFlashArbitrage round-trips ArbParams calldata c
   assert.equal(isSupportedExecutorLender('spark_dai'), false);
 });
 
+test('Fork simulation lender values encode the matching executor enum', () => {
+  const asset = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
+  const quoteAsset = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+  const router = '0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506';
+  const pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
+  const expectedLenders = [
+    ['aave', 'aave_v3', 0],
+    ['balancer', 'balancer_v2', 1],
+    ['uniswap', 'uniswap_v3', 2],
+  ] as const;
+
+  for (const [requestLender, provider, enumValue] of expectedLenders) {
+    const resolvedLender = resolveForkSimulationLender(requestLender);
+    assert.equal(resolvedLender, provider);
+    assert.ok(resolvedLender);
+    const calldata = encodeExecuteFlashArbitrage({
+      lender: resolvedLender,
+      asset,
+      quoteAsset,
+      amount: ethers.parseEther('1'),
+      buyRouter: router,
+      sellRouter: router,
+      buyCalldata: '0x',
+      sellCalldata: '0x',
+      minProfit: 0n,
+      expectedPool: pool,
+    });
+    const decoded = flashExecutorInterface.decodeFunctionData(
+      'executeFlashArbitrage',
+      calldata
+    );
+    assert.equal(Number(decoded[0]), enumValue);
+    assert.equal(Number(decoded[3].lender), enumValue);
+  }
+
+  assert.equal(resolveForkSimulationLender('unsupported'), null);
+});
+
 test('Token Decimals: resolves 6, 8, 18, and 0 decimals accurately and converts borrow & minProfit in asset units', async () => {
   // 6-decimal USDC on Arbitrum
   const usdcMeta = await resolveTokenDecimals({
@@ -226,6 +265,19 @@ test('Token Decimals: resolves 6, 8, 18, and 0 decimals accurately and converts 
   });
   assert.equal(usdcMeta.decimals, 6);
   assert.equal(usdcMeta.source, 'registry');
+
+  const sepoliaTokens = [
+    ['0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8', 6],
+    ['0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', 6],
+    ['0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14', 18],
+    ['0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c', 18],
+    ['0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0', 6],
+  ] as const;
+  for (const [address, decimals] of sepoliaTokens) {
+    const tokenMeta = await resolveTokenDecimals({ chainId: 'ethereum', address });
+    assert.equal(tokenMeta.decimals, decimals);
+    assert.equal(tokenMeta.source, 'registry');
+  }
 
   // 8-decimal WBTC on Arbitrum
   const wbtcMeta = await resolveTokenDecimals({

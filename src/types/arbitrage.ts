@@ -44,6 +44,10 @@ export type FlashLoanProviderKey =
   | 'uniswap_v3'
   | 'spark_dai';
 
+export type ForkSimulationLender = 'aave' | 'balancer' | 'uniswap';
+
+export type OpportunityDataSource = 'live_dex' | 'reference_feed' | 'demo';
+
 export interface ChainConfig {
   id: ChainKey;
   chainIdNum: number;
@@ -129,7 +133,7 @@ export interface ArbitrageOpportunity {
   blockAge?: number;
   wsConnected?: boolean;
   detectedAt: number;
-  dataSource: 'live_dex' | 'reference_feed';
+  dataSource: OpportunityDataSource;
   safetyNotes: string[];
 }
 
@@ -188,7 +192,7 @@ export interface SimulationRequest {
   sellPairAddress?: string;
   buyPoolFeePpm?: number;
   sellPoolFeePpm?: number;
-  dataSource?: 'live_dex' | 'reference_feed';
+  dataSource?: OpportunityDataSource;
   buyPriceUsd: number;
   sellPriceUsd: number;
   buyLiquidityUsd: number;
@@ -294,12 +298,15 @@ export interface ForkTraceStep {
 
 export interface ForkSimulationRequest {
   chainId: ChainKey;
+  chainIdNum?: number;
   forkRpcUrl?: string;
-  lender: 'aave_v3' | 'balancer_v2' | 'uniswap_v3';
+  dataSource?: OpportunityDataSource;
+  lender: ForkSimulationLender;
   assetAddress: string;
   assetSymbol: string;
   assetDecimals?: number;
   quoteAddress: string;
+  quoteDecimals?: number;
   borrowUsd: number;
   buyDex: string;
   sellDex: string;
@@ -575,6 +582,7 @@ export interface ContractExecutionRecord {
   mevProtection?: MevProtectionMode;
   explorerUrl?: string;
   detail: string;
+  dataSource?: OpportunityDataSource;
   walletAddress?: string | null;
   createdAt: number;
   executedAt?: number | null;
@@ -640,7 +648,7 @@ export interface ProfitAlertEvent {
   netProfitUsd: number;
   grossSpreadBps: number;
   optimalBorrowUsd: number;
-  dataSource: 'live_dex' | 'reference_feed';
+  dataSource: OpportunityDataSource;
   triggeredAt: number;
   acknowledged: boolean;
 }
@@ -679,6 +687,7 @@ export interface ExecutorBalancesReport {
 
 export interface LivePreflightRequest {
   chainId: ChainKey;
+  dataSource?: OpportunityDataSource;
   executorAddress: string;
   callerAddress: string;
   calldataHex: string;
@@ -785,7 +794,7 @@ export interface BatchSimulationItemInput {
   borrowUsd: number;
   buyLiquidityUsd?: number;
   sellLiquidityUsd?: number;
-  dataSource?: 'live_dex' | 'reference_feed';
+  dataSource?: OpportunityDataSource;
   liquidityBlockHeight?: number;
   blockNumber?: number;
 }

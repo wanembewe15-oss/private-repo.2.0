@@ -179,7 +179,7 @@ export function resolveVerifiedDexRouter(chainId: ChainKey, dexLabel: string): R
 }
 
 export interface RouteValidationInputs {
-  quoteDataSource: 'live_dex' | 'reference_feed' | 'manual';
+  quoteDataSource: 'live_dex' | 'reference_feed' | 'demo' | 'manual';
   quoteValid: boolean;
   tokensValid: boolean;
   lenderValid: boolean;
@@ -202,6 +202,8 @@ export function buildValidationStageSummary(inputs: RouteValidationInputs): Vali
     reasons.push('Quote data is missing, inverted, or failed freshness validation.');
   } else if (inputs.quoteDataSource === 'reference_feed') {
     reasons.push('Opportunity originates from reference benchmark data rather than live DEX pool quotes.');
+  } else if (inputs.quoteDataSource === 'demo') {
+    reasons.push('Opportunity uses illustrative demo data and is not backed by live DEX pool quotes.');
   }
 
   const estimatedProfitability =
@@ -212,7 +214,7 @@ export function buildValidationStageSummary(inputs: RouteValidationInputs): Vali
 
   const simulatedExecutableRoute =
     estimatedProfitability &&
-    inputs.quoteDataSource !== 'reference_feed' &&
+    inputs.quoteDataSource === 'live_dex' &&
     inputs.tokensValid &&
     inputs.lenderValid &&
     inputs.routersValid &&

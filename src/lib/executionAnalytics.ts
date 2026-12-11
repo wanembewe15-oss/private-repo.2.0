@@ -129,6 +129,7 @@ export function buildPnlTimeline(params: {
   const events: TimelineEvent[] = [];
 
   for (const r of executions) {
+    if (r.dataSource === 'demo') continue;
     const ts = r.executedAt ?? r.createdAt;
     if (!Number.isFinite(ts)) continue;
     const isDryRun = r.status === 'dry_run' || (r.status === 'failed' && Boolean(r.isDryRun));
@@ -253,6 +254,7 @@ export function buildDailyPnlMap(
   const map = new Map<string, DailyPnlBucket>();
 
   for (const r of executions) {
+    if (r.dataSource === 'demo') continue;
     if (r.status === 'waiting') continue;
     const isDryRun = r.status === 'dry_run' || (r.status === 'failed' && Boolean(r.isDryRun));
     const isReal = r.status === 'confirmed' || (r.status === 'failed' && !r.isDryRun);
@@ -390,6 +392,7 @@ export function groupExecutionsByDate(
   const groupMap = new Map<string, ExecutionDateGroup>();
 
   for (const item of sorted) {
+    if (item.dataSource === 'demo') continue;
     const ts = item.executedAt ?? item.createdAt;
     const dateKey = toLocalDateKey(ts);
     let group = groupMap.get(dateKey);
@@ -496,6 +499,7 @@ export function buildDailyPerformanceSeries(params: {
   const bucketMap = new Map<string, RawDayBucket>();
 
   for (const r of executions) {
+    if (r.dataSource === 'demo') continue;
     if (r.status === 'waiting') continue;
 
     const isDryRun =

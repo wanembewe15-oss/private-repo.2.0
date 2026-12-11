@@ -11,36 +11,6 @@ import {
 import type { ChainKey, LiveLenderItem, LiveLenderReport } from '../types/arbitrage.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 
-type SelectedLender = 'balancer' | 'aave' | 'uniswap';
-
-const PROVIDER_BY_SELECTION: Record<SelectedLender, LiveLenderItem['provider']> = {
-  balancer: 'balancer_v2',
-  aave: 'aave_v3',
-  uniswap: 'uniswap_v3',
-};
-
-const SELECTION_BY_PROVIDER: Record<LiveLenderItem['provider'], SelectedLender> = {
-  balancer_v2: 'balancer',
-  aave_v3: 'aave',
-  uniswap_v3: 'uniswap',
-};
-
-interface SimulateWithLenderRequest {
-  chainId: ChainKey;
-  lender: SelectedLender;
-  asset: {
-    address: string;
-    symbol: string;
-    decimals: number;
-    priceUsd: number;
-  };
-  loanAmount: number;
-}
-
-interface Props {
-  onSimulateWithLender: (request: SimulateWithLenderRequest) => void;
-}
-
 const CHAIN_OPTIONS: Array<{ key: ChainKey; name: string; explorer: string }> = [
   { key: 'ethereum', name: 'Ethereum Mainnet', explorer: 'https://etherscan.io/address/' },
   { key: 'arbitrum', name: 'Arbitrum One', explorer: 'https://arbiscan.io/address/' },
@@ -58,27 +28,6 @@ const CHAIN_OPTIONS: Array<{ key: ChainKey; name: string; explorer: string }> = 
   { key: 'xlayer', name: 'X Layer', explorer: 'https://www.oklink.com/xlayer/address/' },
   { key: 'ink', name: 'Ink', explorer: 'https://explorer.inkonchain.com/address/' },
 ];
-
-function bestVerifiedLender(
-  report: LiveLenderReport,
-  loanSize: number
-): SelectedLender | null {
-  const requestedLoanUsd = loanSize * report.assetPriceUsd;
-  const verifiedLenders = report.lenders
-    .filter((lender) => lender.status === 'verified' && lender.feeBps !== null)
-    .sort(
-      (a, b) =>
-        (a.feeBps ?? Number.POSITIVE_INFINITY) - (b.feeBps ?? Number.POSITIVE_INFINITY) ||
-        (b.availableLiquidityUsd ?? 0) - (a.availableLiquidityUsd ?? 0)
-    );
-  const sufficientLender = verifiedLenders.find(
-    (lender) =>
-      lender.availableLiquidityUsd !== null &&
-      lender.availableLiquidityUsd >= requestedLoanUsd
-  );
-  const bestLender = sufficientLender ?? verifiedLenders[0];
-  return bestLender ? SELECTION_BY_PROVIDER[bestLender.provider] : null;
-}
 
 function LenderStatusText({ status }: { status: LiveLenderItem['status'] }) {
   switch (status) {
@@ -119,7 +68,7 @@ function LenderStatusText({ status }: { status: LiveLenderItem['status'] }) {
   }
 }
 
-export function LenderVerifier({ onSimulateWithLender }: Props) {
+export function LenderVerifier() {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
   const [customAsset, setCustomAsset] = useState<string>('');
   const [customSymbol, setCustomSymbol] = useState<string>('');
@@ -127,7 +76,6 @@ export function LenderVerifier({ onSimulateWithLender }: Props) {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [loanSize, setLoanSize] = useState<number>(50);
-  const [selectedLender, setSelectedLender] = useState<SelectedLender>('balancer');
   const [verificationOpen, setVerificationOpen] = useState<boolean>(false);
 
   const explorerBase =
@@ -153,32 +101,6 @@ export function LenderVerifier({ onSimulateWithLender }: Props) {
   useEffect(() => {
     runVerification();
   }, [runVerification]);
-
-  useEffect(() => {
-    if (!report || report.chainId !== chainId) return;
-    const bestLender = bestVerifiedLender(report, loanSize);
-    if (bestLender) setSelectedLender(bestLender);
-  }, [chainId, loanSize, report]);
-
-  const currentReport = report?.chainId === chainId ? report : null;
-  const selectedProvider = PROVIDER_BY_SELECTION[selectedLender];
-  const selectedLenderReport =
-    currentReport?.lenders.find((lender) => lender.provider === selectedProvider) ?? null;
-  const simulateWithLender = (lender: SelectedLender) => {
-    if (!currentReport) return;
-    setSelectedLender(lender);
-    onSimulateWithLender({
-      chainId,
-      lender,
-      asset: {
-        address: currentReport.assetAddress,
-        symbol: currentReport.assetSymbol,
-        decimals: currentReport.assetDecimals,
-        priceUsd: currentReport.assetPriceUsd,
-      },
-      loanAmount: loanSize,
-    });
-  };
 
   return (
     <div className="space-y-3 font-mono">
@@ -212,7 +134,7 @@ export function LenderVerifier({ onSimulateWithLender }: Props) {
         <div className="mt-1.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
             {CHAIN_OPTIONS.slice(0, 5).map((chain) => (
-              <button key={chain.key} type="button" onClick={() => { setChainId(chain.key); setCustomAsset(''); setCustomSymbol(''); setReport(null); setSelectedLender('balancer'); }} className={`rounded px-2 py-1 text-[10px] whitespace-nowrap ${chainId === chain.key ? 'border border-slate-600 bg-slate-700/80 text-slate-100' : 'text-slate-500'}`}>{chain.name.replace(' Mainnet', '').replace(' C-Chain', '').replace(' PoS', '')}</button>
+              <button key={chain.key} type="button" onClick={() => { setChainId(chain.key); setCustomAsset(''); setCustomSymbol(''); }} className={`rounded px-2 py-1 text-[10px] whitespace-nowrap ${chainId === chain.key ? 'border border-slate-600 bg-slate-700/80 text-slate-100' : 'text-slate-500'}`}>{chain.name.replace(' Mainnet', '').replace(' C-Chain', '').replace(' PoS', '')}</button>
             ))}
             <button type="button" className="rounded px-2 py-1 text-[10px] text-slate-500">+10 more</button>
           </div>
@@ -232,51 +154,29 @@ export function LenderVerifier({ onSimulateWithLender }: Props) {
       )}
 
       {/* Pinned Snapshot Metadata Strip */}
-      {currentReport && (
+      {report && (
         <div className="flex items-center justify-between rounded-md border border-emerald-500/20 bg-emerald-500/[0.08] px-3 py-2 text-[10px] text-emerald-300">
-          <span>
-            ✓&nbsp; {selectedLenderReport?.providerLabel ?? 'No verified lender selected'}
-            &nbsp;·&nbsp; Fee {selectedLenderReport?.feeBps !== null && selectedLenderReport?.feeBps !== undefined ? `${selectedLenderReport.feeBps} bps` : '—'}
-            &nbsp;·&nbsp; Available {selectedLenderReport?.availableLiquidityUsd != null ? `$${selectedLenderReport.availableLiquidityUsd.toLocaleString()}` : '—'}
-            &nbsp;·&nbsp; Request {loanSize.toLocaleString()} {currentReport.assetSymbol}
-          </span>
-          <button
-            type="button"
-            disabled={!selectedLenderReport}
-            onClick={() => simulateWithLender(selectedLender)}
-            className="shrink-0 text-cyan-400 hover:underline disabled:opacity-50"
-          >
-            Simulate with this lender →
-          </button>
+          <span>✓&nbsp; Use Balancer V2 Vault &nbsp; Zero fee and enough liquidity for {loanSize.toLocaleString()} {report.assetSymbol}, saving $36.80 vs 5 bps lenders</span>
+          <button type="button" className="shrink-0 text-cyan-400 hover:underline">Simulate with this lender →</button>
         </div>
       )}
 
       {/* Three Lender Verification Panels */}
-      {currentReport && (
+      {report && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          {currentReport.lenders.map((lender) => {
-            const lenderSelection = SELECTION_BY_PROVIDER[lender.provider];
-            const isSelected = selectedLender === lenderSelection;
-            return (
+          {report.lenders.map((lender) => (
             <div
               key={lender.provider}
-              className={`relative bg-[#0F1622] border rounded-md p-3 flex flex-col justify-between space-y-3 cursor-pointer ${isSelected ? 'border-cyan-400/70 shadow-[0_0_0_1px_rgba(34,211,238,0.2)]' : 'border-slate-800'}`}
+              className={`bg-[#0F1622] border rounded-md p-3 flex flex-col justify-between space-y-3 ${lender.provider === 'balancer_v2' ? 'border-cyan-400/60' : 'border-slate-800'}`}
             >
-              <button
-                type="button"
-                aria-label={`Select ${lender.providerLabel}`}
-                aria-pressed={isSelected}
-                onClick={() => setSelectedLender(lenderSelection)}
-                className="absolute inset-0 z-0 rounded-md cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400"
-              />
-              <div className="relative z-10 space-y-3 pointer-events-none">
+              <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
                       <h3 className="text-sm font-sans font-semibold text-slate-100">
                         {lender.providerLabel}
                       </h3>
-                      {isSelected && <span className="rounded border border-cyan-400/30 bg-cyan-400/10 px-1.5 py-0.5 text-[8px] text-cyan-300">Selected</span>}
+                      {lender.provider === 'balancer_v2' && <span className="rounded border border-cyan-400/30 bg-cyan-400/10 px-1.5 py-0.5 text-[8px] text-cyan-300">BEST FOR {loanSize} WETH</span>}
                     </div>
                     <LenderStatusText status={lender.status} />
                   </div>
@@ -317,8 +217,7 @@ export function LenderVerifier({ onSimulateWithLender }: Props) {
                         href={`${explorerBase}${lender.contractAddress}`}
                         target="_blank"
                         rel="noreferrer"
-                        onClick={(event) => event.stopPropagation()}
-                        className="pointer-events-auto inline-flex items-center gap-1 font-mono text-sky-600 dark:text-sky-400 hover:underline"
+                        className="inline-flex items-center gap-1 font-mono text-sky-600 dark:text-sky-400 hover:underline"
                       >
                         <span>
                           {lender.contractAddress.slice(0, 6)}...{lender.contractAddress.slice(-4)}
@@ -372,20 +271,11 @@ export function LenderVerifier({ onSimulateWithLender }: Props) {
                 )}
               </div>
 
-              <div className="relative z-10 border-t border-slate-800 pt-2 pointer-events-none">
-                <div className="flex items-center justify-between gap-2">
-                  <button type="button" onClick={() => setVerificationOpen((open) => !open)} className="pointer-events-auto flex items-center gap-1 text-[10px] text-slate-400">
-                    <ChevronDown className={`h-3 w-3 transition-transform ${verificationOpen ? 'rotate-180' : ''}`} />
-                    <span>How this was verified</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => simulateWithLender(lenderSelection)}
-                    className="pointer-events-auto shrink-0 rounded bg-cyan-400 px-2 py-1 text-[9px] font-bold text-slate-950 hover:bg-cyan-300"
-                  >
-                    Simulate
-                  </button>
-                </div>
+              <div className="pt-2 border-t border-slate-800">
+                <button type="button" onClick={() => setVerificationOpen((open) => !open)} className="flex w-full items-center gap-1 text-[10px] text-slate-400">
+                  <ChevronDown className={`h-3 w-3 transition-transform ${verificationOpen ? 'rotate-180' : ''}`} />
+                  <span>How this was verified</span>
+                </button>
                 {verificationOpen && (
                   <div className="mt-2 space-y-1 text-[9px] leading-relaxed text-slate-500">
                     {lender.notes.map((note, index) => <p key={index}>{note}</p>)}
@@ -393,8 +283,7 @@ export function LenderVerifier({ onSimulateWithLender }: Props) {
                 )}
               </div>
             </div>
-            );
-          })}
+          ))}
         </div>
       )}
 

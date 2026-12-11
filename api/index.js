@@ -91638,6 +91638,28 @@ function uniswapFeeTierToBps(feeTier) {
   return feeTier / 100;
 }
 
+// src/lib/forkSimulationLender.ts
+var FORK_SIMULATION_LENDER_PROVIDER = {
+  aave: "aave_v3",
+  balancer: "balancer_v2",
+  uniswap: "uniswap_v3"
+};
+function resolveForkSimulationLender(lender) {
+  switch (lender) {
+    case "aave":
+    case "aave_v3":
+      return FORK_SIMULATION_LENDER_PROVIDER.aave;
+    case "balancer":
+    case "balancer_v2":
+      return FORK_SIMULATION_LENDER_PROVIDER.balancer;
+    case "uniswap":
+    case "uniswap_v3":
+      return FORK_SIMULATION_LENDER_PROVIDER.uniswap;
+    default:
+      return null;
+  }
+}
+
 // src/lib/routeValidation.ts
 var CHAIN_DEX_ROUTERS = {
   ethereum: [
@@ -91775,12 +91797,14 @@ function buildValidationStageSummary(inputs) {
     reasons.push("Quote data is missing, inverted, or failed freshness validation.");
   } else if (inputs.quoteDataSource === "reference_feed") {
     reasons.push("Opportunity originates from reference benchmark data rather than live DEX pool quotes.");
+  } else if (inputs.quoteDataSource === "demo") {
+    reasons.push("Opportunity uses illustrative demo data and is not backed by live DEX pool quotes.");
   }
   const estimatedProfitability = observedOpportunity && inputs.economicProfitable && inputs.slippageWithinCap && inputs.poolDepthSafe;
   if (!inputs.economicProfitable) reasons.push("Estimated net profit after fees and gas is non-positive.");
   if (!inputs.slippageWithinCap) reasons.push("Estimated AMM price impact exceeds slippage cap.");
   if (!inputs.poolDepthSafe) reasons.push("Pool liquidity depth is below minimum safety ratio.");
-  const simulatedExecutableRoute = estimatedProfitability && inputs.quoteDataSource !== "reference_feed" && inputs.tokensValid && inputs.lenderValid && inputs.routersValid && inputs.calldataEncoded && inputs.hasSwapCalldata;
+  const simulatedExecutableRoute = estimatedProfitability && inputs.quoteDataSource === "live_dex" && inputs.tokensValid && inputs.lenderValid && inputs.routersValid && inputs.calldataEncoded && inputs.hasSwapCalldata;
   if (!inputs.tokensValid) reasons.push("Base or quote token address/decimals failed validation.");
   if (!inputs.lenderValid) reasons.push("Selected flash-loan lender is unconfigured, paused, or unsupported by executor.");
   if (!inputs.routersValid) reasons.push("Buy or sell DEX router could not be resolved to a verified router contract.");
@@ -91988,6 +92012,200 @@ function validateOptionalAddress(raw, fieldName, fallback, options = {}) {
   return checksum7;
 }
 
+// src/lib/jsonRpc.ts
+var JsonRpcCallError = class extends Error {
+  constructor(kind, message2) {
+    super(message2);
+    this.kind = kind;
+    this.name = "JsonRpcCallError";
+  }
+};
+function isHexBytes(value) {
+  return /^0x(?:[0-9a-fA-F]{2})*$/.test(value);
+}
+function isHexQuantity(value) {
+  return /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value);
+}
+function isValidMethodResult(method, value) {
+  if (method === "eth_getTransactionReceipt") {
+    return value === null || isRecord(value);
+  }
+  if (typeof value !== "string") return false;
+  if (method === "eth_call" || method === "eth_getCode") return isHexBytes(value);
+  if (method === "eth_sendRawTransaction") return /^0x[0-9a-fA-F]{64}$/.test(value);
+  return isHexQuantity(value);
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+async function jsonRpcCallResult(rpcUrl, method, params = [], fetcher = fetch) {
+  let response;
+  try {
+    response = await fetcher(
+      rpcUrl,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+        signal: AbortSignal.timeout(3200)
+      }
+    );
+  } catch {
+    throw new JsonRpcCallError(
+      "transport",
+      "RPC transport failed."
+    );
+  }
+  if (!response.ok) {
+    throw new JsonRpcCallError("transport", `RPC HTTP ${response.status}`);
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new JsonRpcCallError("malformed", "RPC returned invalid JSON.");
+  }
+  if (!isRecord(payload) || payload.jsonrpc !== "2.0" || payload.id !== 1) {
+    throw new JsonRpcCallError("malformed", "RPC returned an invalid JSON-RPC envelope.");
+  }
+  if (Object.hasOwn(payload, "error")) {
+    const rpcError = payload.error;
+    if (isRecord(rpcError) && typeof rpcError.code === "number" && typeof rpcError.message === "string") {
+      throw new JsonRpcCallError("json_rpc", "RPC endpoint returned a JSON-RPC error.");
+    }
+    throw new JsonRpcCallError("malformed", "RPC returned an invalid JSON-RPC error.");
+  }
+  if (!Object.hasOwn(payload, "result")) {
+    throw new JsonRpcCallError("malformed", "RPC response is missing its result.");
+  }
+  if (!isValidMethodResult(method, payload.result)) {
+    throw new JsonRpcCallError(
+      "malformed",
+      `RPC method ${method} returned a result with an invalid shape.`
+    );
+  }
+  return payload.result;
+}
+async function jsonRpcCall(rpcUrl, method, params = [], fetcher = fetch) {
+  const result = await jsonRpcCallResult(rpcUrl, method, params, fetcher);
+  if (typeof result !== "string") {
+    throw new JsonRpcCallError(
+      "malformed",
+      `RPC method ${method} returned a non-string result.`
+    );
+  }
+  return result;
+}
+var ReceiptVerificationError = class extends Error {
+  constructor(kind, message2) {
+    super(message2);
+    this.kind = kind;
+    this.name = "ReceiptVerificationError";
+  }
+};
+function validateReceipt(value, txHash, expectedTargetContract) {
+  if (!isRecord(value)) {
+    throw new ReceiptVerificationError("malformed_receipt", "RPC returned a malformed transaction receipt.");
+  }
+  const receiptHash = value.transactionHash;
+  const recipient = value.to;
+  const status = value.status;
+  const rawBlockNumber = value.blockNumber;
+  if (typeof receiptHash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(receiptHash) || typeof status !== "string" || status !== "0x0" && status !== "0x1" || typeof rawBlockNumber !== "string" || !isHexQuantity(rawBlockNumber) || typeof recipient !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(recipient)) {
+    throw new ReceiptVerificationError("malformed_receipt", "RPC returned a receipt with invalid fields.");
+  }
+  if (receiptHash.toLowerCase() !== txHash.toLowerCase()) {
+    throw new ReceiptVerificationError("malformed_receipt", "RPC receipt transaction hash does not match the requested transaction.");
+  }
+  if (recipient.toLowerCase() !== expectedTargetContract.toLowerCase()) {
+    throw new ReceiptVerificationError(
+      "target_mismatch",
+      "Transaction recipient does not match the expected executor contract."
+    );
+  }
+  if (status === "0x0") {
+    throw new ReceiptVerificationError("reverted", "On-chain transaction receipt has reverted status.");
+  }
+  const blockValue = BigInt(rawBlockNumber);
+  if (blockValue === 0n || blockValue > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new ReceiptVerificationError("malformed_receipt", "RPC receipt block number is out of range.");
+  }
+  return {
+    transactionHash: receiptHash,
+    to: recipient,
+    blockNumber: Number(blockValue)
+  };
+}
+async function verifyConfirmedTransactionOnChain(rpcUrls, txHash, expectedTargetContract, rpcCall = jsonRpcCallResult) {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
+    throw new ReceiptVerificationError(
+      "invalid_tx_hash",
+      "Confirmed execution requires a valid 0x-prefixed 32-byte txHash."
+    );
+  }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(expectedTargetContract)) {
+    throw new ReceiptVerificationError(
+      "target_mismatch",
+      "Confirmed execution requires a valid executor contract address."
+    );
+  }
+  let pending = false;
+  let lastError = null;
+  for (const url of rpcUrls) {
+    try {
+      const result = await rpcCall(url, "eth_getTransactionReceipt", [txHash]);
+      if (result === null) {
+        pending = true;
+        continue;
+      }
+      return validateReceipt(result, txHash, expectedTargetContract);
+    } catch (error) {
+      if (error instanceof ReceiptVerificationError && (error.kind === "reverted" || error.kind === "target_mismatch")) {
+        throw error;
+      }
+      lastError = error;
+    }
+  }
+  if (pending) {
+    throw new ReceiptVerificationError(
+      "pending",
+      "Transaction receipt is not available yet; the transaction may still be pending."
+    );
+  }
+  if (lastError instanceof Error) throw lastError;
+  throw new JsonRpcCallError("transport", "No RPC endpoint could verify the transaction receipt.");
+}
+
+// src/lib/confirmedExecution.ts
+function buildConfirmedReceiptFields(receipt) {
+  return {
+    status: "confirmed",
+    mode: "onchain",
+    isDryRun: false,
+    txHash: receipt.transactionHash,
+    blockNumber: receipt.blockNumber
+  };
+}
+
+// src/lib/opportunitySource.ts
+function isOpportunityDataSource(value) {
+  return value === "live_dex" || value === "reference_feed" || value === "demo";
+}
+function canUseOpportunityInMode(dataSource, mode) {
+  return dataSource !== "demo" || mode === "simulation";
+}
+
+// src/lib/executionTransitions.ts
+var ALLOWED_EXECUTION_STATUS_TRANSITIONS = {
+  waiting: ["waiting", "confirmed", "dry_run", "failed"],
+  confirmed: [],
+  dry_run: [],
+  failed: []
+};
+function canTransitionExecutionStatus(current, next) {
+  return ALLOWED_EXECUTION_STATUS_TRANSITIONS[current].some((status) => status === next);
+}
+
 // src/lib/tokenDecimals.ts
 var TokenDecimalError = class extends Error {
   constructor(message2) {
@@ -92002,7 +92220,12 @@ var CANONICAL_TOKENS = {
     "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599": { symbol: "WBTC", decimals: 8 },
     "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": { symbol: "USDC", decimals: 6 },
     "0xdac17f958d2ee523a2206206994597c13d831ec7": { symbol: "USDT", decimals: 6 },
-    "0x6b175474e89094c44da98b954eedeac495271d0f": { symbol: "DAI", decimals: 18 }
+    "0x6b175474e89094c44da98b954eedeac495271d0f": { symbol: "DAI", decimals: 18 },
+    "0x94a9d9ac8a22534e3faca9f4e7f2e2cf85d5e4c8": { symbol: "USDC", decimals: 6 },
+    "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238": { symbol: "USDC", decimals: 6 },
+    "0xfff9976782d46cc05630d1f6ebab18b2324d6b14": { symbol: "WETH", decimals: 18 },
+    "0xc558dbdd856501fcd9aaf1e62eae57a9f0629a3c": { symbol: "WETH", decimals: 18 },
+    "0xaa8e23fb1079ea71e0a56f48a2aa51851d8433d0": { symbol: "USDT", decimals: 6 }
   },
   arbitrum: {
     "0x82af49447d8a07e3bd95bd0d56f35241523fbab1": { symbol: "WETH", decimals: 18 },
@@ -92102,6 +92325,20 @@ async function resolveTokenDecimals(params) {
     throw new TokenDecimalError(`Cannot resolve decimals for invalid or zero ${label} address.`);
   }
   const checksum7 = ethers_exports.getAddress(params.address);
+  const sepoliaTokenDecimals = {
+    "0x94a9d9ac8a22534e3faca9f4e7f2e2cf85d5e4c8": 6,
+    "0x1c7d4b196cb0c7b01d743fbc6116a902379c7238": 6,
+    "0xaa8e23fb1079ea71e0a56f48a2aa51851d8433d0": 6,
+    "0xfff9976782d46cc05630d1f6ebab18b2324d6b14": 18,
+    "0xc558dbdd856501fcd9aaf1e62eae57a9f0629a3c": 18
+  };
+  const sepoliaDecimals = sepoliaTokenDecimals[params.address.toLowerCase()];
+  if (sepoliaDecimals !== void 0) {
+    return {
+      decimals: validateTokenDecimals(sepoliaDecimals, label),
+      source: "registry"
+    };
+  }
   if (params.providedDecimals !== void 0 && params.providedDecimals !== null && params.providedDecimals !== "") {
     const parsed = typeof params.providedDecimals === "string" ? Number(params.providedDecimals.trim()) : params.providedDecimals;
     return {
@@ -93081,7 +93318,7 @@ function evaluateOpportunityEconomics(params) {
   const hasValidTokens = ethers_exports.isAddress(params.baseAddress ?? "") && ethers_exports.getAddress(params.baseAddress) !== ethers_exports.ZeroAddress && ethers_exports.isAddress(params.quoteAddress ?? "") && ethers_exports.getAddress(params.quoteAddress) !== ethers_exports.ZeroAddress;
   const lenderConfigured = params.lenderConfigured !== false;
   const routersVerified = params.buyRouterVerified !== false && params.sellRouterVerified !== false;
-  const isLiveFeed = params.dataSource !== "reference_feed";
+  const isLiveFeed = params.dataSource !== "reference_feed" && params.dataSource !== "demo";
   const safetyNotes = [];
   let status = "estimated_profitable";
   let validationStage = "estimated_profitable";
@@ -93103,7 +93340,9 @@ function evaluateOpportunityEconomics(params) {
     status = "observed";
     validationStage = "observed";
     if (!isLiveFeed) {
-      safetyNotes.push("Reference benchmark observation only \u2014 not backed by live DEX pool quotes.");
+      safetyNotes.push(
+        params.dataSource === "demo" ? "Demo sample observation only \u2014 values are illustrative, not live DEX pool quotes." : "Reference benchmark observation only \u2014 not backed by live DEX pool quotes."
+      );
     }
     if (!hasValidTokens) {
       safetyNotes.push("Base or quote token address missing or unverified.");
@@ -93725,25 +93964,6 @@ async function fetchNativeUsdPrices() {
   } catch {
     return cachedNativePrices?.prices ?? fallback;
   }
-}
-async function jsonRpcCall(rpcUrl, method, params = []) {
-  const res = await fetchWithTimeout(
-    rpcUrl,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })
-    },
-    3200
-  );
-  if (!res.ok) {
-    throw new Error(`RPC HTTP ${res.status}`);
-  }
-  const payload = await res.json();
-  if (payload.error || typeof payload.result !== "string") {
-    throw new Error(payload.error?.message || "Invalid RPC response");
-  }
-  return payload.result;
 }
 function getRpcEndpointHostname(rpcUrls) {
   const firstSafeUrl = rpcUrls.map((url) => isSafeExternalRpcUrl(url, ["https:"])).find((url) => url !== null);
@@ -94525,6 +94745,14 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
     const body = req.body ?? {};
     if (!body.chainId || !(body.chainId in CHAIN_CONFIGS)) {
       res.status(400).json({ error: "Invalid or unsupported chainId." });
+      return;
+    }
+    if (body.dataSource === "demo") {
+      res.status(400).json({ error: "Demo opportunities cannot enter live pre-flight." });
+      return;
+    }
+    if (body.dataSource !== void 0 && !isOpportunityDataSource(body.dataSource)) {
+      res.status(400).json({ error: "Invalid opportunity data source." });
       return;
     }
     const cfg = CHAIN_CONFIGS[body.chainId];
@@ -95487,6 +95715,14 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: "Invalid or unsupported chainId." });
       return;
     }
+    if (body.dataSource !== void 0 && !isOpportunityDataSource(body.dataSource)) {
+      res.status(400).json({ error: "Invalid opportunity data source." });
+      return;
+    }
+    if (!canUseOpportunityInMode(body.dataSource ?? "live_dex", body.executionMode ?? "simulation")) {
+      res.status(400).json({ error: "Demo opportunities cannot be used for live execution." });
+      return;
+    }
     const cfg = CHAIN_CONFIGS[body.chainId];
     const safeAsset = validateRequiredAddress(body.baseAddress, "baseAddress");
     const safeQuote = validateRequiredAddress(body.quoteAddress, "quoteAddress");
@@ -95622,7 +95858,7 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       nativePrices
     });
     const { buyCalldata, sellCalldata, hasSwapCalldata, quoteData } = legQuoteAndCalldata;
-    const quoteDataSource = body.dataSource === "reference_feed" ? "reference_feed" : "live_dex";
+    const quoteDataSource = body.dataSource === "demo" ? "demo" : body.dataSource === "reference_feed" ? "reference_feed" : "live_dex";
     const hasQuotePairAddresses = Boolean(buyPoolAddress && sellPoolAddress);
     const quoteValid = sellPriceUsd > buyPriceUsd && Number.isFinite(grossSpreadBps);
     const expectedPool = flashLoanProvider === "uniswap_v3" ? buyPoolAddress ?? sellPoolAddress ?? ZERO_ADDR : lenderAddressOnChain;
@@ -95808,6 +96044,14 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       });
       return;
     }
+    if (body.items.some((item) => item.dataSource === "demo")) {
+      res.status(400).json({ error: "Demo opportunities cannot be included in batch execution." });
+      return;
+    }
+    if (body.items.some((item) => item.dataSource !== void 0 && !isOpportunityDataSource(item.dataSource))) {
+      res.status(400).json({ error: "Invalid batch opportunity data source." });
+      return;
+    }
     const targetContract = validateOptionalAddress(
       body.executorAddress,
       "executorAddress",
@@ -95865,7 +96109,7 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       blockNumber: Number(item.blockNumber ?? currentHeadBlock),
       liquidityBlockHeight: Number(item.liquidityBlockHeight ?? item.blockNumber ?? currentHeadBlock),
       detectedAt: Date.now(),
-      dataSource: item.dataSource === "reference_feed" ? "reference_feed" : "live_dex",
+      dataSource: item.dataSource === "demo" ? "demo" : item.dataSource === "reference_feed" ? "reference_feed" : "live_dex",
       safetyNotes: []
     }));
     const batchCheck = validateNonConflictingBatch(conflictValidationItems, {
@@ -96008,7 +96252,7 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       totalSlippageImpactUsd += slippageImpactUsd;
       totalMevBribeUsd += mevBribeUsd;
       const stage = buildValidationStageSummary({
-        quoteDataSource: rawItem.dataSource === "reference_feed" ? "reference_feed" : "live_dex",
+        quoteDataSource: rawItem.dataSource === "demo" ? "demo" : rawItem.dataSource === "reference_feed" ? "reference_feed" : "live_dex",
         quoteValid: sellPriceUsd > buyPriceUsd,
         tokensValid: true,
         lenderValid,
@@ -97114,10 +97358,28 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: "Invalid or unsupported chainId." });
       return;
     }
+    if (body.dataSource !== void 0 && !isOpportunityDataSource(body.dataSource)) {
+      res.status(400).json({ error: "Invalid opportunity data source." });
+      return;
+    }
+    if (!canUseOpportunityInMode(body.dataSource ?? "live_dex", body.executionMode ?? "simulation")) {
+      res.status(400).json({ error: "Demo opportunities cannot be used for live execution." });
+      return;
+    }
     const cfg = CHAIN_CONFIGS[body.chainId];
+    if (body.chainIdNum !== void 0 && body.chainIdNum !== cfg.chainIdNum) {
+      res.status(400).json({
+        error: body.chainIdNum === 11155111 ? "Sepolia fork simulation requires the server to be configured with SEPOLIA_RPC_URL." : `Requested chain ID ${body.chainIdNum} does not match configured ${cfg.name} (${cfg.chainIdNum}).`
+      });
+      return;
+    }
     const customForkRpcUrl = validateForkRpcUrl(body.forkRpcUrl);
     const activeRpcUrls = customForkRpcUrl ? [customForkRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
-    const lender = body.lender === "aave_v3" || body.lender === "balancer_v2" || body.lender === "uniswap_v3" ? body.lender : "balancer_v2";
+    const lender = resolveForkSimulationLender(body.lender);
+    if (!lender) {
+      res.status(400).json({ error: "Invalid or unsupported lender." });
+      return;
+    }
     const rawBorrowUsd = parseOptionalFiniteNumber(body.borrowUsd, 25e3);
     const rawBuyPrice = parseOptionalFiniteNumber(body.buyPriceUsd, 3175);
     const rawSellPrice = parseOptionalFiniteNumber(body.sellPriceUsd, 3183);
@@ -97181,6 +97443,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       chainId: body.chainId,
       address: quoteAddress,
       tokenLabel: "quoteToken",
+      providedDecimals: body.quoteDecimals,
       fetchOnChainDecimals: async (tokenAddr) => {
         try {
           const resHex = await runPinnedEthCall(activeRpcUrls, tokenAddr, "0x313ce567", blockTag);
@@ -97730,6 +97993,7 @@ function computeDryRunLedgerSummary(uid) {
   const cfg = getUserDryRunConfig(uid);
   const since = cfg.resetAt;
   const activeDryRuns = getUserRecords(uid).filter((r2) => {
+    if (r2.dataSource === "demo") return false;
     const ts = r2.executedAt ?? r2.createdAt;
     if (ts < since) return false;
     return r2.status === "dry_run" || r2.isDryRun === true && r2.status === "failed";
@@ -97815,39 +98079,6 @@ app.put("/api/executions/dry-run-ledger", requireFirebaseAuth, (req, res) => {
     dryRunLedger: computeDryRunLedgerSummary(uid)
   });
 });
-async function verifyConfirmedTransactionOnChain(rpcUrls, txHash, expectedTargetContract) {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
-    throw new Error("Confirmed execution requires a valid 0x-prefixed 32-byte txHash.");
-  }
-  let receipt = null;
-  for (const url of rpcUrls) {
-    try {
-      const res = await jsonRpcCall(url, "eth_getTransactionReceipt", [txHash]);
-      if (res && typeof res === "object") {
-        receipt = res;
-        break;
-      }
-    } catch {
-    }
-  }
-  if (!receipt) {
-    throw new Error(
-      `Could not verify mined receipt for tx ${txHash.slice(0, 10)}... on RPC. Wait for block confirmation and retry.`
-    );
-  }
-  if (receipt.status !== "0x1") {
-    throw new Error(`On-chain receipt for ${txHash.slice(0, 10)}... shows reverted status.`);
-  }
-  if (receipt.to && receipt.to.toLowerCase() !== expectedTargetContract.toLowerCase()) {
-    throw new Error(
-      `Transaction recipient (${receipt.to}) does not match target executor contract (${expectedTargetContract}).`
-    );
-  }
-  const parsedBlock = typeof receipt.blockNumber === "string" && receipt.blockNumber.startsWith("0x") ? Number.parseInt(receipt.blockNumber, 16) : null;
-  return {
-    blockNumber: parsedBlock !== null && Number.isFinite(parsedBlock) ? parsedBlock : null
-  };
-}
 app.post("/api/executions", requireFirebaseAuth, async (req, res) => {
   try {
     const uid = req.authUid;
@@ -97865,9 +98096,19 @@ app.post("/api/executions", requireFirebaseAuth, async (req, res) => {
       return;
     }
     const policy = getServerExecutionPolicy();
-    const status = ALLOWED_EXEC_STATUSES.includes(
-      b2.status
-    ) ? b2.status : "waiting";
+    if (b2.status !== void 0 && !ALLOWED_EXEC_STATUSES.includes(b2.status)) {
+      res.status(400).json({ error: "Invalid execution status." });
+      return;
+    }
+    const status = b2.status ?? "waiting";
+    if (b2.dataSource !== void 0 && b2.dataSource !== "live_dex" && b2.dataSource !== "reference_feed" && b2.dataSource !== "demo") {
+      res.status(400).json({ error: "Invalid execution data source." });
+      return;
+    }
+    if (b2.dataSource === "demo") {
+      res.status(400).json({ error: "Demo opportunities cannot be recorded as executions." });
+      return;
+    }
     if ((status === "confirmed" || b2.mode === "onchain") && !policy.liveExecutionEnabled) {
       throw new ExecutionDisabledError();
     }
@@ -97875,15 +98116,17 @@ app.post("/api/executions", requireFirebaseAuth, async (req, res) => {
       b2.flashLoanProvider
     ) ? b2.flashLoanProvider : "aave_v3";
     const walletAddress = b2.walletAddress === void 0 || b2.walletAddress === null || b2.walletAddress === "" ? null : validateRequiredAddress(b2.walletAddress, "walletAddress");
+    let verifiedReceipt = null;
     let verifiedBlockNumber = typeof b2.blockNumber === "number" ? b2.blockNumber : null;
     if (status === "confirmed") {
-      const check2 = await verifyConfirmedTransactionOnChain(
+      verifiedReceipt = await verifyConfirmedTransactionOnChain(
         cfg.rpcUrls,
         typeof b2.txHash === "string" ? b2.txHash.trim() : "",
         targetContract
       );
-      if (check2.blockNumber !== null) verifiedBlockNumber = check2.blockNumber;
+      verifiedBlockNumber = verifiedReceipt.blockNumber;
     }
+    const confirmedFields = verifiedReceipt ? buildConfirmedReceiptFields(verifiedReceipt) : void 0;
     const now = Date.now();
     const record = {
       id: `exec-${now}-${Math.random().toString(36).slice(2, 8)}`,
@@ -97901,19 +98144,20 @@ app.post("/api/executions", requireFirebaseAuth, async (req, res) => {
       feesAndGasUsd: b2.feesAndGasUsd !== void 0 && Number.isFinite(Number(b2.feesAndGasUsd)) ? Math.max(0, Number(b2.feesAndGasUsd)) : void 0,
       gasPaidUsd: b2.gasPaidUsd !== void 0 && Number.isFinite(Number(b2.gasPaidUsd)) ? Math.max(0, Number(b2.gasPaidUsd)) : void 0,
       netPnlUsd: b2.netPnlUsd !== void 0 && Number.isFinite(Number(b2.netPnlUsd)) ? Number(b2.netPnlUsd) : void 0,
-      isDryRun: status === "confirmed" ? false : b2.isDryRun === true || status === "dry_run",
+      isDryRun: confirmedFields?.isDryRun ?? (b2.isDryRun === true || status === "dry_run"),
       estimatedGasUnits: Number.isFinite(Number(b2.estimatedGasUnits)) ? Math.max(21e3, Math.round(Number(b2.estimatedGasUnits))) : 34e4,
       maxFeePerGasGwei: Number.isFinite(Number(b2.maxFeePerGasGwei)) ? Math.max(1e-3, Number(b2.maxFeePerGasGwei)) : 1,
       maxPriorityFeeGwei: Number.isFinite(Number(b2.maxPriorityFeeGwei)) ? Math.max(1e-3, Number(b2.maxPriorityFeeGwei)) : 0.1,
-      status,
-      mode: status === "confirmed" || b2.mode === "onchain" ? "onchain" : b2.mode === "paper_dry_run" ? "paper_dry_run" : "queued",
-      txHash: typeof b2.txHash === "string" ? b2.txHash.slice(0, 128) : void 0,
-      blockNumber: verifiedBlockNumber,
+      status: confirmedFields?.status ?? status,
+      mode: confirmedFields?.mode ?? (b2.mode === "onchain" ? "onchain" : b2.mode === "paper_dry_run" ? "paper_dry_run" : "queued"),
+      txHash: confirmedFields?.txHash ?? (typeof b2.txHash === "string" ? b2.txHash.slice(0, 128) : void 0),
+      blockNumber: confirmedFields?.blockNumber ?? verifiedBlockNumber,
       liquidityBlockHeight: typeof b2.liquidityBlockHeight === "number" ? b2.liquidityBlockHeight : null,
       blockAgeAtExecution: typeof b2.blockAgeAtExecution === "number" ? b2.blockAgeAtExecution : null,
       mevProtection: b2.mevProtection,
       explorerUrl: typeof b2.explorerUrl === "string" ? b2.explorerUrl.slice(0, 256) : void 0,
       detail: typeof b2.detail === "string" && b2.detail.trim() ? b2.detail.trim().slice(0, 320) : status === "waiting" ? "Queued and awaiting simulation." : "Simulation recorded.",
+      ...b2.dataSource ? { dataSource: b2.dataSource } : {},
       walletAddress,
       createdAt: now,
       executedAt: status === "waiting" ? null : now
@@ -97922,6 +98166,15 @@ app.post("/api/executions", requireFirebaseAuth, async (req, res) => {
     saveUserExecutionRecordsMap(executionRecordsByUser);
     res.status(201).json(record);
   } catch (err) {
+    if (err instanceof ReceiptVerificationError) {
+      const statusCode = err.kind === "invalid_tx_hash" ? 400 : err.kind === "pending" ? 409 : err.kind === "malformed_receipt" ? 502 : 422;
+      res.status(statusCode).json({ error: err.message, code: err.kind });
+      return;
+    }
+    if (err instanceof JsonRpcCallError) {
+      res.status(502).json({ error: err.message, code: `rpc_${err.kind}` });
+      return;
+    }
     if (err instanceof ExecutionDisabledError || err instanceof AddressValidationError || err instanceof TokenDecimalError) {
       res.status(err.statusCode).json({ error: err.message });
       return;
@@ -97943,31 +98196,54 @@ app.patch("/api/executions/:id", requireFirebaseAuth, async (req, res) => {
     const b2 = req.body;
     assertSimulationOnlyExecutionRequest(b2);
     const policy = getServerExecutionPolicy();
-    const nextStatus = ALLOWED_EXEC_STATUSES.includes(
-      b2.status
-    ) ? b2.status : existing.status;
+    if (b2.status !== void 0 && !ALLOWED_EXEC_STATUSES.includes(b2.status)) {
+      res.status(400).json({ error: "Invalid execution status." });
+      return;
+    }
+    const nextStatus = b2.status ?? existing.status;
+    if (existing.dataSource === "demo" && (nextStatus === "confirmed" || b2.mode === "onchain")) {
+      res.status(400).json({ error: "Demo opportunities cannot enter live execution." });
+      return;
+    }
+    if (!canTransitionExecutionStatus(existing.status, nextStatus)) {
+      res.status(409).json({
+        error: `Execution status cannot transition from "${existing.status}" to "${nextStatus}".`
+      });
+      return;
+    }
+    if (existing.txHash && typeof b2.txHash === "string" && b2.txHash.trim().toLowerCase() !== existing.txHash.toLowerCase()) {
+      res.status(409).json({ error: "Execution transaction hash is immutable once set." });
+      return;
+    }
+    if (existing.walletAddress && typeof b2.walletAddress === "string" && b2.walletAddress.toLowerCase() !== existing.walletAddress.toLowerCase()) {
+      res.status(409).json({ error: "Execution wallet address is immutable once set." });
+      return;
+    }
     if ((nextStatus === "confirmed" || b2.mode === "onchain") && !policy.liveExecutionEnabled) {
       throw new ExecutionDisabledError();
     }
     const walletAddress = b2.walletAddress === void 0 ? existing.walletAddress : b2.walletAddress === null || b2.walletAddress === "" ? null : validateRequiredAddress(b2.walletAddress, "walletAddress");
-    const txHash = typeof b2.txHash === "string" ? b2.txHash.slice(0, 128) : existing.txHash;
+    let txHash = typeof b2.txHash === "string" ? b2.txHash.slice(0, 128) : existing.txHash;
     let verifiedBlockNumber = typeof b2.blockNumber === "number" || b2.blockNumber === null ? b2.blockNumber : existing.blockNumber;
+    let verifiedReceipt = null;
     if (nextStatus === "confirmed") {
       const cfg = CHAIN_CONFIGS[existing.chainId];
-      const check2 = await verifyConfirmedTransactionOnChain(
+      verifiedReceipt = await verifyConfirmedTransactionOnChain(
         cfg.rpcUrls,
         txHash?.trim() ?? "",
         existing.targetContract
       );
-      if (check2.blockNumber !== null) verifiedBlockNumber = check2.blockNumber;
+      txHash = verifiedReceipt.transactionHash;
+      verifiedBlockNumber = verifiedReceipt.blockNumber;
     }
+    const confirmedFields = verifiedReceipt ? buildConfirmedReceiptFields(verifiedReceipt) : void 0;
     const updated = {
       ...existing,
-      status: nextStatus,
-      mode: nextStatus === "confirmed" || b2.mode === "onchain" ? "onchain" : b2.mode === "paper_dry_run" || b2.mode === "queued" ? b2.mode : existing.mode,
-      isDryRun: nextStatus === "confirmed" ? false : typeof b2.isDryRun === "boolean" ? b2.isDryRun : nextStatus === "dry_run" ? true : existing.isDryRun,
-      txHash,
-      blockNumber: verifiedBlockNumber,
+      status: confirmedFields?.status ?? nextStatus,
+      mode: confirmedFields?.mode ?? (b2.mode === "onchain" ? "onchain" : b2.mode === "paper_dry_run" || b2.mode === "queued" ? b2.mode : existing.mode),
+      isDryRun: confirmedFields?.isDryRun ?? (typeof b2.isDryRun === "boolean" ? b2.isDryRun : nextStatus === "dry_run" ? true : existing.isDryRun),
+      txHash: confirmedFields?.txHash ?? txHash,
+      blockNumber: confirmedFields?.blockNumber ?? verifiedBlockNumber,
       liquidityBlockHeight: typeof b2.liquidityBlockHeight === "number" ? b2.liquidityBlockHeight : existing.liquidityBlockHeight,
       blockAgeAtExecution: typeof b2.blockAgeAtExecution === "number" ? b2.blockAgeAtExecution : existing.blockAgeAtExecution,
       gasPaidUsd: typeof b2.gasPaidUsd === "number" ? b2.gasPaidUsd : existing.gasPaidUsd,
@@ -97981,6 +98257,15 @@ app.patch("/api/executions/:id", requireFirebaseAuth, async (req, res) => {
     saveUserExecutionRecordsMap(executionRecordsByUser);
     res.json(updated);
   } catch (err) {
+    if (err instanceof ReceiptVerificationError) {
+      const statusCode = err.kind === "invalid_tx_hash" ? 400 : err.kind === "pending" ? 409 : err.kind === "malformed_receipt" ? 502 : 422;
+      res.status(statusCode).json({ error: err.message, code: err.kind });
+      return;
+    }
+    if (err instanceof JsonRpcCallError) {
+      res.status(502).json({ error: err.message, code: `rpc_${err.kind}` });
+      return;
+    }
     if (err instanceof ExecutionDisabledError || err instanceof AddressValidationError) {
       res.status(err.statusCode).json({ error: err.message });
       return;

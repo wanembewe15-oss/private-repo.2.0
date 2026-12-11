@@ -47,6 +47,19 @@ import {
   validateRequiredAddress,
 } from './src/lib/addressValidation.ts';
 import {
+  JsonRpcCallError,
+  ReceiptVerificationError,
+  jsonRpcCall,
+  verifyConfirmedTransactionOnChain,
+  type VerifiedTransactionReceipt,
+} from './src/lib/jsonRpc.ts';
+import { buildConfirmedReceiptFields } from './src/lib/confirmedExecution.ts';
+import {
+  canUseOpportunityInMode,
+  isOpportunityDataSource,
+} from './src/lib/opportunitySource.ts';
+import { canTransitionExecutionStatus } from './src/lib/executionTransitions.ts';
+import {
   CANONICAL_TOKENS,
   TokenDecimalError,
   lookupCanonicalToken,
@@ -764,26 +777,6 @@ async function fetchNativeUsdPrices(): Promise<Record<string, number>> {
   } catch {
     return cachedNativePrices?.prices ?? fallback;
   }
-}
-
-async function jsonRpcCall(rpcUrl: string, method: string, params: unknown[] = []): Promise<string> {
-  const res = await fetchWithTimeout(
-    rpcUrl,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    },
-    3200
-  );
-  if (!res.ok) {
-    throw new Error(`RPC HTTP ${res.status}`);
-  }
-  const payload = (await res.json()) as { result?: string; error?: { message?: string } };
-  if (payload.error || typeof payload.result !== 'string') {
-    throw new Error(payload.error?.message || 'Invalid RPC response');
-  }
-  return payload.result;
 }
 
 function getRpcEndpointHostname(rpcUrls: string[]): string {
@@ -1780,6 +1773,14 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
     const body = (req.body ?? {}) as Partial<LivePreflightRequest>;
     if (!body.chainId || !(body.chainId in CHAIN_CONFIGS)) {
       res.status(400).json({ error: 'Invalid or unsupported chainId.' });
+      return;
+    }
+    if (body.dataSource === 'demo') {
+      res.status(400).json({ error: 'Demo opportunities cannot enter live pre-flight.' });
+      return;
+    }
+    if (body.dataSource !== undefined && !isOpportunityDataSource(body.dataSource)) {
+      res.status(400).json({ error: 'Invalid opportunity data source.' });
       return;
     }
     const cfg = CHAIN_CONFIGS[body.chainId];
@@ -2951,6 +2952,14 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'Invalid or unsupported chainId.' });
       return;
     }
+    if (body.dataSource !== undefined && !isOpportunityDataSource(body.dataSource)) {
+      res.status(400).json({ error: 'Invalid opportunity data source.' });
+      return;
+    }
+    if (!canUseOpportunityInMode(body.dataSource ?? 'live_dex', body.executionMode ?? 'simulation')) {
+      res.status(400).json({ error: 'Demo opportunities cannot be used for live execution.' });
+      return;
+    }
 
     const cfg = CHAIN_CONFIGS[body.chainId];
 
@@ -3156,7 +3165,12 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
 
     const { buyCalldata, sellCalldata, hasSwapCalldata, quoteData } = legQuoteAndCalldata;
 
-    const quoteDataSource = body.dataSource === 'reference_feed' ? 'reference_feed' : 'live_dex';
+    const quoteDataSource =
+      body.dataSource === 'demo'
+        ? 'demo'
+        : body.dataSource === 'reference_feed'
+          ? 'reference_feed'
+          : 'live_dex';
     const hasQuotePairAddresses = Boolean(buyPoolAddress && sellPoolAddress);
     const quoteValid = sellPriceUsd > buyPriceUsd && Number.isFinite(grossSpreadBps);
 
@@ -3415,6 +3429,14 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       });
       return;
     }
+    if (body.items.some((item) => item.dataSource === 'demo')) {
+      res.status(400).json({ error: 'Demo opportunities cannot be included in batch execution.' });
+      return;
+    }
+    if (body.items.some((item) => item.dataSource !== undefined && !isOpportunityDataSource(item.dataSource))) {
+      res.status(400).json({ error: 'Invalid batch opportunity data source.' });
+      return;
+    }
 
     const targetContract = validateOptionalAddress(
       body.executorAddress,
@@ -3498,7 +3520,12 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       blockNumber: Number(item.blockNumber ?? currentHeadBlock),
       liquidityBlockHeight: Number(item.liquidityBlockHeight ?? item.blockNumber ?? currentHeadBlock),
       detectedAt: Date.now(),
-      dataSource: item.dataSource === 'reference_feed' ? 'reference_feed' : 'live_dex',
+      dataSource:
+        item.dataSource === 'demo'
+          ? 'demo'
+          : item.dataSource === 'reference_feed'
+            ? 'reference_feed'
+            : 'live_dex',
       safetyNotes: [],
     }));
 
@@ -3699,7 +3726,12 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       totalMevBribeUsd += mevBribeUsd;
 
       const stage = buildValidationStageSummary({
-        quoteDataSource: rawItem.dataSource === 'reference_feed' ? 'reference_feed' : 'live_dex',
+        quoteDataSource:
+          rawItem.dataSource === 'demo'
+            ? 'demo'
+            : rawItem.dataSource === 'reference_feed'
+              ? 'reference_feed'
+              : 'live_dex',
         quoteValid: sellPriceUsd > buyPriceUsd,
         tokensValid: true,
         lenderValid,
@@ -5100,6 +5132,14 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'Invalid or unsupported chainId.' });
       return;
     }
+    if (body.dataSource !== undefined && !isOpportunityDataSource(body.dataSource)) {
+      res.status(400).json({ error: 'Invalid opportunity data source.' });
+      return;
+    }
+    if (!canUseOpportunityInMode(body.dataSource ?? 'live_dex', body.executionMode ?? 'simulation')) {
+      res.status(400).json({ error: 'Demo opportunities cannot be used for live execution.' });
+      return;
+    }
     const cfg = CHAIN_CONFIGS[body.chainId];
     if (body.chainIdNum !== undefined && body.chainIdNum !== cfg.chainIdNum) {
       res.status(400).json({
@@ -5838,6 +5878,7 @@ function computeDryRunLedgerSummary(uid: string): DryRunLedgerSummary {
   const cfg = getUserDryRunConfig(uid);
   const since = cfg.resetAt;
   const activeDryRuns = getUserRecords(uid).filter((r) => {
+    if (r.dataSource === 'demo') return false;
     const ts = r.executedAt ?? r.createdAt;
     if (ts < since) return false;
     return r.status === 'dry_run' || (r.isDryRun === true && r.status === 'failed');
@@ -5936,58 +5977,6 @@ app.put('/api/executions/dry-run-ledger', requireFirebaseAuth, (req: Authenticat
   });
 });
 
-async function verifyConfirmedTransactionOnChain(
-  rpcUrls: string[],
-  txHash: string,
-  expectedTargetContract: string
-): Promise<{ blockNumber: number | null }> {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) {
-    throw new Error('Confirmed execution requires a valid 0x-prefixed 32-byte txHash.');
-  }
-
-  let receipt: { status?: string; blockNumber?: string; to?: string } | null = null;
-  for (const url of rpcUrls) {
-    try {
-      const res = (await jsonRpcCall(url, 'eth_getTransactionReceipt', [txHash])) as unknown as {
-        status?: string;
-        blockNumber?: string;
-        to?: string;
-      } | null;
-      if (res && typeof res === 'object') {
-        receipt = res;
-        break;
-      }
-    } catch {
-      // try fallback RPC
-    }
-  }
-
-  if (!receipt) {
-    throw new Error(
-      `Could not verify mined receipt for tx ${txHash.slice(0, 10)}... on RPC. Wait for block confirmation and retry.`
-    );
-  }
-  if (receipt.status !== '0x1') {
-    throw new Error(`On-chain receipt for ${txHash.slice(0, 10)}... shows reverted status.`);
-  }
-  if (
-    receipt.to &&
-    receipt.to.toLowerCase() !== expectedTargetContract.toLowerCase()
-  ) {
-    throw new Error(
-      `Transaction recipient (${receipt.to}) does not match target executor contract (${expectedTargetContract}).`
-    );
-  }
-
-  const parsedBlock =
-    typeof receipt.blockNumber === 'string' && receipt.blockNumber.startsWith('0x')
-      ? Number.parseInt(receipt.blockNumber, 16)
-      : null;
-  return {
-    blockNumber: parsedBlock !== null && Number.isFinite(parsedBlock) ? parsedBlock : null,
-  };
-}
-
 app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const uid = req.authUid!;
@@ -6010,11 +5999,24 @@ app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedReques
       return;
     }
     const policy = getServerExecutionPolicy();
-    const status: ContractExecutionStatus = ALLOWED_EXEC_STATUSES.includes(
-      b.status as ContractExecutionStatus
-    )
-      ? (b.status as ContractExecutionStatus)
-      : 'waiting';
+    if (b.status !== undefined && !ALLOWED_EXEC_STATUSES.includes(b.status)) {
+      res.status(400).json({ error: 'Invalid execution status.' });
+      return;
+    }
+    const status: ContractExecutionStatus = b.status ?? 'waiting';
+    if (
+      b.dataSource !== undefined &&
+      b.dataSource !== 'live_dex' &&
+      b.dataSource !== 'reference_feed' &&
+      b.dataSource !== 'demo'
+    ) {
+      res.status(400).json({ error: 'Invalid execution data source.' });
+      return;
+    }
+    if (b.dataSource === 'demo') {
+      res.status(400).json({ error: 'Demo opportunities cannot be recorded as executions.' });
+      return;
+    }
     if ((status === 'confirmed' || b.mode === 'onchain') && !policy.liveExecutionEnabled) {
       throw new ExecutionDisabledError();
     }
@@ -6029,15 +6031,19 @@ app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedReques
         ? null
         : validateRequiredAddress(b.walletAddress, 'walletAddress');
 
+    let verifiedReceipt: VerifiedTransactionReceipt | null = null;
     let verifiedBlockNumber = typeof b.blockNumber === 'number' ? b.blockNumber : null;
     if (status === 'confirmed') {
-      const check = await verifyConfirmedTransactionOnChain(
+      verifiedReceipt = await verifyConfirmedTransactionOnChain(
         cfg.rpcUrls,
         typeof b.txHash === 'string' ? b.txHash.trim() : '',
         targetContract
       );
-      if (check.blockNumber !== null) verifiedBlockNumber = check.blockNumber;
+      verifiedBlockNumber = verifiedReceipt.blockNumber;
     }
+    const confirmedFields = verifiedReceipt
+      ? buildConfirmedReceiptFields(verifiedReceipt)
+      : undefined;
 
     const now = Date.now();
     const record: ContractExecutionRecord = {
@@ -6070,7 +6076,7 @@ app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedReques
         b.netPnlUsd !== undefined && Number.isFinite(Number(b.netPnlUsd))
           ? Number(b.netPnlUsd)
           : undefined,
-      isDryRun: status === 'confirmed' ? false : b.isDryRun === true || status === 'dry_run',
+      isDryRun: confirmedFields?.isDryRun ?? (b.isDryRun === true || status === 'dry_run'),
       estimatedGasUnits: Number.isFinite(Number(b.estimatedGasUnits))
         ? Math.max(21000, Math.round(Number(b.estimatedGasUnits)))
         : 340000,
@@ -6080,15 +6086,16 @@ app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedReques
       maxPriorityFeeGwei: Number.isFinite(Number(b.maxPriorityFeeGwei))
         ? Math.max(0.001, Number(b.maxPriorityFeeGwei))
         : 0.1,
-      status,
-      mode:
-        status === 'confirmed' || b.mode === 'onchain'
+      status: confirmedFields?.status ?? status,
+      mode: confirmedFields?.mode ??
+        (b.mode === 'onchain'
           ? 'onchain'
           : b.mode === 'paper_dry_run'
             ? 'paper_dry_run'
-            : 'queued',
-      txHash: typeof b.txHash === 'string' ? b.txHash.slice(0, 128) : undefined,
-      blockNumber: verifiedBlockNumber,
+            : 'queued'),
+      txHash: confirmedFields?.txHash ??
+        (typeof b.txHash === 'string' ? b.txHash.slice(0, 128) : undefined),
+      blockNumber: confirmedFields?.blockNumber ?? verifiedBlockNumber,
       liquidityBlockHeight:
         typeof b.liquidityBlockHeight === 'number' ? b.liquidityBlockHeight : null,
       blockAgeAtExecution:
@@ -6101,6 +6108,7 @@ app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedReques
           : status === 'waiting'
             ? 'Queued and awaiting simulation.'
             : 'Simulation recorded.',
+      ...(b.dataSource ? { dataSource: b.dataSource } : {}),
       walletAddress,
       createdAt: now,
       executedAt: status === 'waiting' ? null : now,
@@ -6110,6 +6118,22 @@ app.post('/api/executions', requireFirebaseAuth, async (req: AuthenticatedReques
     saveUserExecutionRecordsMap(executionRecordsByUser);
     res.status(201).json(record);
   } catch (err) {
+    if (err instanceof ReceiptVerificationError) {
+      const statusCode =
+        err.kind === 'invalid_tx_hash'
+          ? 400
+          : err.kind === 'pending'
+            ? 409
+            : err.kind === 'malformed_receipt'
+              ? 502
+              : 422;
+      res.status(statusCode).json({ error: err.message, code: err.kind });
+      return;
+    }
+    if (err instanceof JsonRpcCallError) {
+      res.status(502).json({ error: err.message, code: `rpc_${err.kind}` });
+      return;
+    }
     if (
       err instanceof ExecutionDisabledError ||
       err instanceof AddressValidationError ||
@@ -6141,11 +6165,40 @@ app.patch('/api/executions/:id', requireFirebaseAuth, async (req: AuthenticatedR
     assertSimulationOnlyExecutionRequest(b);
 
     const policy = getServerExecutionPolicy();
-    const nextStatus: ContractExecutionStatus = ALLOWED_EXEC_STATUSES.includes(
-      b.status as ContractExecutionStatus
-    )
-      ? (b.status as ContractExecutionStatus)
-      : existing.status;
+    if (b.status !== undefined && !ALLOWED_EXEC_STATUSES.includes(b.status)) {
+      res.status(400).json({ error: 'Invalid execution status.' });
+      return;
+    }
+    const nextStatus: ContractExecutionStatus = b.status ?? existing.status;
+    if (
+      existing.dataSource === 'demo' &&
+      (nextStatus === 'confirmed' || b.mode === 'onchain')
+    ) {
+      res.status(400).json({ error: 'Demo opportunities cannot enter live execution.' });
+      return;
+    }
+    if (!canTransitionExecutionStatus(existing.status, nextStatus)) {
+      res.status(409).json({
+        error: `Execution status cannot transition from "${existing.status}" to "${nextStatus}".`,
+      });
+      return;
+    }
+    if (
+      existing.txHash &&
+      typeof b.txHash === 'string' &&
+      b.txHash.trim().toLowerCase() !== existing.txHash.toLowerCase()
+    ) {
+      res.status(409).json({ error: 'Execution transaction hash is immutable once set.' });
+      return;
+    }
+    if (
+      existing.walletAddress &&
+      typeof b.walletAddress === 'string' &&
+      b.walletAddress.toLowerCase() !== existing.walletAddress.toLowerCase()
+    ) {
+      res.status(409).json({ error: 'Execution wallet address is immutable once set.' });
+      return;
+    }
     if ((nextStatus === 'confirmed' || b.mode === 'onchain') && !policy.liveExecutionEnabled) {
       throw new ExecutionDisabledError();
     }
@@ -6157,38 +6210,41 @@ app.patch('/api/executions/:id', requireFirebaseAuth, async (req: AuthenticatedR
           ? null
           : validateRequiredAddress(b.walletAddress, 'walletAddress');
 
-    const txHash = typeof b.txHash === 'string' ? b.txHash.slice(0, 128) : existing.txHash;
+    let txHash = typeof b.txHash === 'string' ? b.txHash.slice(0, 128) : existing.txHash;
     let verifiedBlockNumber =
       typeof b.blockNumber === 'number' || b.blockNumber === null ? b.blockNumber : existing.blockNumber;
+    let verifiedReceipt: VerifiedTransactionReceipt | null = null;
     if (nextStatus === 'confirmed') {
       const cfg = CHAIN_CONFIGS[existing.chainId];
-      const check = await verifyConfirmedTransactionOnChain(
+      verifiedReceipt = await verifyConfirmedTransactionOnChain(
         cfg.rpcUrls,
         txHash?.trim() ?? '',
         existing.targetContract
       );
-      if (check.blockNumber !== null) verifiedBlockNumber = check.blockNumber;
+      txHash = verifiedReceipt.transactionHash;
+      verifiedBlockNumber = verifiedReceipt.blockNumber;
     }
+    const confirmedFields = verifiedReceipt
+      ? buildConfirmedReceiptFields(verifiedReceipt)
+      : undefined;
 
     const updated: ContractExecutionRecord = {
       ...existing,
-      status: nextStatus,
-      mode:
-        nextStatus === 'confirmed' || b.mode === 'onchain'
+      status: confirmedFields?.status ?? nextStatus,
+      mode: confirmedFields?.mode ??
+        (b.mode === 'onchain'
           ? 'onchain'
           : b.mode === 'paper_dry_run' || b.mode === 'queued'
             ? b.mode
-            : existing.mode,
-      isDryRun:
-        nextStatus === 'confirmed'
-          ? false
-          : typeof b.isDryRun === 'boolean'
+            : existing.mode),
+      isDryRun: confirmedFields?.isDryRun ??
+        (typeof b.isDryRun === 'boolean'
             ? b.isDryRun
             : nextStatus === 'dry_run'
               ? true
-              : existing.isDryRun,
-      txHash,
-      blockNumber: verifiedBlockNumber,
+              : existing.isDryRun),
+      txHash: confirmedFields?.txHash ?? txHash,
+      blockNumber: confirmedFields?.blockNumber ?? verifiedBlockNumber,
       liquidityBlockHeight:
         typeof b.liquidityBlockHeight === 'number'
           ? b.liquidityBlockHeight
@@ -6212,6 +6268,22 @@ app.patch('/api/executions/:id', requireFirebaseAuth, async (req: AuthenticatedR
     saveUserExecutionRecordsMap(executionRecordsByUser);
     res.json(updated);
   } catch (err) {
+    if (err instanceof ReceiptVerificationError) {
+      const statusCode =
+        err.kind === 'invalid_tx_hash'
+          ? 400
+          : err.kind === 'pending'
+            ? 409
+            : err.kind === 'malformed_receipt'
+              ? 502
+              : 422;
+      res.status(statusCode).json({ error: err.message, code: err.kind });
+      return;
+    }
+    if (err instanceof JsonRpcCallError) {
+      res.status(502).json({ error: err.message, code: `rpc_${err.kind}` });
+      return;
+    }
     if (err instanceof ExecutionDisabledError || err instanceof AddressValidationError) {
       res.status(err.statusCode).json({ error: err.message });
       return;

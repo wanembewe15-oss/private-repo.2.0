@@ -556,6 +556,7 @@ export function PreTradeSimulator({
         signal: controller.signal,
         body: JSON.stringify({
           chainId: simulation.chainId,
+          dataSource: opportunity.dataSource,
           executorAddress: simulation.targetContract,
           callerAddress: wallet.address,
           calldataHex: simulation.calldataHex,
@@ -738,6 +739,10 @@ export function PreTradeSimulator({
 
   const handleRunTransaction = async (dryRunOnly: boolean) => {
     if (!simulation) return;
+    if (opportunity.dataSource === 'demo') {
+      setSimError('Demo sample opportunities can be simulated but cannot be recorded or executed.');
+      return;
+    }
 
     // Strict isolation: Live Mode NEVER silently falls back to paper_dry_run
     if (!dryRunOnly) {
@@ -825,6 +830,7 @@ export function PreTradeSimulator({
 
       await onRecordExecution?.({
         chainId: simulation.chainId,
+        dataSource: opportunity.dataSource,
         pair: opportunity.pair,
         route: `${opportunity.buyDex} -> ${opportunity.sellDex}`,
         flashLoanProvider,
@@ -910,6 +916,7 @@ export function PreTradeSimulator({
       preflightLoading ||
       execBusy ||
       !readiness.effectiveLiveMode ||
+      opportunity.dataSource === 'demo' ||
       emergencyPaused ||
       !isAuthenticated ||
       !simulation ||
@@ -930,10 +937,15 @@ export function PreTradeSimulator({
 
   const handleQueueContract = async () => {
     if (!simulation || !onRecordExecution) return;
+    if (opportunity.dataSource === 'demo') {
+      setSimError('Demo sample opportunities cannot be queued as executions.');
+      return;
+    }
     setExecBusy(true);
     try {
       await onRecordExecution({
         chainId: simulation.chainId,
+        dataSource: opportunity.dataSource,
         pair: opportunity.pair,
         route: `${opportunity.buyDex} -> ${opportunity.sellDex}`,
         flashLoanProvider,
@@ -1120,6 +1132,7 @@ export function PreTradeSimulator({
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                   {opportunity.pair}
                 </h2>
+                {opportunity.dataSource === 'demo' && <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[9px] text-amber-600 dark:text-amber-300">DEMO SAMPLE</span>}
                 <span
                   className={`px-2 py-0.5 text-xs font-mono font-semibold tabular-nums rounded-md border ${
                     netProfitUsd > 1
@@ -2033,7 +2046,7 @@ export function PreTradeSimulator({
             ) : (
               <button
                 type="button"
-                disabled={!readiness.canExecuteDryRun}
+                disabled={!readiness.canExecuteDryRun || opportunity.dataSource === 'demo'}
                 title={readiness.disabledReason ?? 'Execute simulated paper dry-run'}
                 onClick={() => void handleRunTransaction(true)}
                 className="flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-gradient-to-r from-sky-600 via-indigo-600 to-violet-600 hover:from-sky-500 hover:via-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/25 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
@@ -2061,7 +2074,7 @@ export function PreTradeSimulator({
           <div className="flex items-center justify-between pt-0.5">
             <button
               type="button"
-              disabled={!simulation || execBusy}
+              disabled={!simulation || execBusy || opportunity.dataSource === 'demo'}
               onClick={handleQueueContract}
               className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-50 cursor-pointer"
             >

@@ -26,6 +26,11 @@ export const CANONICAL_TOKENS: Partial<Record<ChainKey, Record<string, TokenMeta
     '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': { symbol: 'USDC', decimals: 6 },
     '0xdac17f958d2ee523a2206206994597c13d831ec7': { symbol: 'USDT', decimals: 6 },
     '0x6b175474e89094c44da98b954eedeac495271d0f': { symbol: 'DAI', decimals: 18 },
+    '0x94a9d9ac8a22534e3faca9f4e7f2e2cf85d5e4c8': { symbol: 'USDC', decimals: 6 },
+    '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238': { symbol: 'USDC', decimals: 6 },
+    '0xfff9976782d46cc05630d1f6ebab18b2324d6b14': { symbol: 'WETH', decimals: 18 },
+    '0xc558dbdd856501fcd9aaf1e62eae57a9f0629a3c': { symbol: 'WETH', decimals: 18 },
+    '0xaa8e23fb1079ea71e0a56f48a2aa51851d8433d0': { symbol: 'USDT', decimals: 6 },
   },
   arbitrum: {
     '0x82af49447d8a07e3bd95bd0d56f35241523fbab1': { symbol: 'WETH', decimals: 18 },
@@ -137,6 +142,22 @@ export async function resolveTokenDecimals(params: {
     throw new TokenDecimalError(`Cannot resolve decimals for invalid or zero ${label} address.`);
   }
   const checksum = ethers.getAddress(params.address);
+
+  // Direct Sepolia token decimals avoid an RPC decimals() call for known testnet assets.
+  const sepoliaTokenDecimals: Record<string, number> = {
+    '0x94a9d9ac8a22534e3faca9f4e7f2e2cf85d5e4c8': 6,
+    '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238': 6,
+    '0xaa8e23fb1079ea71e0a56f48a2aa51851d8433d0': 6,
+    '0xfff9976782d46cc05630d1f6ebab18b2324d6b14': 18,
+    '0xc558dbdd856501fcd9aaf1e62eae57a9f0629a3c': 18,
+  };
+  const sepoliaDecimals = sepoliaTokenDecimals[params.address.toLowerCase()];
+  if (sepoliaDecimals !== undefined) {
+    return {
+      decimals: validateTokenDecimals(sepoliaDecimals, label),
+      source: 'registry',
+    };
+  }
 
   // 1. Explicit caller-supplied decimals (0 is valid; reject non-integer / out-of-range)
   if (

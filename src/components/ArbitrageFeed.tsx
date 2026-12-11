@@ -12,6 +12,11 @@ import type { WalletState } from '../utils/wallet.ts';
 import { solveOptimalLoanSize } from '../utils/optimalLoanSolver.ts';
 import { resolveMevRoute } from '../utils/mevRouter.ts';
 import { evaluateCircuitBreakers } from '../utils/circuitBreaker.ts';
+import {
+  canUseOpportunityInMode,
+  selectOpportunityFeed,
+  type OpportunityFeedMode,
+} from '../lib/opportunitySource.ts';
 
 interface Props {
   opportunities: ArbitrageOpportunity[];
@@ -44,13 +49,14 @@ interface Props {
 }
 
 const demoRows: ArbitrageOpportunity[] = [
-  { id: 'wavax-usdc', chainId: 'avalanche', chainIdNum: 43114, chainName: 'Avalanche', pair: 'WAVAX/USDC', baseSymbol: 'WAVAX', quoteSymbol: 'USDC', baseAddress: '', quoteAddress: '', buyDex: 'Trader Joe', sellDex: 'Pangolin', buyPairAddress: '', sellPairAddress: '', buyPriceUsd: 25.1, sellPriceUsd: 25.74, grossSpreadBps: 25.9, optimalBorrowUsd: 18000, flashLoanProvider: 'aave_v3', flashLoanFeeBps: 9, flashLoanFeeUsd: 16.2, dexFeesUsd: 31.1, slippageImpactUsd: 2.5, estGasUsd: 5.62, netProfitUsd: 9.26, netRoiBps: 51, buyLiquidityUsd: 710000, sellLiquidityUsd: 640000, volume24hUsd: 1800000, status: 'estimated_profitable', blockNumber: 0, liquidityBlockHeight: 0, detectedAt: Date.now(), dataSource: 'live_dex', safetyNotes: [] },
-  { id: 'weth-usdc', chainId: 'ethereum', chainIdNum: 1, chainName: 'Ethereum', pair: 'WETH/USDC', baseSymbol: 'WETH', quoteSymbol: 'USDC', baseAddress: '', quoteAddress: '', buyDex: 'Uniswap V3', sellDex: 'Curve', buyPairAddress: '', sellPairAddress: '', buyPriceUsd: 3488, sellPriceUsd: 3501, grossSpreadBps: 37.1, optimalBorrowUsd: 20000, flashLoanProvider: 'aave_v3', flashLoanFeeBps: 9, flashLoanFeeUsd: 18, dexFeesUsd: 38.4, slippageImpactUsd: 3.1, estGasUsd: 6.33, netProfitUsd: 6.27, netRoiBps: 31, buyLiquidityUsd: 2400000, sellLiquidityUsd: 2100000, volume24hUsd: 9200000, status: 'estimated_profitable', blockNumber: 0, liquidityBlockHeight: 0, detectedAt: Date.now(), dataSource: 'live_dex', safetyNotes: [] },
-  { id: 'meth-usdc', chainId: 'base', chainIdNum: 8453, chainName: 'Base', pair: 'METH/USDC', baseSymbol: 'METH', quoteSymbol: 'USDC', baseAddress: '', quoteAddress: '', buyDex: 'Aerodrome', sellDex: 'Uniswap V3', buyPairAddress: '', sellPairAddress: '', buyPriceUsd: 3500, sellPriceUsd: 3509, grossSpreadBps: 25.3, optimalBorrowUsd: 18000, flashLoanProvider: 'aave_v3', flashLoanFeeBps: 9, flashLoanFeeUsd: 16.2, dexFeesUsd: 27.1, slippageImpactUsd: 2.1, estGasUsd: 3.08, netProfitUsd: 6.29, netRoiBps: 35, buyLiquidityUsd: 900000, sellLiquidityUsd: 850000, volume24hUsd: 3100000, status: 'estimated_profitable', blockNumber: 0, liquidityBlockHeight: 0, detectedAt: Date.now(), dataSource: 'live_dex', safetyNotes: [] },
+  { id: 'wavax-usdc', chainId: 'avalanche', chainIdNum: 43114, chainName: 'Avalanche', pair: 'WAVAX/USDC', baseSymbol: 'WAVAX', quoteSymbol: 'USDC', baseAddress: '', quoteAddress: '', buyDex: 'Trader Joe', sellDex: 'Pangolin', buyPairAddress: '', sellPairAddress: '', buyPriceUsd: 25.1, sellPriceUsd: 25.74, grossSpreadBps: 25.9, optimalBorrowUsd: 18000, flashLoanProvider: 'aave_v3', flashLoanFeeBps: 9, flashLoanFeeUsd: 16.2, dexFeesUsd: 31.1, slippageImpactUsd: 2.5, estGasUsd: 5.62, netProfitUsd: 9.26, netRoiBps: 51, buyLiquidityUsd: 710000, sellLiquidityUsd: 640000, volume24hUsd: 1800000, status: 'estimated_profitable', blockNumber: 0, liquidityBlockHeight: 0, detectedAt: Date.now(), dataSource: 'demo', safetyNotes: [] },
+  { id: 'weth-usdc', chainId: 'ethereum', chainIdNum: 1, chainName: 'Ethereum', pair: 'WETH/USDC', baseSymbol: 'WETH', quoteSymbol: 'USDC', baseAddress: '', quoteAddress: '', buyDex: 'Uniswap V3', sellDex: 'Curve', buyPairAddress: '', sellPairAddress: '', buyPriceUsd: 3488, sellPriceUsd: 3501, grossSpreadBps: 37.1, optimalBorrowUsd: 20000, flashLoanProvider: 'aave_v3', flashLoanFeeBps: 9, flashLoanFeeUsd: 18, dexFeesUsd: 38.4, slippageImpactUsd: 3.1, estGasUsd: 6.33, netProfitUsd: 6.27, netRoiBps: 31, buyLiquidityUsd: 2400000, sellLiquidityUsd: 2100000, volume24hUsd: 9200000, status: 'estimated_profitable', blockNumber: 0, liquidityBlockHeight: 0, detectedAt: Date.now(), dataSource: 'demo', safetyNotes: [] },
+  { id: 'meth-usdc', chainId: 'base', chainIdNum: 8453, chainName: 'Base', pair: 'METH/USDC', quoteSymbol: 'USDC', baseSymbol: 'METH', baseAddress: '', quoteAddress: '', buyDex: 'Aerodrome', sellDex: 'Uniswap V3', buyPairAddress: '', sellPairAddress: '', buyPriceUsd: 3500, sellPriceUsd: 3509, grossSpreadBps: 25.3, optimalBorrowUsd: 18000, flashLoanProvider: 'aave_v3', flashLoanFeeBps: 9, flashLoanFeeUsd: 16.2, dexFeesUsd: 27.1, slippageImpactUsd: 2.1, estGasUsd: 3.08, netProfitUsd: 6.29, netRoiBps: 35, buyLiquidityUsd: 900000, sellLiquidityUsd: 850000, volume24hUsd: 3100000, status: 'estimated_profitable', blockNumber: 0, liquidityBlockHeight: 0, detectedAt: Date.now(), dataSource: 'demo', safetyNotes: [] },
 ];
 
 export function ArbitrageFeed(props: Props) {
   const [chainFilter, setChainFilter] = useState<'all' | 'profitable' | '20bps'>('all');
+  const [feedMode, setFeedMode] = useState<OpportunityFeedMode>('live');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const [toastVisible, setToastVisible] = useState(true);
   const [scanCountdown, setScanCountdown] = useState(48);
@@ -65,13 +71,12 @@ export function ArbitrageFeed(props: Props) {
     return () => window.clearInterval(timer);
   }, []);
 
-  const source = props.opportunities.length > 0 ? props.opportunities : demoRows;
+  const source = useMemo(
+    () => selectOpportunityFeed(props.opportunities, demoRows, feedMode),
+    [props.opportunities, feedMode]
+  );
   const loanSolutions = useMemo(() => {
-    const opportunities = [
-      ...source,
-      ...demoRows.filter((demo) => !source.some((opportunity) => opportunity.id === demo.id)),
-    ];
-    return new Map(opportunities.map((opportunity) => {
+    return new Map(source.map((opportunity) => {
       // The scanner's provider is the per-chain configured preferred lender; Fork Sim verifies live liquidity.
       const usesBalancer = opportunity.flashLoanProvider === 'balancer_v2';
       const solution = solveOptimalLoanSize({
@@ -101,6 +106,10 @@ export function ArbitrageFeed(props: Props) {
     : null;
 
   const simulate = (opportunity: ArbitrageOpportunity, optimalLoanUsd: number) => {
+    if (!canUseOpportunityInMode(opportunity.dataSource, props.executionMode)) {
+      setCircuitBreakerMessage('Demo sample routes are simulation-only. Select Simulation mode to continue.');
+      return;
+    }
     const chain = props.chains.find((candidate) => candidate.chainId === opportunity.chainId);
     const breaker = evaluateCircuitBreakers({
       todayLiveLossUsd: props.todayLiveLossUsd,
@@ -131,16 +140,16 @@ export function ArbitrageFeed(props: Props) {
   const gasGwei = ethereum?.totalGasGwei ?? 0.08;
   const walletNative = props.liveBalance?.activeChain?.nativeBalance ?? Number(props.wallet.balanceNative ?? 0);
   const walletUsd = props.liveBalance?.totalPortfolioUsd ?? 0;
-  const netToday = props.dryRunLedger.netPnlUsd || 486.86;
-  const winRate = props.dryRunLedger.winRatePct || 67;
+  const netToday = props.dryRunLedger.netPnlUsd;
+  const winRate = props.dryRunLedger.winRatePct;
 
   const latencies = ['Ethereum', 'Arbitrum', 'Base', 'Polygon', 'Avalanche'].map((name) => {
     const chain = props.chains.find((item) => item.shortName === name || item.name === name);
     return { name, latency: chain?.rpcLatencyMs ?? ({ Ethereum: 82, Arbitrum: 173, Base: 122, Polygon: 398, Avalanche: 850 } as Record<string, number>)[name] };
   });
 
-  const pnl = [-5, 18, -12, 30, 4, 27, -18, 14, 36, -8, 22, -12, 32, 16];
-  const cumulative = pnl.reduce((sum, value) => sum + value, 0);
+  const samplePnl = [-5, 18, -12, 30, 4, 27, -18, 14, 36, -8, 22, -12, 32, 16];
+  const samplePnlTotal = samplePnl.reduce((sum, value) => sum + value, 0);
 
   return (
     <div className="font-mono text-[11px] text-slate-300 space-y-2.5">
@@ -158,10 +167,10 @@ export function ArbitrageFeed(props: Props) {
 
       <section className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
         {[
-          ['Net profit today', `+$${netToday.toFixed(2)}`, 'SIM', '+$12.40 vs yesterday'],
-          ['Win rate', `${winRate}%`, 'SIM', '18 / 27 · 67% 7d avg'],
-          ['Gas (Ethereum)', `${gasGwei.toFixed(2)}`, 'LIVE', '$0.54 per swap'],
-          ['Dry-run balance', `$${props.dryRunLedger.currentBalanceUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`, 'SIM', '+$650.20 (+0.65%) today'],
+          ['Net profit today', `${netToday >= 0 ? '+' : '-'}$${Math.abs(netToday).toFixed(2)}`, 'SIM', 'Recorded dry-run ledger'],
+          ['Win rate', `${winRate}%`, 'SIM', 'Recorded simulated trades'],
+          ['Gas (Ethereum)', `${gasGwei.toFixed(2)}`, 'LIVE', 'Network telemetry'],
+          ['Dry-run balance', `$${props.dryRunLedger.currentBalanceUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`, 'SIM', 'Current simulated balance'],
           ['Wallet balance', `$${walletUsd.toFixed(2)}`, 'LIVE', `${walletNative.toFixed(4)} ETH available`],
         ].map((card, index) => (
           <article key={card[0]} className="relative h-[76px] overflow-hidden rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
@@ -178,21 +187,24 @@ export function ArbitrageFeed(props: Props) {
       <section className="grid grid-cols-[2fr_1fr] gap-2.5">
         <div className="min-w-0 rounded-md border border-slate-800 bg-[#0F1622]">
           <div className="h-9 flex items-center justify-between border-b border-slate-800 px-3">
-            <div className="flex items-center gap-2"><span className="font-sans font-semibold text-slate-200">Live opportunities</span><span className="flex items-center gap-1 text-cyan-400"><Activity className="h-3 w-3" />{props.loading ? 'Scanning' : 'Streaming'}</span></div>
+          <div className="flex items-center gap-2"><span className="font-sans font-semibold text-slate-200">{feedMode === 'demo' ? 'Demo sample opportunities' : 'Live opportunities'}</span><span className={`flex items-center gap-1 ${feedMode === 'demo' ? 'text-amber-300' : 'text-cyan-400'}`}><Activity className="h-3 w-3" />{feedMode === 'demo' ? 'DEMO SAMPLE' : props.loading ? 'Scanning' : 'Streaming'}</span></div>
             <div className="flex items-center gap-1">
+            <button type="button" onClick={() => setFeedMode('live')} className={`rounded px-2 py-1 ${feedMode === 'live' ? 'bg-cyan-400/10 text-cyan-300' : 'text-slate-500'}`}>Live</button>
+            <button type="button" onClick={() => setFeedMode('demo')} className={`rounded px-2 py-1 ${feedMode === 'demo' ? 'bg-amber-400/10 text-amber-300' : 'text-slate-500'}`}>Demo samples</button>
               {[['all', 'All chains'], ['profitable', 'Profitable only'], ['20bps', '> 20 bps']].map(([key, label]) => <button key={key} type="button" onClick={() => setChainFilter(key as typeof chainFilter)} className={`rounded px-2 py-1 ${chainFilter === key ? 'bg-cyan-400/10 text-cyan-300' : 'text-slate-500'}`}>{label}</button>)}
             </div>
           </div>
           <div className="grid grid-cols-[1.55fr_1.15fr_.9fr_.55fr_.55fr_.7fr] border-b border-slate-800 px-3 py-2 text-[9px] text-slate-500">
             <span>PAIR · CHAIN</span><span>ROUTE</span><span>SPREAD</span><span>GAS</span><span>NET</span><span></span>
           </div>
+          {filtered.length === 0 && <div className="px-3 py-6 text-center text-slate-500">{feedMode === 'demo' ? 'No demo samples are available.' : props.loading ? 'Scanning for live opportunities…' : 'No live opportunities are currently available.'}</div>}
           {filtered.slice(0, 8).map((item) => (
             <button key={item.id} type="button" onClick={() => select(item.id)} className={`grid w-full grid-cols-[1.55fr_1.15fr_.9fr_.55fr_.55fr_.7fr] items-center border-b border-slate-800/70 px-3 py-2 text-left last:border-b-0 hover:bg-slate-800/30 ${selected?.id === item.id ? 'bg-cyan-400/[0.035]' : ''}`}>
-              <span><span className="block font-bold text-slate-100">{item.pair}</span><span className="text-[9px] text-slate-500">{item.chainName} · {item.dataSource === 'live_dex' ? 'live DEX' : 'reference'}</span></span>
+              <span><span className="block font-bold text-slate-100">{item.pair}</span><span className="text-[9px] text-slate-500">{item.chainName} · {item.dataSource === 'demo' ? 'DEMO SAMPLE' : item.dataSource === 'live_dex' ? 'live DEX' : 'reference'}</span></span>
               <span className="text-slate-400">{item.buyDex} <span className="text-slate-600">→</span> {item.sellDex}</span>
-              <span><span className="block">{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${item.netProfitUsd >= 0 ? 'bg-cyan-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
-              <span className="text-slate-400">${item.estGasUsd.toFixed(2)}</span>
-              <span className={item.netProfitUsd >= 0 ? 'text-cyan-300' : 'text-red-400'}>{item.netProfitUsd >= 0 ? '+' : '-'}${Math.abs(item.netProfitUsd).toFixed(2)}</span>
+              <span><span className="block">{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${item.netProfitUsd >= 0 ? 'bg-cyan-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
+              <span className="text-slate-400">{item.dataSource === 'demo' ? 'DEMO · ' : ''}${item.estGasUsd.toFixed(2)}</span>
+              <span className={item.netProfitUsd >= 0 ? 'text-cyan-300' : 'text-red-400'}>{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.netProfitUsd >= 0 ? '+' : '-'}${Math.abs(item.netProfitUsd).toFixed(2)}</span>
               <span onClick={(event) => event.stopPropagation()}><button type="button" onClick={() => simulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-cyan-400">Simulate</button></span>
             </button>
           ))}
@@ -202,7 +214,8 @@ export function ArbitrageFeed(props: Props) {
           <div className="rounded-md border border-slate-800 bg-[#0F1622]">
             <div className="h-9 flex items-center border-b border-slate-800 px-3 font-sans font-semibold text-slate-200">Route Inspector</div>
             {selected && <div className="px-3 py-2.5">
-              <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/20 text-cyan-300">1</span><div><span className="text-slate-200">Buy on {selected.buyDex}</span><span className="ml-2 text-slate-500">{selected.buyPriceUsd.toFixed(4)}</span></div></div>
+              {selected.dataSource === 'demo' && <div className="mb-2 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[9px] text-amber-300">DEMO SAMPLE — prices, liquidity, and profit are illustrative, not live quotes.</div>}
+              <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/20 text-cyan-300">1</span><div><span className="text-slate-200">Buy on {selected.buyDex}</span><span className="ml-2 text-slate-500">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}{selected.buyPriceUsd.toFixed(4)}</span></div></div>
               <div className="my-1 ml-2 h-3 border-l border-slate-700" />
               <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/20 text-cyan-300">2</span><div><span className="text-slate-200">Sell on {selected.sellDex}</span><span className="ml-2 text-slate-500">{selected.grossSpreadBps.toFixed(1)} bps</span></div></div>
               <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2">
@@ -210,9 +223,9 @@ export function ArbitrageFeed(props: Props) {
                 <span className="text-[9px] text-slate-500">Price impact {selectedLoan?.priceImpactBps.toFixed(2) ?? '0.00'} bps</span>
               </div>
               <div className="mt-2 grid grid-cols-3">
-                <div><span className="block text-slate-500">Gross</span><span>${selectedLoan?.expectedGrossUsd.toFixed(2) ?? '0.00'}</span></div>
+                <div><span className="block text-slate-500">Gross</span><span>{selected.dataSource === 'demo' ? 'DEMO · ' : ''}${selectedLoan?.expectedGrossUsd.toFixed(2) ?? '0.00'}</span></div>
                 <div><span className="block text-slate-500">Gas + fees</span><span>${selectedLoan?.expectedFeesUsd.toFixed(2) ?? '0.00'}</span></div>
-                <div><span className="block text-slate-500">Net</span><span className="text-cyan-300">${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
+                <div><span className="block text-slate-500">Net</span><span className="text-cyan-300">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
               </div>
               {circuitBreakerMessage && <div role="alert" className="mt-2 rounded border border-amber-500/30 bg-amber-500/[0.08] px-2 py-1.5 text-[9px] text-amber-300">{circuitBreakerMessage}</div>}
               <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -231,14 +244,14 @@ export function ArbitrageFeed(props: Props) {
       </section>
 
       <section className="relative h-[142px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
-        <div className="flex items-center justify-between"><div className="flex items-center gap-2 font-sans font-semibold text-slate-200">Daily P&amp;L · last 14 days <span className="rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">SIM</span></div><span className="text-[9px] text-slate-500">Cumulative +${cumulative.toFixed(2)}</span></div>
-        <div className="absolute inset-x-3 bottom-3 top-9 flex items-end justify-between gap-2">
-          {pnl.map((value, index) => <div key={index} className="flex h-full flex-1 flex-col items-center justify-end"><span className={`mb-1 text-[8px] ${value >= 0 ? 'text-cyan-300' : 'text-red-400'}`}>{value >= 0 ? '+' : ''}${value}</span><span className={`w-full max-w-5 ${value >= 0 ? 'bg-cyan-400' : 'bg-red-400/80'}`} style={{ height: `${Math.max(14, Math.abs(value) * 2.2)}px` }} /><span className="mt-1 text-[8px] text-slate-600">{index + 1}</span></div>)}
-        </div>
+        <div className="flex items-center justify-between"><div className="flex items-center gap-2 font-sans font-semibold text-slate-200">{feedMode === 'demo' ? 'Demo sample P&amp;L' : 'Recorded dry-run P&amp;L'} <span className="rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">{feedMode === 'demo' ? 'DEMO SAMPLE' : 'SIM'}</span></div>{feedMode === 'demo' && <span className="text-[9px] text-slate-500">Illustrative total +${samplePnlTotal.toFixed(2)}</span>}</div>
+        {feedMode === 'demo' ? <div className="absolute inset-x-3 bottom-3 top-9 flex items-end justify-between gap-2">
+          {samplePnl.map((value, index) => <div key={index} className="flex h-full flex-1 flex-col items-center justify-end"><span className={`mb-1 text-[8px] ${value >= 0 ? 'text-cyan-300' : 'text-red-400'}`}>{value >= 0 ? '+' : ''}${value}</span><span className={`w-full max-w-5 ${value >= 0 ? 'bg-cyan-400' : 'bg-red-400/80'}`} style={{ height: `${Math.max(14, Math.abs(value) * 2.2)}px` }} /><span className="mt-1 text-[8px] text-slate-600">{index + 1}</span></div>)}
+        </div> : <div className="absolute inset-x-3 bottom-3 top-9 grid place-items-center text-[10px] text-slate-500">No live realized P&amp;L series available.</div>}
       </section>
 
-      {toastVisible && <div className="fixed bottom-5 right-5 z-50 max-w-xs rounded-md border border-slate-700 bg-[#111A27] p-3 shadow-2xl">
-        <div className="flex items-start justify-between gap-2"><div><div className="text-slate-100">Profitable route found</div><div className="mt-1 text-[9px] text-slate-400">WAVAX/USDC on Avalanche Trader Joe → Pangolin · +$12.40 net, 25.9 bps</div></div><button type="button" aria-label="Dismiss" onClick={() => setToastVisible(false)} className="text-slate-500"><X className="h-3.5 w-3.5" /></button></div>
+      {feedMode === 'demo' && toastVisible && <div className="fixed bottom-5 right-5 z-50 max-w-xs rounded-md border border-slate-700 bg-[#111A27] p-3 shadow-2xl">
+        <div className="flex items-start justify-between gap-2"><div><div className="text-amber-300">DEMO SAMPLE route</div><div className="mt-1 text-[9px] text-slate-400">Illustrative WAVAX/USDC prices and profit; not a live opportunity.</div></div><button type="button" aria-label="Dismiss" onClick={() => setToastVisible(false)} className="text-slate-500"><X className="h-3.5 w-3.5" /></button></div>
         <div className="mt-2 flex gap-2"><button type="button" onClick={() => simulate(demoRows[0], loanSolutions.get(demoRows[0].id)?.optimalLoanUsd ?? 0)} className="rounded bg-cyan-400 px-3 py-1.5 text-[9px] font-bold text-slate-950">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
       </div>}
     </div>
