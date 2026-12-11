@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, ExternalLink, RefreshCw, Wallet } from 'lucide-react';
 import { ethers } from 'ethers';
+import { getFirebaseIdToken } from '../lib/firebase.ts';
 import type {
   ChainTelemetry,
   DryRunLedgerSummary,
@@ -21,6 +22,7 @@ interface Props {
   getExecutorAddress: (chainId: 'ethereum' | 'arbitrum' | 'base') => string;
   isLiveMode: boolean;
   emergencyPaused: boolean;
+  isSignedIn: boolean;
   authUserEmail: string | null;
   onDisconnect: () => void;
   onConnect: () => void;
@@ -65,6 +67,7 @@ export function WalletFunds({
   getExecutorAddress,
   isLiveMode,
   emergencyPaused,
+  isSignedIn,
   authUserEmail,
   onDisconnect,
   onConnect,
@@ -88,6 +91,10 @@ export function WalletFunds({
     kind: 'sent' | 'queued' | 'error';
     message: string;
   } | null>(null);
+  const [testReceiptStatus, setTestReceiptStatus] = useState<
+    'idle' | 'sending' | 'sent' | 'error'
+  >('idle');
+  const [testReceiptMessage, setTestReceiptMessage] = useState('');
   const depositSnapshotsRef = useRef<{
     walletAddress: string | null;
     balances: Map<string, DepositBalanceSnapshot>;
@@ -170,6 +177,54 @@ export function WalletFunds({
     },
     [authUserEmail]
   );
+
+  const sendTestReceipt = async () => {
+    setTestReceiptStatus('sending');
+    setTestReceiptMessage('');
+    try {
+      const idToken = await getFirebaseIdToken();
+      if (!idToken) {
+        throw new Error('Your Google sign-in session is unavailable. Sign in again and retry.');
+      }
+
+      const response = await fetch('/api/notifications/tx-receipt', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          type: 'withdrawal',
+          chainName: 'Sepolia',
+          chainId: 11155111,
+          asset: 'ETH',
+          amount: '0.0150',
+          usdValue: '48.50',
+          executorAddress: '0x2222222222222222222222222222222222222222',
+          walletAddress: '0x1111111111111111111111111111111111111111',
+          txHash: '0xtestreceipt0000000000000000000000000000000000000000000000000001',
+          explorerUrl: 'https://sepolia.etherscan.io',
+          recipientEmail: authUserEmail,
+          timestamp: Date.now(),
+        }),
+      });
+      const result = await readApiJson<TransactionReceiptResponse>(
+        response,
+        '/api/notifications/tx-receipt'
+      );
+      if (!result.sent) {
+        throw new Error(result.reason || 'Test receipt was not delivered.');
+      }
+      const email = result.recipientEmail || authUserEmail || 'configured alert address';
+      setTestReceiptStatus('sent');
+      setTestReceiptMessage(`Test receipt sent to ${email}`);
+    } catch (error) {
+      setTestReceiptStatus('error');
+      setTestReceiptMessage(
+        error instanceof Error ? error.message : 'Test receipt could not be sent.'
+      );
+    }
+  };
 
   useEffect(() => {
     if (sampleMode) {
@@ -659,9 +714,35 @@ export function WalletFunds({
           </button>
 
           <div className="mt-3 border-t border-slate-800 pt-2">
-            <div className="mb-1 font-sans text-[10px] text-slate-300">Recent activity</div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="font-sans text-[10px] text-slate-300">Recent activity</span>
+              {isSignedIn && (
+                <button
+                  type="button"
+                  onClick={() => void sendTestReceipt()}
+                  disabled={testReceiptStatus === 'sending'}
+                  className="rounded border border-slate-700 bg-[#111724] px-1.5 py-1 text-[8px] text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {testReceiptStatus === 'sending' ? 'Sending...' : 'Send test receipt'}
+                </button>
+              )}
+            </div>
             <div className="flex justify-between text-[8px] text-slate-600"><span>Deposit · Ethereum</span><span>+0.1598 ETH</span></div>
             <div className="mt-1 flex justify-between text-[8px] text-slate-600"><span>Withdrawal · Arbitrum</span><span>-0.0500 ETH</span></div>
+            {isSignedIn && testReceiptStatus !== 'idle' && (
+              <div
+                role={testReceiptStatus === 'error' ? 'alert' : 'status'}
+                className={`mt-2 inline-flex max-w-full rounded border px-1.5 py-1 text-[8px] ${
+                  testReceiptStatus === 'sent'
+                    ? 'border-emerald-500/25 bg-emerald-500/5 text-emerald-300'
+                    : testReceiptStatus === 'sending'
+                      ? 'border-cyan-500/25 bg-cyan-500/5 text-cyan-300'
+                      : 'border-rose-500/25 bg-rose-500/5 text-rose-300'
+                }`}
+              >
+                {testReceiptStatus === 'sending' ? 'Sending...' : testReceiptMessage}
+              </div>
+            )}
             {receiptNotice && (
               <div
                 role={receiptNotice.kind === 'error' ? 'alert' : 'status'}
