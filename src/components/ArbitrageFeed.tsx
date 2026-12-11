@@ -5,10 +5,12 @@ import type {
   ChainKey,
   ChainTelemetry,
   DryRunLedgerSummary,
+  MevProtectionMode,
   RealtimeWalletBalance,
 } from '../types/arbitrage.ts';
 import type { WalletState } from '../utils/wallet.ts';
 import { solveOptimalLoanSize } from '../utils/optimalLoanSolver.ts';
+import { resolveMevRoute } from '../utils/mevRouter.ts';
 
 interface Props {
   opportunities: ArbitrageOpportunity[];
@@ -33,6 +35,8 @@ interface Props {
   selectedOpportunityId?: string | null;
   onSelectOpportunity?: (id: string | null) => void;
   onSimulate: (opportunity: ArbitrageOpportunity, optimalLoanUsd: number) => void;
+  customPrivateRpcUrls: Partial<Record<ChainKey, string>>;
+  mevProtectionDefault: MevProtectionMode;
 }
 
 const demoRows: ArbitrageOpportunity[] = [
@@ -87,6 +91,9 @@ export function ArbitrageFeed(props: Props) {
     return filtered.find((item) => item.id === id) ?? filtered[0] ?? source[0];
   }, [filtered, props.selectedOpportunityId, localSelectedId, source]);
   const selectedLoan = selected ? loanSolutions.get(selected.id) : undefined;
+  const selectedMevRoute = selected
+    ? resolveMevRoute(selected.chainIdNum, props.customPrivateRpcUrls, props.mevProtectionDefault)
+    : null;
 
   const select = (id: string) => {
     setLocalSelectedId(id);
@@ -181,6 +188,10 @@ export function ArbitrageFeed(props: Props) {
                 <div><span className="block text-slate-500">Gas + fees</span><span>${selectedLoan?.expectedFeesUsd.toFixed(2) ?? '0.00'}</span></div>
                 <div><span className="block text-slate-500">Net</span><span className="text-cyan-300">${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
               </div>
+              {selectedMevRoute && <div title={selectedMevRoute.warning ?? selectedMevRoute.endpointUrl} className={`mt-2 flex items-center justify-between rounded border px-2 py-1 text-[9px] ${selectedMevRoute.protected ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-300' : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-300'}`}>
+                <span>{selectedMevRoute.status === 'sequencer_direct' ? 'Sequencer Direct' : selectedMevRoute.protected && selectedMevRoute.revertProtection ? `${selectedMevRoute.providerLabel.startsWith('Flashbots Protect') ? 'Flashbots Protect' : selectedMevRoute.providerLabel} · Revert-Safe` : selectedMevRoute.protected ? selectedMevRoute.providerLabel : 'Public RPC Warning'}</span>
+                <span>{selectedMevRoute.protected ? 'MEV protected' : 'Unprotected'}</span>
+              </div>}
               <button type="button" onClick={() => props.onSimulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans font-bold text-slate-950">Simulate this route</button>
             </div>}
           </div>

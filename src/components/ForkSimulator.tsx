@@ -16,6 +16,8 @@ import type {
 import { decodeEvmRevertData } from '../lib/revertDecoder.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
+import { resolveMevRoute } from '../utils/mevRouter.ts';
+import type { MevProtectionMode } from '../types/arbitrage.ts';
 
 interface ForkSimulatorProps {
   executorAddress: string;
@@ -31,6 +33,8 @@ interface ForkSimulatorProps {
   isAuthenticated?: boolean;
   onRequestAuth?: () => void;
   initialLoanUsd?: number | null;
+  customPrivateRpcUrls: Partial<Record<ChainKey, string>>;
+  mevProtectionDefault: MevProtectionMode;
 }
 
 export function ForkSimulator({
@@ -45,6 +49,8 @@ export function ForkSimulator({
   isAuthenticated = true,
   onRequestAuth,
   initialLoanUsd = null,
+  customPrivateRpcUrls,
+  mevProtectionDefault,
 }: ForkSimulatorProps) {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
   const [lender, setLender] = useState<'aave_v3' | 'balancer_v2' | 'uniswap_v3'>('balancer_v2');
@@ -81,6 +87,7 @@ export function ForkSimulator({
   }, [initialLoanUsd]);
 
   const activeExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
+  const mevRoute = resolveMevRoute(chainId, customPrivateRpcUrls, mevProtectionDefault);
   const effectiveMode: 'simulation' | 'live' =
     executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation';
 
@@ -181,6 +188,10 @@ export function ForkSimulator({
             <label className="text-[9px] text-slate-500">Max slippage (bps)<input type="number" value={slippageBps} onChange={(event) => setSlippageBps(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
           </div>
           <input value={buyCalldataOverride} onChange={(event) => setBuyCalldataOverride(event.target.value)} placeholder="Advanced: token, executor, custom calldata" className="mt-2 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[9px] text-slate-300 placeholder:text-slate-600" />
+          <div title={mevRoute.warning ?? mevRoute.endpointUrl} className={`mt-2 rounded border px-2 py-1.5 text-[9px] ${mevRoute.protected ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-300' : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-300'}`}>
+            <span className="text-slate-500">MEV route · </span>
+            {mevRoute.status === 'sequencer_direct' ? 'Sequencer Direct' : mevRoute.protected && mevRoute.revertProtection ? `${mevRoute.providerLabel.startsWith('Flashbots Protect') ? 'Flashbots Protect' : mevRoute.providerLabel} · Revert-Safe` : mevRoute.protected ? mevRoute.providerLabel : 'Public RPC Warning'}
+          </div>
           <button type="button" onClick={() => void runSimulation()} disabled={loading} className="mt-3 h-9 w-full rounded bg-cyan-400 font-sans text-xs font-bold text-slate-950 disabled:opacity-50">▶ {loading ? 'Running fork simulation...' : 'Run fork simulation'}</button>
           {error && <div className="mt-2 text-[9px] text-red-400">{error}</div>}
         </aside>

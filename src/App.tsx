@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
+import { resolveMevRoute } from './utils/mevRouter.ts';
 import type {
   ArbitrageOpportunity,
   BacktestRequest,
@@ -1320,6 +1321,12 @@ export default function App() {
     ? `${wallet.address.slice(0, 6)}...${wallet.address.slice(-4)}`
     : null;
 
+  const activeMevRoute = resolveMevRoute(
+    liveBalance?.activeChainIdNum ?? wallet.chainIdNum ?? 1,
+    customPrivateRpcUrls,
+    mevProtectionDefault
+  );
+
   return (
     <div className="relative min-h-screen flex flex-col bg-[#090D16] text-slate-900 dark:text-slate-100">
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
@@ -1401,6 +1408,18 @@ export default function App() {
             <span className="hidden xl:inline rounded border border-slate-800 bg-[#0F1622] px-2 py-1 text-slate-300">
               Executor · #{liveChainBlocks.ethereum?.toLocaleString() ?? '247078392'}
             </span>
+            <button
+              type="button"
+              onClick={() => setMevProtectionDefault((mode) => mode === 'public_mempool' ? 'flashbots_fast' : 'public_mempool')}
+              title={`${activeMevRoute.providerLabel}${activeMevRoute.warning ? ` · ${activeMevRoute.warning}` : ` · ${activeMevRoute.endpointUrl}`}`}
+              aria-label={`MEV Shield ${activeMevRoute.protected ? 'protected' : 'unprotected'}: ${activeMevRoute.providerLabel}. Click to toggle default protection.`}
+              aria-pressed={activeMevRoute.protected}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-bold ${activeMevRoute.protected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}`}
+            >
+              <ShieldCheck className="h-3 w-3" />
+              <span>MEV Shield</span>
+              <span className="hidden 2xl:inline font-normal">{activeMevRoute.providerLabel}</span>
+            </button>
             <button type="button" onClick={() => setEmergencyPaused((value) => !value)} className={`rounded border px-2 py-1 font-bold ${emergencyPaused ? 'border-red-500 bg-red-600 text-white' : 'border-slate-800 bg-[#0F1622] text-slate-200 hover:border-red-500/60'}`}>
               Kill switch
             </button>
@@ -1875,6 +1894,8 @@ export default function App() {
               onToggleEmergencyPause={() => setEmergencyPaused((value) => !value)}
               selectedOpportunityId={selectedOpportunityId}
               onSelectOpportunity={setSelectedOpportunityId}
+              customPrivateRpcUrls={customPrivateRpcUrls}
+              mevProtectionDefault={mevProtectionDefault}
               onSimulate={(opportunity, optimalLoanUsd) => {
                 setSelectedOpportunityId(opportunity.id);
                 setForkSimInitialLoanUsd(optimalLoanUsd);
@@ -1944,6 +1965,8 @@ export default function App() {
             liveExecutionEnabled={effectiveLiveMode}
             executionMode={modeResolution.mode}
             initialLoanUsd={forkSimInitialLoanUsd}
+            customPrivateRpcUrls={customPrivateRpcUrls}
+            mevProtectionDefault={mevProtectionDefault}
             isAuthenticated={Boolean(authUser)}
             onRequestAuth={() => setAuthPromptOpen(true)}
           />
