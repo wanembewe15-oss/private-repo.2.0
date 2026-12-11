@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useCallback, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -27,6 +27,7 @@ import {
 } from 'recharts';
 import type {
   ChainKey,
+  ChainTelemetry,
   ContractExecutionRecord,
   DryRunLedgerSummary,
   RealtimeWalletBalance,
@@ -42,6 +43,7 @@ import type { WalletState } from '../utils/wallet.ts';
 import { ContractExecutionHistory } from './ContractExecutionHistory.tsx';
 import { PerformanceChart } from './PerformanceChart.tsx';
 import { ChainIcon, PairIcons } from './TerminalBadges.tsx';
+import { evaluateCircuitBreakers, type CircuitBreakerEvaluation } from '../utils/circuitBreaker.ts';
 
 interface MyTradesTabProps {
   executions: ContractExecutionRecord[];
@@ -68,10 +70,13 @@ interface MyTradesTabProps {
   onWalletExecuted?: () => void;
   onGoToFeed: () => void;
   customPrivateRpcUrls?: Partial<Record<ChainKey, string>>;
+  chains: ChainTelemetry[];
   emergencyPaused?: boolean;
   maxGasGwei?: number | null;
   dailyLossLimitUsd?: number | null;
   todayLiveLossUsd?: number;
+  consecutiveReverts: number;
+  cooldownStartedAt: number | null;
 }
 
 type TradeStatusFilter = 'all' | 'success' | 'failed' | 'pending';
@@ -117,10 +122,13 @@ export function MyTradesTab({
   onWalletExecuted,
   onGoToFeed,
   customPrivateRpcUrls = {},
+  chains,
   emergencyPaused = false,
   maxGasGwei = null,
   dailyLossLimitUsd = null,
   todayLiveLossUsd = 0,
+  consecutiveReverts,
+  cooldownStartedAt,
 }: MyTradesTabProps) {
   const [viewMode, setViewMode] = useState<'today' | 'full_ledger'>('today');
   const [statusFilter, setStatusFilter] = useState<TradeStatusFilter>('all');
@@ -130,6 +138,28 @@ export function MyTradesTab({
   const [clearing, setClearing] = useState<boolean>(false);
   const [tradeMode, setTradeMode] = useState<'simulated' | 'live'>('simulated');
   const [period, setPeriod] = useState<'first' | '24h' | '7d' | 'all'>('first');
+
+  const evaluateLiveCircuitBreakers = useCallback((chainId: ChainKey): CircuitBreakerEvaluation => {
+    const chain = chains.find((candidate) => candidate.chainId === chainId);
+    return evaluateCircuitBreakers({
+      todayLiveLossUsd,
+      dailyLossLimitUsd,
+      consecutiveReverts,
+      cooldownStartedAt,
+      chainId,
+      latestBlockTimestamp: chain?.latestBlockTimestamp ?? null,
+      currentGasGwei: chain?.totalGasGwei ?? null,
+      maxGasGwei,
+      now: Date.now(),
+    });
+  }, [
+    chains,
+    todayLiveLossUsd,
+    dailyLossLimitUsd,
+    consecutiveReverts,
+    cooldownStartedAt,
+    maxGasGwei,
+  ]);
 
   const todayKey = toLocalDateKey(Date.now());
 
@@ -286,6 +316,7 @@ export function MyTradesTab({
           onUpdateDryRunLedger={onUpdateDryRunLedger}
           onWalletExecuted={onWalletExecuted}
           customPrivateRpcUrls={customPrivateRpcUrls}
+          evaluateCircuitBreakers={evaluateLiveCircuitBreakers}
           emergencyPaused={emergencyPaused}
           maxGasGwei={maxGasGwei}
           dailyLossLimitUsd={dailyLossLimitUsd}

@@ -86,6 +86,7 @@ export interface ChainTelemetry {
   rpcEndpoint: string;
   wsConnected?: boolean;
   lastBlockAt?: number;
+  latestBlockTimestamp?: number;
   updatedAt: number;
   history: LatencyGasSample[];
 }

@@ -812,10 +812,11 @@ async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<stri
   const start = performance.now();
   try {
     const provider = CHAIN_PROVIDERS[chainKey];
-    const [blockNumber, feeData] = await Promise.all([
-      provider.getBlockNumber(),
+    const [latestBlock, feeData] = await Promise.all([
+      provider.getBlock('latest'),
       provider.getFeeData(),
     ]);
+    const blockNumber = latestBlock?.number ?? 0;
     const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
     const totalGasWei = Number(feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n);
     const priorityWei = Number(feeData.maxPriorityFeePerGas ?? 0n);
@@ -858,6 +859,7 @@ async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<stri
       rpcEndpoint: getRpcEndpointHostname(cfg.rpcUrls),
       wsConnected: false,
       lastBlockAt: Date.now(),
+      latestBlockTimestamp: latestBlock ? latestBlock.timestamp * 1000 : undefined,
       updatedAt: Date.now(),
       history: nextHistory,
     };

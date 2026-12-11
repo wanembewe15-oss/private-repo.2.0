@@ -11,6 +11,7 @@ import type {
 import type { WalletState } from '../utils/wallet.ts';
 import { solveOptimalLoanSize } from '../utils/optimalLoanSolver.ts';
 import { resolveMevRoute } from '../utils/mevRouter.ts';
+import { evaluateCircuitBreakers } from '../utils/circuitBreaker.ts';
 
 interface Props {
   opportunities: ArbitrageOpportunity[];
@@ -37,6 +38,9 @@ interface Props {
   onSimulate: (opportunity: ArbitrageOpportunity, optimalLoanUsd: number) => void;
   customPrivateRpcUrls: Partial<Record<ChainKey, string>>;
   mevProtectionDefault: MevProtectionMode;
+  todayLiveLossUsd: number;
+  consecutiveReverts: number;
+  cooldownStartedAt: number | null;
 }
 
 const demoRows: ArbitrageOpportunity[] = [
@@ -51,6 +55,7 @@ export function ArbitrageFeed(props: Props) {
   const [toastVisible, setToastVisible] = useState(true);
   const [scanCountdown, setScanCountdown] = useState(48);
   const [now, setNow] = useState(Date.now());
+  const [circuitBreakerMessage, setCircuitBreakerMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -94,6 +99,27 @@ export function ArbitrageFeed(props: Props) {
   const selectedMevRoute = selected
     ? resolveMevRoute(selected.chainIdNum, props.customPrivateRpcUrls, props.mevProtectionDefault)
     : null;
+
+  const simulate = (opportunity: ArbitrageOpportunity, optimalLoanUsd: number) => {
+    const chain = props.chains.find((candidate) => candidate.chainId === opportunity.chainId);
+    const breaker = evaluateCircuitBreakers({
+      todayLiveLossUsd: props.todayLiveLossUsd,
+      dailyLossLimitUsd: props.dailyLossLimitUsd,
+      consecutiveReverts: props.consecutiveReverts,
+      cooldownStartedAt: props.cooldownStartedAt,
+      chainId: opportunity.chainId,
+      latestBlockTimestamp: chain?.latestBlockTimestamp ?? null,
+      currentGasGwei: chain?.totalGasGwei ?? null,
+      maxGasGwei: props.maxGasGwei,
+      now: Date.now(),
+    });
+    if (!breaker.allowed) {
+      setCircuitBreakerMessage(breaker.reason ?? 'Circuit breaker blocked this simulation.');
+      return;
+    }
+    setCircuitBreakerMessage(null);
+    props.onSimulate(opportunity, optimalLoanUsd);
+  };
 
   const select = (id: string) => {
     setLocalSelectedId(id);
@@ -167,7 +193,7 @@ export function ArbitrageFeed(props: Props) {
               <span><span className="block">{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${item.netProfitUsd >= 0 ? 'bg-cyan-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
               <span className="text-slate-400">${item.estGasUsd.toFixed(2)}</span>
               <span className={item.netProfitUsd >= 0 ? 'text-cyan-300' : 'text-red-400'}>{item.netProfitUsd >= 0 ? '+' : '-'}${Math.abs(item.netProfitUsd).toFixed(2)}</span>
-              <span onClick={(event) => event.stopPropagation()}><button type="button" onClick={() => props.onSimulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-cyan-400">Simulate</button></span>
+              <span onClick={(event) => event.stopPropagation()}><button type="button" onClick={() => simulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-cyan-400">Simulate</button></span>
             </button>
           ))}
         </div>
@@ -192,7 +218,8 @@ export function ArbitrageFeed(props: Props) {
                 <span>{selectedMevRoute.status === 'sequencer_direct' ? 'Sequencer Direct' : selectedMevRoute.protected && selectedMevRoute.revertProtection ? `${selectedMevRoute.providerLabel.startsWith('Flashbots Protect') ? 'Flashbots Protect' : selectedMevRoute.providerLabel} · Revert-Safe` : selectedMevRoute.protected ? selectedMevRoute.providerLabel : 'Public RPC Warning'}</span>
                 <span>{selectedMevRoute.protected ? 'MEV protected' : 'Unprotected'}</span>
               </div>}
-              <button type="button" onClick={() => props.onSimulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans font-bold text-slate-950">Simulate this route</button>
+              {circuitBreakerMessage && <div role="alert" className="mt-2 rounded border border-amber-500/30 bg-amber-500/[0.08] px-2 py-1.5 text-[9px] text-amber-300">{circuitBreakerMessage}</div>}
+              <button type="button" onClick={() => simulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans font-bold text-slate-950">Simulate this route</button>
             </div>}
           </div>
           <div className="h-[118px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
@@ -211,7 +238,7 @@ export function ArbitrageFeed(props: Props) {
 
       {toastVisible && <div className="fixed bottom-5 right-5 z-50 max-w-xs rounded-md border border-slate-700 bg-[#111A27] p-3 shadow-2xl">
         <div className="flex items-start justify-between gap-2"><div><div className="text-slate-100">Profitable route found</div><div className="mt-1 text-[9px] text-slate-400">WAVAX/USDC on Avalanche Trader Joe → Pangolin · +$12.40 net, 25.9 bps</div></div><button type="button" aria-label="Dismiss" onClick={() => setToastVisible(false)} className="text-slate-500"><X className="h-3.5 w-3.5" /></button></div>
-        <div className="mt-2 flex gap-2"><button type="button" onClick={() => props.onSimulate(demoRows[0], loanSolutions.get(demoRows[0].id)?.optimalLoanUsd ?? 0)} className="rounded bg-cyan-400 px-3 py-1.5 text-[9px] font-bold text-slate-950">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
+        <div className="mt-2 flex gap-2"><button type="button" onClick={() => simulate(demoRows[0], loanSolutions.get(demoRows[0].id)?.optimalLoanUsd ?? 0)} className="rounded bg-cyan-400 px-3 py-1.5 text-[9px] font-bold text-slate-950">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
       </div>}
     </div>
   );

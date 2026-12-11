@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { resolveMevRoute } from './utils/mevRouter.ts';
+import { evaluateCircuitBreakers } from './utils/circuitBreaker.ts';
 import type {
   ArbitrageOpportunity,
   BacktestRequest,
@@ -157,6 +158,22 @@ export default function App() {
       return false;
     }
   });
+  const [circuitBreakerResetAt, setCircuitBreakerResetAt] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('vektor:circuit_breaker_reset_at_v1'));
+      return Number.isFinite(saved) && saved > 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [circuitBreakerTripReason, setCircuitBreakerTripReason] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem('vektor:circuit_breaker_trip_reason_v1');
+    } catch {
+      return null;
+    }
+  });
+  const [circuitBreakerBannerDismissed, setCircuitBreakerBannerDismissed] = useState(false);
   const [maxGasGwei, setMaxGasGwei] = useState<number | null>(() => {
     try {
       const saved = window.localStorage.getItem('vektor:max_gas_gwei_v1');
@@ -204,6 +221,19 @@ export default function App() {
       // ignore
     }
   }, [emergencyPaused]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:circuit_breaker_reset_at_v1', String(circuitBreakerResetAt));
+      if (circuitBreakerTripReason) {
+        window.localStorage.setItem('vektor:circuit_breaker_trip_reason_v1', circuitBreakerTripReason);
+      } else {
+        window.localStorage.removeItem('vektor:circuit_breaker_trip_reason_v1');
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [circuitBreakerResetAt, circuitBreakerTripReason]);
 
   useEffect(() => {
     try {
@@ -1305,6 +1335,66 @@ export default function App() {
     return Number(loss.toFixed(2));
   }, [executions]);
 
+  const consecutiveLiveReverts = useMemo(() => {
+    const liveExecutions = executions
+      .filter(
+        (item) =>
+          item.mode === 'onchain' &&
+          (item.executedAt ?? item.createdAt) > circuitBreakerResetAt
+      )
+      .sort((a, b) => (b.executedAt ?? b.createdAt) - (a.executedAt ?? a.createdAt));
+    let count = 0;
+    let cooldownStartedAt: number | null = null;
+    for (const item of liveExecutions) {
+      const txHash = item.txHash?.toLowerCase();
+      const isOnchainRevert =
+        item.status === 'failed' &&
+        Boolean(txHash && !/^0x0+$/.test(txHash)) &&
+        /revert/i.test(item.detail);
+      if (!isOnchainRevert) break;
+      count += 1;
+      if (count === 1) cooldownStartedAt = item.executedAt ?? item.createdAt;
+    }
+    return { count, cooldownStartedAt };
+  }, [executions, circuitBreakerResetAt]);
+
+  const automaticCircuitEvaluation = evaluateCircuitBreakers({
+    todayLiveLossUsd,
+    dailyLossLimitUsd,
+    consecutiveReverts: consecutiveLiveReverts.count,
+    cooldownStartedAt: consecutiveLiveReverts.cooldownStartedAt,
+    chainId: 'ethereum',
+    latestBlockTimestamp: Date.now(),
+    currentGasGwei: null,
+    maxGasGwei: null,
+  });
+  const automaticCircuitReason =
+    todayLiveLossUsd >= (dailyLossLimitUsd ?? Number.POSITIVE_INFINITY) &&
+    dailyLossLimitUsd !== null &&
+    dailyLossLimitUsd > 0
+      ? automaticCircuitEvaluation.reason
+      : consecutiveLiveReverts.count >= 3
+        ? 'Three consecutive live transactions reverted. The circuit breaker paused live execution; reset it after reviewing the failures.'
+        : null;
+
+  useEffect(() => {
+    if (!automaticCircuitEvaluation.autoTripKillSwitch || !automaticCircuitReason) return;
+    setEmergencyPaused(true);
+    setCircuitBreakerBannerDismissed(false);
+    setCircuitBreakerTripReason(automaticCircuitReason);
+  }, [
+    automaticCircuitEvaluation.autoTripKillSwitch,
+    automaticCircuitReason,
+    circuitBreakerResetAt,
+  ]);
+
+  const resetCircuitBreaker = useCallback(() => {
+    setCircuitBreakerResetAt(Date.now());
+    setCircuitBreakerTripReason(null);
+    setCircuitBreakerBannerDismissed(false);
+    setEmergencyPaused(false);
+  }, []);
+
   const handleChangeCustomPrivateRpcUrl = useCallback((chainId: ChainKey, url: string) => {
     setCustomPrivateRpcUrls((prev) => {
       const next = { ...prev };
@@ -1679,7 +1769,8 @@ export default function App() {
           </div>
         </div>
 
-        {emergencyPaused && (
+        {((circuitBreakerTripReason && !circuitBreakerBannerDismissed) ||
+          (emergencyPaused && !circuitBreakerTripReason)) && (
           <div
             role="alert"
             className="px-4 py-2.5 rounded-md border border-red-500/60 bg-red-500/15 text-xs text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-3"
@@ -1687,16 +1778,37 @@ export default function App() {
             <div className="flex items-center gap-2 font-semibold">
               <AlertOctagon className="w-4 h-4 text-red-500 shrink-0" />
               <span>
-                EMERGENCY KILL SWITCH ACTIVE — Live Mode transaction signing and broadcasting are paused. Simulation dry-runs remain isolated.
+                {circuitBreakerTripReason
+                  ? `CIRCUIT BREAKER TRIPPED — ${circuitBreakerTripReason}`
+                  : 'EMERGENCY KILL SWITCH ACTIVE — Live Mode transaction signing and broadcasting are paused. Simulation dry-runs remain isolated.'}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setEmergencyPaused(false)}
-              className="px-2.5 py-1 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-500 cursor-pointer"
-            >
-              Resume Live Execution
-            </button>
+            {circuitBreakerTripReason ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCircuitBreakerBannerDismissed(true)}
+                  className="px-2.5 py-1 rounded border border-red-500/40 text-[11px] font-semibold hover:bg-red-500/10 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+                <button
+                  type="button"
+                  onClick={resetCircuitBreaker}
+                  className="px-2.5 py-1 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-500 cursor-pointer"
+                >
+                  Reset breaker
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setEmergencyPaused(false)}
+                className="px-2.5 py-1 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-500 cursor-pointer"
+              >
+                Resume Live Execution
+              </button>
+            )}
           </div>
         )}
 
@@ -1896,6 +2008,9 @@ export default function App() {
               onSelectOpportunity={setSelectedOpportunityId}
               customPrivateRpcUrls={customPrivateRpcUrls}
               mevProtectionDefault={mevProtectionDefault}
+              todayLiveLossUsd={todayLiveLossUsd}
+              consecutiveReverts={consecutiveLiveReverts.count}
+              cooldownStartedAt={consecutiveLiveReverts.cooldownStartedAt}
               onSimulate={(opportunity, optimalLoanUsd) => {
                 setSelectedOpportunityId(opportunity.id);
                 setForkSimInitialLoanUsd(optimalLoanUsd);
@@ -1946,10 +2061,13 @@ export default function App() {
               setOppSubTab('feed');
             }}
             customPrivateRpcUrls={customPrivateRpcUrls}
+            chains={chains}
             emergencyPaused={emergencyPaused}
             maxGasGwei={maxGasGwei}
             dailyLossLimitUsd={dailyLossLimitUsd}
             todayLiveLossUsd={todayLiveLossUsd}
+            consecutiveReverts={consecutiveLiveReverts.count}
+            cooldownStartedAt={consecutiveLiveReverts.cooldownStartedAt}
           />
         )}
 

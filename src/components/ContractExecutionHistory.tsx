@@ -56,6 +56,7 @@ import {
   getCurrentZambiaMonthYear,
 } from '../lib/timezone.ts';
 import { executeArbitrageTransaction, type WalletState } from '../utils/wallet.ts';
+import type { CircuitBreakerEvaluation } from '../utils/circuitBreaker.ts';
 
 interface ContractExecutionHistoryProps {
   executions: ContractExecutionRecord[];
@@ -80,6 +81,7 @@ interface ContractExecutionHistoryProps {
   onUpdateDryRunLedger: (opts: { startingBalanceUsd?: number; resetBaseline?: boolean }) => Promise<void>;
   onWalletExecuted?: () => void;
   customPrivateRpcUrls?: Partial<Record<ChainKey, string>>;
+  evaluateCircuitBreakers?: (chainId: ChainKey) => CircuitBreakerEvaluation;
   emergencyPaused?: boolean;
   maxGasGwei?: number | null;
   dailyLossLimitUsd?: number | null;
@@ -206,6 +208,7 @@ export function ContractExecutionHistory({
   onUpdateDryRunLedger,
   onWalletExecuted,
   customPrivateRpcUrls = {},
+  evaluateCircuitBreakers: evaluateCircuitBreakerForChain,
   emergencyPaused = false,
   maxGasGwei = null,
   dailyLossLimitUsd = null,
@@ -360,6 +363,13 @@ export function ContractExecutionHistory({
   };
 
   const handleRunQueuedItem = async (item: ContractExecutionRecord, dryRunOnly: boolean) => {
+    if (!dryRunOnly) {
+      const breaker = evaluateCircuitBreakerForChain?.(item.chainId);
+      if (breaker && !breaker.allowed) {
+        setActionError(breaker.reason ?? 'Circuit breaker blocked this live execution.');
+        return;
+      }
+    }
     if (!dryRunOnly && emergencyPaused) {
       setActionError('Emergency Kill Switch is ACTIVE — resume trading before broadcasting queued Live trades.');
       return;
@@ -1302,6 +1312,7 @@ export function ContractExecutionHistory({
                 <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
                   {group.items.map((item) => {
                     const isBusy = busyId === item.id;
+                    const liveCircuitBreaker = evaluateCircuitBreakerForChain?.(item.chainId);
                     const ts = item.executedAt ?? item.createdAt;
                     const timeStr = formatZambiaTime(ts, {
                       includeSeconds: true,
@@ -1428,11 +1439,15 @@ export function ContractExecutionHistory({
                               {liveExecutionEnabled ? (
                                 <button
                                   type="button"
-                                  disabled={isBusy || !wallet.connected || wallet.connectionMethod === 'watch'}
+                                  disabled={isBusy || !wallet.connected || wallet.connectionMethod === 'watch' || emergencyPaused || liveCircuitBreaker?.allowed === false}
                                   title={
-                                    !wallet.connected || wallet.connectionMethod === 'watch'
-                                      ? 'Connect MetaMask, Rabby, or WalletConnect to sign live transactions'
-                                      : 'Run live eth_call pre-flight then prompt wallet signature'
+                                    liveCircuitBreaker?.allowed === false
+                                      ? liveCircuitBreaker.reason ?? 'Circuit breaker blocked live execution.'
+                                      : emergencyPaused
+                                        ? 'Emergency kill switch is active.'
+                                        : !wallet.connected || wallet.connectionMethod === 'watch'
+                                          ? 'Connect MetaMask, Rabby, or WalletConnect to sign live transactions'
+                                          : 'Run live eth_call pre-flight then prompt wallet signature'
                                   }
                                   onClick={() => void handleRunQueuedItem(item, false)}
                                   className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
