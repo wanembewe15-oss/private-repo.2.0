@@ -293,6 +293,7 @@ export default function App() {
   }, []);
 
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(null);
+  const [forkSimInitialLoanUsd, setForkSimInitialLoanUsd] = useState<number | null>(null);
   const [gasUnits, setGasUnits] = useState<number>(() => {
     try {
       const saved = window.localStorage.getItem('vektor:gas_units_v1');
@@ -1874,8 +1875,10 @@ export default function App() {
               onToggleEmergencyPause={() => setEmergencyPaused((value) => !value)}
               selectedOpportunityId={selectedOpportunityId}
               onSelectOpportunity={setSelectedOpportunityId}
-              onSimulate={(opportunity) => {
+              onSimulate={(opportunity, optimalLoanUsd) => {
                 setSelectedOpportunityId(opportunity.id);
+                setForkSimInitialLoanUsd(optimalLoanUsd);
+                setActiveTab('fork_sim');
               }}
             />
           </>
@@ -1940,6 +1943,7 @@ export default function App() {
             onQueueExecution={handleCreateExecution}
             liveExecutionEnabled={effectiveLiveMode}
             executionMode={modeResolution.mode}
+            initialLoanUsd={forkSimInitialLoanUsd}
             isAuthenticated={Boolean(authUser)}
             onRequestAuth={() => setAuthPromptOpen(true)}
           />

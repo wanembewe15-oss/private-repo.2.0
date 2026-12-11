@@ -8,6 +8,7 @@ import type {
   RealtimeWalletBalance,
 } from '../types/arbitrage.ts';
 import type { WalletState } from '../utils/wallet.ts';
+import { solveOptimalLoanSize } from '../utils/optimalLoanSolver.ts';
 
 interface Props {
   opportunities: ArbitrageOpportunity[];
@@ -31,7 +32,7 @@ interface Props {
   onToggleEmergencyPause: () => void;
   selectedOpportunityId?: string | null;
   onSelectOpportunity?: (id: string | null) => void;
-  onSimulate: (opportunity: ArbitrageOpportunity) => void;
+  onSimulate: (opportunity: ArbitrageOpportunity, optimalLoanUsd: number) => void;
 }
 
 const demoRows: ArbitrageOpportunity[] = [
@@ -56,6 +57,25 @@ export function ArbitrageFeed(props: Props) {
   }, []);
 
   const source = props.opportunities.length > 0 ? props.opportunities : demoRows;
+  const loanSolutions = useMemo(() => {
+    const opportunities = [
+      ...source,
+      ...demoRows.filter((demo) => !source.some((opportunity) => opportunity.id === demo.id)),
+    ];
+    return new Map(opportunities.map((opportunity) => {
+      // The scanner's provider is the per-chain configured preferred lender; Fork Sim verifies live liquidity.
+      const usesBalancer = opportunity.flashLoanProvider === 'balancer_v2';
+      const solution = solveOptimalLoanSize({
+        spreadBps: opportunity.grossSpreadBps,
+        buyPoolLiquidityUsd: opportunity.buyLiquidityUsd,
+        sellPoolLiquidityUsd: opportunity.sellLiquidityUsd,
+        lenderFeeBps: usesBalancer ? 0 : 5,
+        availableLenderLiquidityUsd: Number.MAX_SAFE_INTEGER,
+        gasCostUsd: opportunity.estGasUsd,
+      });
+      return [opportunity.id, solution] as const;
+    }));
+  }, [source]);
   const filtered = useMemo(() => {
     if (chainFilter === 'profitable') return source.filter((item) => item.netProfitUsd > 0);
     if (chainFilter === '20bps') return source.filter((item) => item.grossSpreadBps >= 20);
@@ -66,6 +86,7 @@ export function ArbitrageFeed(props: Props) {
     const id = props.selectedOpportunityId ?? localSelectedId;
     return filtered.find((item) => item.id === id) ?? filtered[0] ?? source[0];
   }, [filtered, props.selectedOpportunityId, localSelectedId, source]);
+  const selectedLoan = selected ? loanSolutions.get(selected.id) : undefined;
 
   const select = (id: string) => {
     setLocalSelectedId(id);
@@ -139,7 +160,7 @@ export function ArbitrageFeed(props: Props) {
               <span><span className="block">{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${item.netProfitUsd >= 0 ? 'bg-cyan-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
               <span className="text-slate-400">${item.estGasUsd.toFixed(2)}</span>
               <span className={item.netProfitUsd >= 0 ? 'text-cyan-300' : 'text-red-400'}>{item.netProfitUsd >= 0 ? '+' : '-'}${Math.abs(item.netProfitUsd).toFixed(2)}</span>
-              <span onClick={(event) => event.stopPropagation()}><button type="button" onClick={() => props.onSimulate(item)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-cyan-400">Simulate</button></span>
+              <span onClick={(event) => event.stopPropagation()}><button type="button" onClick={() => props.onSimulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-cyan-400">Simulate</button></span>
             </button>
           ))}
         </div>
@@ -151,8 +172,16 @@ export function ArbitrageFeed(props: Props) {
               <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/20 text-cyan-300">1</span><div><span className="text-slate-200">Buy on {selected.buyDex}</span><span className="ml-2 text-slate-500">{selected.buyPriceUsd.toFixed(4)}</span></div></div>
               <div className="my-1 ml-2 h-3 border-l border-slate-700" />
               <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/20 text-cyan-300">2</span><div><span className="text-slate-200">Sell on {selected.sellDex}</span><span className="ml-2 text-slate-500">{selected.grossSpreadBps.toFixed(1)} bps</span></div></div>
-              <div className="mt-2 grid grid-cols-3 border-t border-slate-800 pt-2"><div><span className="block text-slate-500">Gross</span><span>${(selected.optimalBorrowUsd * selected.grossSpreadBps / 10000).toFixed(2)}</span></div><div><span className="block text-slate-500">Gas + fees</span><span>${(selected.estGasUsd + selected.dexFeesUsd).toFixed(2)}</span></div><div><span className="block text-slate-500">Net</span><span className="text-cyan-300">${selected.netProfitUsd.toFixed(2)}</span></div></div>
-              <button type="button" onClick={() => props.onSimulate(selected)} className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans font-bold text-slate-950">Simulate this route</button>
+              <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2">
+                <span className="rounded border border-cyan-400/20 bg-cyan-400/[0.08] px-2 py-1 text-[9px] text-cyan-300">Q* Loan Size · {selectedLoan?.optimalLoanFormatted ?? '$0.00'}</span>
+                <span className="text-[9px] text-slate-500">Price impact {selectedLoan?.priceImpactBps.toFixed(2) ?? '0.00'} bps</span>
+              </div>
+              <div className="mt-2 grid grid-cols-3">
+                <div><span className="block text-slate-500">Gross</span><span>${selectedLoan?.expectedGrossUsd.toFixed(2) ?? '0.00'}</span></div>
+                <div><span className="block text-slate-500">Gas + fees</span><span>${selectedLoan?.expectedFeesUsd.toFixed(2) ?? '0.00'}</span></div>
+                <div><span className="block text-slate-500">Net</span><span className="text-cyan-300">${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
+              </div>
+              <button type="button" onClick={() => props.onSimulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans font-bold text-slate-950">Simulate this route</button>
             </div>}
           </div>
           <div className="h-[118px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
@@ -169,9 +198,9 @@ export function ArbitrageFeed(props: Props) {
         </div>
       </section>
 
-      {toastVisible && <div className="fixed bottom-5 right-5 z-40 w-[250px] rounded-md border border-slate-700 bg-[#111A27] p-3 shadow-2xl">
+      {toastVisible && <div className="fixed bottom-5 right-5 z-50 max-w-xs rounded-md border border-slate-700 bg-[#111A27] p-3 shadow-2xl">
         <div className="flex items-start justify-between gap-2"><div><div className="text-slate-100">Profitable route found</div><div className="mt-1 text-[9px] text-slate-400">WAVAX/USDC on Avalanche Trader Joe → Pangolin · +$12.40 net, 25.9 bps</div></div><button type="button" aria-label="Dismiss" onClick={() => setToastVisible(false)} className="text-slate-500"><X className="h-3.5 w-3.5" /></button></div>
-        <div className="mt-2 flex gap-2"><button type="button" onClick={() => props.onSimulate(demoRows[0])} className="rounded bg-cyan-400 px-3 py-1.5 text-[9px] font-bold text-slate-950">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
+        <div className="mt-2 flex gap-2"><button type="button" onClick={() => props.onSimulate(demoRows[0], loanSolutions.get(demoRows[0].id)?.optimalLoanUsd ?? 0)} className="rounded bg-cyan-400 px-3 py-1.5 text-[9px] font-bold text-slate-950">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
       </div>}
     </div>
   );

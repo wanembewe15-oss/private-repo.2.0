@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -30,6 +30,7 @@ interface ForkSimulatorProps {
   executionMode?: 'simulation' | 'live';
   isAuthenticated?: boolean;
   onRequestAuth?: () => void;
+  initialLoanUsd?: number | null;
 }
 
 export function ForkSimulator({
@@ -43,6 +44,7 @@ export function ForkSimulator({
   executionMode = 'simulation',
   isAuthenticated = true,
   onRequestAuth,
+  initialLoanUsd = null,
 }: ForkSimulatorProps) {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
   const [lender, setLender] = useState<'aave_v3' | 'balancer_v2' | 'uniswap_v3'>('balancer_v2');
@@ -71,6 +73,12 @@ export function ForkSimulator({
     '0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000742414c2335303700000000000000000000000000000000000000000000000000'
   );
   const decodedCustomHex = rawHexInput.trim() ? decodeEvmRevertData(rawHexInput.trim()) : null;
+
+  useEffect(() => {
+    if (initialLoanUsd !== null && Number.isFinite(initialLoanUsd) && initialLoanUsd >= 0) {
+      setBorrowUsd(initialLoanUsd);
+    }
+  }, [initialLoanUsd]);
 
   const activeExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
   const effectiveMode: 'simulation' | 'live' =
