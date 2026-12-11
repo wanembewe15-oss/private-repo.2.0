@@ -283,6 +283,10 @@ export function ForkSimulator({
           : ''
     );
 
+    if (isSepoliaPrefill) {
+      setLender('aave_v3');
+    }
+
     if (
       tokenPriceUsd !== null &&
       tokenPriceUsd > 0 &&
@@ -342,6 +346,10 @@ export function ForkSimulator({
     try {
       const parsedDecimals =
         assetDecimalsInput.trim() !== '' ? Number(assetDecimalsInput.trim()) : undefined;
+      const explicitAssetDecimals =
+        parsedDecimals ??
+        ({ WETH: 18, USDC: 6, USDT: 6, WBTC: 8 } as Record<string, number>)[assetSymbol.toUpperCase()] ??
+        18;
       const res = await authFetch('/api/fork-simulate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -351,8 +359,9 @@ export function ForkSimulator({
           lender,
           assetAddress: assetAddress.trim(),
           assetSymbol: assetSymbol.trim(),
-          ...(parsedDecimals !== undefined ? { assetDecimals: parsedDecimals } : {}),
+          assetDecimals: explicitAssetDecimals,
           quoteAddress: isSepolia ? SEPOLIA_ASSETS[1].address : '',
+          quoteDecimals: 6,
           borrowUsd,
           buyDex,
           sellDex,
@@ -422,6 +431,7 @@ export function ForkSimulator({
               const nextChainId = nextIsSepolia ? 'ethereum' : event.target.value as ChainKey;
               setChainId(nextChainId);
               setIsSepolia(nextIsSepolia);
+              setLender(nextIsSepolia ? 'aave_v3' : 'balancer_v2');
               const nextDexOptions = getDexOptions(nextChainId, nextIsSepolia);
               const matchingPrefill =
                 prefill?.chainId === nextChainId &&
