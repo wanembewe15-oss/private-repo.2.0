@@ -19,8 +19,24 @@ import { authFetch } from '../utils/wallet.ts';
 import { resolveMevRoute } from '../utils/mevRouter.ts';
 import type { MevProtectionMode } from '../types/arbitrage.ts';
 import { CANONICAL_TOKENS } from '../lib/tokenDecimals.ts';
+import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
 
 const CUSTOM_ASSET = '__custom__';
+const SEPOLIA_DEFAULT_EXECUTOR = '0x275F6B0bbd83cb2B27dd39212aD3e2cA8a8A3676';
+const SEPOLIA_ASSETS: LoanAssetOption[] = [
+  {
+    symbol: 'WETH',
+    address: '0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c',
+    decimals: 18,
+    approximatePriceUsd: 3_170,
+  },
+  {
+    symbol: 'USDC',
+    address: '0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8',
+    decimals: 6,
+    approximatePriceUsd: 1,
+  },
+];
 const APPROXIMATE_ASSET_PRICES_USD: Record<string, number> = {
   WETH: 3_170,
   WBTC: 95_000,
@@ -41,6 +57,7 @@ const DEX_OPTIONS_BY_CHAIN: Partial<Record<ChainKey, string[]>> = {
   optimism: ['Velodrome', 'Uniswap V3', 'Curve'],
   bsc: ['PancakeSwap V3', 'Uniswap V3', 'Curve'],
 };
+const SEPOLIA_DEX_OPTIONS = ['Uniswap V3', 'SushiSwap', 'Curve'];
 const CHAIN_SPECIFIC_ASSETS: Partial<
   Record<ChainKey, Array<{ symbol: string; address: string; decimals: number }>>
 > = {
@@ -60,7 +77,9 @@ interface LoanAssetOption {
   approximatePriceUsd: number;
 }
 
-function getLoanAssetOptions(chainId: ChainKey): LoanAssetOption[] {
+function getLoanAssetOptions(chainId: ChainKey, isSepolia = false): LoanAssetOption[] {
+  if (isSepolia) return SEPOLIA_ASSETS;
+
   const canonicalOptions = Object.entries(CANONICAL_TOKENS[chainId] ?? [])
     .filter(([, token]) => token.symbol in APPROXIMATE_ASSET_PRICES_USD)
     .map(([address, token]) => ({
@@ -82,22 +101,22 @@ function getLoanAssetOptions(chainId: ChainKey): LoanAssetOption[] {
   });
 }
 
-function getDexOptions(chainId: ChainKey): string[] {
+function getDexOptions(chainId: ChainKey, isSepolia = false): string[] {
+  if (isSepolia) return SEPOLIA_DEX_OPTIONS;
   return DEX_OPTIONS_BY_CHAIN[chainId] ?? ['Uniswap V3', 'Curve'];
 }
 
 interface ForkSimulatorPrefill {
   chainId: ChainKey;
+  chainIdNum: number;
   baseAsset: string;
   baseAssetAddress: string;
   baseAssetDecimals?: number;
   quoteAsset: string;
   optimalLoanUsd: number;
   assetPriceUsd: number | null;
-  loanAmountToken?: number;
-  lender?: 'aave_v3' | 'balancer_v2' | 'uniswap_v3';
-  buyDex?: string;
-  sellDex?: string;
+  buyDex: string;
+  sellDex: string;
 }
 
 interface ForkSimulatorProps {
@@ -134,6 +153,7 @@ export function ForkSimulator({
   mevProtectionDefault,
 }: ForkSimulatorProps) {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
+  const [isSepolia, setIsSepolia] = useState(false);
   const [lender, setLender] = useState<'aave_v3' | 'balancer_v2' | 'uniswap_v3'>('balancer_v2');
   const [assetAddress, setAssetAddress] = useState<string>('0x82af49447d8a07e3bd95bd0d56f35241523fbab1');
   const [assetSymbol, setAssetSymbol] = useState<string>('WETH');
@@ -141,6 +161,7 @@ export function ForkSimulator({
   const [selectedAsset, setSelectedAsset] = useState<string>('WETH');
   const [prefillBaseAsset, setPrefillBaseAsset] = useState<string | null>(null);
   const [prefillChainId, setPrefillChainId] = useState<ChainKey | null>(null);
+  const [prefillIsSepolia, setPrefillIsSepolia] = useState(false);
   const [prefillAssetPriceUsd, setPrefillAssetPriceUsd] = useState<number | null>(null);
   const [quoteAssetSymbol, setQuoteAssetSymbol] = useState('USDC');
   const [isCustomOverride, setIsCustomOverride] = useState(false);
@@ -180,7 +201,8 @@ export function ForkSimulator({
   const selectLoanAsset = (
     symbol: string,
     targetChainId = chainId,
-    isManualSelection = true
+    isManualSelection = true,
+    targetIsSepolia = isSepolia
   ) => {
     if (symbol === CUSTOM_ASSET) {
       setSelectedAsset(CUSTOM_ASSET);
@@ -193,12 +215,14 @@ export function ForkSimulator({
       return;
     }
 
-    const asset = getLoanAssetOptions(targetChainId).find((option) => option.symbol === symbol);
+    const asset = getLoanAssetOptions(targetChainId, targetIsSepolia)
+      .find((option) => option.symbol === symbol);
     if (!asset) return;
 
     const priceUsd =
       symbol === prefillBaseAsset &&
       targetChainId === prefillChainId &&
+      targetIsSepolia === prefillIsSepolia &&
       prefillAssetPriceUsd !== null
         ? prefillAssetPriceUsd
         : symbol === assetSymbol && loanAssetPriceUsd
@@ -214,7 +238,9 @@ export function ForkSimulator({
     setBorrowUsd(loanAmount * priceUsd);
     if (isManualSelection) {
       setIsCustomOverride(
-        targetChainId !== prefillChainId || asset.symbol !== prefillBaseAsset
+        targetChainId !== prefillChainId ||
+          targetIsSepolia !== prefillIsSepolia ||
+          asset.symbol !== prefillBaseAsset
       );
     }
   };
@@ -223,7 +249,8 @@ export function ForkSimulator({
     if (!prefill) return;
 
     const requestedBaseAsset = prefill.baseAsset.trim();
-    const tokenOption = getLoanAssetOptions(prefill.chainId).find(
+    const isSepoliaPrefill = prefill.chainIdNum === 11155111;
+    const tokenOption = getLoanAssetOptions(prefill.chainId, isSepoliaPrefill).find(
       (option) => option.symbol.toLowerCase() === requestedBaseAsset.toLowerCase()
     );
     const baseAsset = tokenOption?.symbol ?? requestedBaseAsset;
@@ -236,16 +263,17 @@ export function ForkSimulator({
         : tokenOption?.approximatePriceUsd ?? null;
 
     setChainId(prefill.chainId);
+    setIsSepolia(isSepoliaPrefill);
     setSelectedAsset(baseAsset || CUSTOM_ASSET);
     setPrefillBaseAsset(baseAsset || null);
     setPrefillChainId(prefill.chainId);
+    setPrefillIsSepolia(isSepoliaPrefill);
     setPrefillAssetPriceUsd(tokenPriceUsd);
     setQuoteAssetSymbol(prefill.quoteAsset || 'USDC');
     setIsCustomOverride(false);
     setAssetSymbol(baseAsset);
-    if (prefill.lender) setLender(prefill.lender);
-    setBuyDex(prefill.buyDex ?? getDexOptions(prefill.chainId)[0]);
-    setSellDex(prefill.sellDex ?? getDexOptions(prefill.chainId)[1] ?? getDexOptions(prefill.chainId)[0]);
+    setBuyDex(prefill.buyDex);
+    setSellDex(prefill.sellDex);
     setAssetAddress(suppliedAddress || tokenOption?.address || '');
     setAssetDecimalsInput(
       prefill.baseAssetDecimals !== undefined
@@ -261,12 +289,7 @@ export function ForkSimulator({
       Number.isFinite(prefill.optimalLoanUsd) &&
       prefill.optimalLoanUsd >= 0
     ) {
-      const loanAmount =
-        prefill.loanAmountToken !== undefined &&
-        Number.isFinite(prefill.loanAmountToken) &&
-        prefill.loanAmountToken >= 0
-          ? prefill.loanAmountToken
-          : Number((prefill.optimalLoanUsd / tokenPriceUsd).toFixed(4));
+      const loanAmount = Number((prefill.optimalLoanUsd / tokenPriceUsd).toFixed(4));
       setLoanAssetPriceUsd(tokenPriceUsd);
       setLoanAmountTokenInput(String(loanAmount));
       setBorrowUsd(loanAmount * tokenPriceUsd);
@@ -277,20 +300,34 @@ export function ForkSimulator({
     }
   }, [prefill]);
 
-  const activeExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
+  const configuredExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
+  const activeExecutor =
+    isSepolia && isZeroOrBurnAddress(configuredExecutor)
+      ? SEPOLIA_DEFAULT_EXECUTOR
+      : configuredExecutor;
   const buyDexOptions = [
     ...new Set([
-      ...(prefill?.chainId === chainId && prefill.buyDex ? [prefill.buyDex] : []),
-      ...getDexOptions(chainId),
+      ...(prefill?.chainId === chainId &&
+      (prefill.chainIdNum === 11155111) === isSepolia
+        ? [prefill.buyDex]
+        : []),
+      ...getDexOptions(chainId, isSepolia),
     ]),
   ];
   const sellDexOptions = [
     ...new Set([
-      ...(prefill?.chainId === chainId && prefill.sellDex ? [prefill.sellDex] : []),
-      ...getDexOptions(chainId),
+      ...(prefill?.chainId === chainId &&
+      (prefill.chainIdNum === 11155111) === isSepolia
+        ? [prefill.sellDex]
+        : []),
+      ...getDexOptions(chainId, isSepolia),
     ]),
   ];
-  const mevRoute = resolveMevRoute(chainId, customPrivateRpcUrls, mevProtectionDefault);
+  const mevRoute = resolveMevRoute(
+    isSepolia ? 11155111 : chainId,
+    customPrivateRpcUrls,
+    mevProtectionDefault
+  );
   const effectiveMode: 'simulation' | 'live' =
     executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation';
 
@@ -310,11 +347,12 @@ export function ForkSimulator({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chainId,
+          ...(isSepolia ? { chainIdNum: 11155111 } : {}),
           lender,
           assetAddress: assetAddress.trim(),
           assetSymbol: assetSymbol.trim(),
           ...(parsedDecimals !== undefined ? { assetDecimals: parsedDecimals } : {}),
-          quoteAddress: '',
+          quoteAddress: isSepolia ? SEPOLIA_ASSETS[1].address : '',
           borrowUsd,
           buyDex,
           sellDex,
@@ -379,21 +417,27 @@ export function ForkSimulator({
             ))}
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Network<select value={chainId} onChange={(event) => {
-              const nextChainId = event.target.value as ChainKey;
+            <label className="text-[9px] text-slate-500">Network<select value={isSepolia ? 'sepolia' : chainId} onChange={(event) => {
+              const nextIsSepolia = event.target.value === 'sepolia';
+              const nextChainId = nextIsSepolia ? 'ethereum' : event.target.value as ChainKey;
               setChainId(nextChainId);
-              const nextDexOptions = getDexOptions(nextChainId);
-              const matchingPrefill = prefill?.chainId === nextChainId ? prefill : null;
+              setIsSepolia(nextIsSepolia);
+              const nextDexOptions = getDexOptions(nextChainId, nextIsSepolia);
+              const matchingPrefill =
+                prefill?.chainId === nextChainId &&
+                (prefill.chainIdNum === 11155111) === nextIsSepolia
+                  ? prefill
+                  : null;
               setBuyDex(matchingPrefill?.buyDex ?? nextDexOptions[0]);
               setSellDex(matchingPrefill?.sellDex ?? nextDexOptions[1] ?? nextDexOptions[0]);
-              const assets = getLoanAssetOptions(nextChainId);
+              const assets = getLoanAssetOptions(nextChainId, nextIsSepolia);
               const nextAsset = assets.find((asset) => asset.symbol === selectedAsset) ?? assets[0];
               if (nextAsset) {
-                selectLoanAsset(nextAsset.symbol, nextChainId);
+                selectLoanAsset(nextAsset.symbol, nextChainId, true, nextIsSepolia);
               } else {
-                selectLoanAsset(CUSTOM_ASSET, nextChainId);
+                selectLoanAsset(CUSTOM_ASSET, nextChainId, true, nextIsSepolia);
               }
-            }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="bsc">BNB Chain</option><option value="avalanche">Avalanche</option></select></label>
+            }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum Mainnet</option><option value="sepolia">Sepolia (Testnet)</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="bsc">BNB Chain</option><option value="avalanche">Avalanche</option></select></label>
             <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="balancer_v2">Balancer V2 Vault</option><option value="aave_v3">Aave V3 Pool</option><option value="uniswap_v3">Uniswap V3 Flash</option></select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
@@ -429,10 +473,10 @@ export function ForkSimulator({
                   title={loanAssetPriceUsd ? `Conversion price: $${loanAssetPriceUsd.toLocaleString()} per ${assetSymbol}` : 'Loan amount shown in USD until a token price is available'}
                 >
                   {selectedAsset !== CUSTOM_ASSET &&
-                    !getLoanAssetOptions(chainId).some((asset) => asset.symbol === selectedAsset) && (
+                    !getLoanAssetOptions(chainId, isSepolia).some((asset) => asset.symbol === selectedAsset) && (
                       <option value={selectedAsset}>{selectedAsset}</option>
                     )}
-                  {getLoanAssetOptions(chainId).map((asset) => (
+                  {getLoanAssetOptions(chainId, isSepolia).map((asset) => (
                     <option key={asset.symbol} value={asset.symbol}>{asset.symbol}</option>
                   ))}
                   <option value={CUSTOM_ASSET}>Custom ERC-20...</option>
@@ -451,7 +495,7 @@ export function ForkSimulator({
                   value={assetAddress}
                   onChange={(event) => {
                     const address = event.target.value;
-                    const knownAsset = getLoanAssetOptions(chainId).find(
+                    const knownAsset = getLoanAssetOptions(chainId, isSepolia).find(
                       (asset) => asset.address.toLowerCase() === address.trim().toLowerCase()
                     );
                     if (knownAsset) {
@@ -477,7 +521,7 @@ export function ForkSimulator({
                     value={assetSymbol}
                     onChange={(event) => {
                       const symbol = event.target.value;
-                      const knownAsset = getLoanAssetOptions(chainId).find(
+                      const knownAsset = getLoanAssetOptions(chainId, isSepolia).find(
                         (asset) => asset.symbol.toLowerCase() === symbol.trim().toLowerCase()
                       );
                       if (knownAsset) {
