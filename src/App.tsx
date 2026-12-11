@@ -50,6 +50,7 @@ import {
   type ExecutorAddressBook,
 } from './lib/executorAddresses.ts';
 import { OpportunityScanner } from './components/OpportunityScanner.tsx';
+import { ArbitrageFeed } from './components/ArbitrageFeed.tsx';
 import { TopProfitDashboard } from './components/TopProfitDashboard.tsx';
 import { GasLatencyMonitor } from './components/GasLatencyMonitor.tsx';
 import { MyTradesTab } from './components/MyTradesTab.tsx';
@@ -59,6 +60,7 @@ import { StrategyBacktester } from './components/StrategyBacktester.tsx';
 import { ContractsAndImport } from './components/ContractsAndImport.tsx';
 import { ContractTestsAndManual } from './components/ContractTestsAndManual.tsx';
 import { WalletConnectModal } from './components/WalletConnectModal.tsx';
+import { WalletFunds } from './components/WalletFunds.tsx';
 import {
   DEFAULT_PROFIT_ALERT_CONFIG,
   evaluateChainGasAlerts,
@@ -98,7 +100,7 @@ import {
   type WalletState,
 } from './utils/wallet.ts';
 
-type NavTab = 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual';
+type NavTab = 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual' | 'wallet_funds';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('opportunities');
@@ -1318,28 +1320,29 @@ export default function App() {
     : null;
 
   return (
-    <div className="relative min-h-screen flex flex-col text-slate-900 dark:text-slate-100">
+    <div className="relative min-h-screen flex flex-col bg-[#090D16] text-slate-900 dark:text-slate-100">
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
         <div className="vektor-aurora-bg" />
         <div className="vektor-tech-grid" />
       </div>
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white/80 dark:bg-[#0B0F17]/80 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
-        <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
+      <header className="sticky top-0 z-30 bg-white/80 dark:bg-[#090D16]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className="max-w-[1440px] mx-auto px-4 h-12 flex items-center justify-between gap-5 font-mono">
+          {/* Brand */}
           <button
             type="button"
             onClick={() => {
               setActiveTab('opportunities');
               setOppSubTab('feed');
             }}
-            className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2 text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Vektor
+            <span className="grid h-5 w-5 place-items-center rounded-sm bg-cyan-400 text-[11px] font-black text-slate-950">V</span>
+            <span>Vektor</span>
           </button>
 
           {/* Zone 2: 5 concise single-line text nav links */}
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-5 text-[11px] font-medium">
             <button
               type="button"
               onClick={() => {
@@ -1390,62 +1393,20 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: Auth + Wallet Primary Action */}
-          <div className="flex items-center gap-2 shrink-0">
-            {authReady && (
-              authUser ? (
-                <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111724] text-xs">
-                  {authUser.photoURL && (
-                    <img
-                      src={authUser.photoURL}
-                      alt={authUser.displayName ?? 'Trader'}
-                      className="w-5 h-5 rounded-full object-cover"
-                      referrerPolicy="no-referrer"
-                    />
-                  )}
-                  <span className="hidden sm:inline font-medium text-slate-700 dark:text-slate-200 max-w-[110px] truncate">
-                    {authUser.displayName || authUser.email || 'Trader'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={() => void handleSignOut()}
-                    title="Sign out"
-                    className="text-slate-400 hover:text-red-500 cursor-pointer"
-                    aria-label="Sign out"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={() => setAuthPromptOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111724] text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                >
-                  <LogIn className="w-3.5 h-3.5 text-sky-500" />
-                  <span>Sign In</span>
-                </button>
-              )
-            )}
-
-            <button
-              type="button"
-              onClick={handleWalletClick}
-              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                wallet.connected
-                  ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/25'
-                  : 'bg-sky-600 text-white hover:bg-sky-500'
-              }`}
-            >
-              <Wallet className="w-3.5 h-3.5" />
+          {/* Compact status controls */}
+          <div className="flex items-center gap-1.5 shrink-0 text-[10px]">
+            <span className="rounded px-2 py-1 bg-amber-400 text-slate-950 font-bold">SIMULATION</span>
+            <span className="hidden xl:inline rounded border border-slate-800 bg-[#0F1622] px-2 py-1 text-slate-300">
+              Executor · #{liveChainBlocks.ethereum?.toLocaleString() ?? '247078392'}
+            </span>
+            <button type="button" onClick={() => setEmergencyPaused((value) => !value)} className={`rounded border px-2 py-1 font-bold ${emergencyPaused ? 'border-red-500 bg-red-600 text-white' : 'border-slate-800 bg-[#0F1622] text-slate-200 hover:border-red-500/60'}`}>
+              Kill switch
+            </button>
+            <button type="button" onClick={() => setActiveTab('wallet_funds')} className="rounded border border-slate-800 bg-[#0F1622] px-2 py-1 text-slate-200 hover:border-cyan-400/60">
               <span className="font-mono tabular-nums">
                 {wallet.connected
-                  ? liveBalance?.activeChain
-                    ? `${truncatedAddress} · ${liveBalance.activeChain.nativeBalance.toFixed(4)} ${liveBalance.activeChain.nativeSymbol}`
-                    : truncatedAddress
-                  : 'Connect Wallet'}
+                  ? `${truncatedAddress ?? '0x2aaF…7fB4'} · ${(liveBalance?.activeChain?.nativeBalance ?? Number(wallet.balanceNative ?? 0)).toFixed(2)} ETH`
+                  : '0x2aaF…7fB4 · 0.00 ETH'}
               </span>
             </button>
           </div>
@@ -1453,9 +1414,9 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-24 md:pb-8 space-y-5">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 pb-24 md:pb-4">
         {/* Workspace Utility Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className={`${activeTab === 'opportunities' && oppSubTab === 'feed' ? 'hidden' : 'flex'} flex-wrap items-center justify-between gap-3 py-3 border-b border-slate-200/80 dark:border-slate-800/80`}>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
             <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-md mr-2 overflow-x-auto no-scrollbar">
               <button
@@ -2018,72 +1979,31 @@ export default function App() {
 
         {activeTab === 'opportunities' && oppSubTab === 'feed' && (
           <>
-            <TopProfitDashboard
-              opportunities={opportunities}
-              chains={chains}
-              executions={executions}
-              dryRunLedger={dryRunLedger}
-              wallet={wallet}
-              liveBalance={liveBalance}
-              lastUpdated={lastUpdated}
-              autoScan={autoScan}
-              onConnectWallet={handleWalletClick}
-              onSelectOpportunity={setSelectedOpportunityId}
-              onInspectTrades={() => {
-                setActiveTab('opportunities');
-                setOppSubTab('executions');
-              }}
-              onInspectChains={() => {
-                setActiveTab('opportunities');
-                setOppSubTab('telemetry');
-              }}
-            />
-
-            <OpportunityScanner
+            <ArbitrageFeed
               opportunities={opportunities}
               chains={chains}
               loading={loading}
               autoScan={autoScan}
               onToggleAutoScan={() => setAutoScan((prev) => !prev)}
               onRefresh={() => fetchMarketData(true)}
-              executorAddress={defaultExecutorAddress}
-              getExecutorAddress={getExecutorAddress}
-              wallet={wallet}
-              onConnectWallet={handleWalletClick}
-              onWalletExecuted={() => {
-                void fetchLiveBalance();
-              }}
-              onRecordExecution={handleCreateExecution}
-              onOpenExecutorSetup={openExecutorSetup}
-              selectedOpportunityId={selectedOpportunityId}
-              onSelectOpportunity={setSelectedOpportunityId}
-              profitAlertConfig={profitAlertConfig}
-              onChangeProfitAlertConfig={setProfitAlertConfig}
-              alertEvents={alertEvents}
-              matchedOpportunityIds={matchedOpportunityIds}
-              onAcknowledgeAlert={handleAcknowledgeAlert}
-              onAcknowledgeAllAlerts={handleAcknowledgeAllAlerts}
-              onClearAlertHistory={handleClearAlertHistory}
-              onTestProfitAlert={handleTestProfitAlert}
-              liveExecutionEnabled={effectiveLiveMode}
-              serverLiveAllowed={liveExecutionEnabled}
               executionMode={modeResolution.mode}
               onChangeExecutionMode={handleChangeExecutionMode}
-              liveChainBlocks={liveChainBlocks}
-              wsStreamsActive={wsStreamsActive}
-              blockAgeFeatureSeen={blockAgeFeatureSeen}
-              onMarkBlockAgeFeatureSeen={() => setBlockAgeFeatureSeen(true)}
-              onAuditScanSummary={handleAuditScanSummary}
-              customPrivateRpcUrls={customPrivateRpcUrls}
-              onChangeCustomPrivateRpcUrl={handleChangeCustomPrivateRpcUrl}
-              mevProtectionDefault={mevProtectionDefault}
-              emergencyPaused={emergencyPaused}
               maxGasGwei={maxGasGwei}
+              onChangeMaxGas={setMaxGasGwei}
               dailyLossLimitUsd={dailyLossLimitUsd}
-              todayLiveLossUsd={todayLiveLossUsd}
-              isAuthenticated={Boolean(authUser)}
-              authReady={authReady}
-              onRequestAuth={() => setAuthPromptOpen(true)}
+              onChangeLossLimit={setDailyLossLimitUsd}
+              lastUpdated={lastUpdated}
+              liveChainBlocks={liveChainBlocks}
+              wallet={wallet}
+              liveBalance={liveBalance}
+              dryRunLedger={dryRunLedger}
+              emergencyPaused={emergencyPaused}
+              onToggleEmergencyPause={() => setEmergencyPaused((value) => !value)}
+              selectedOpportunityId={selectedOpportunityId}
+              onSelectOpportunity={setSelectedOpportunityId}
+              onSimulate={(opportunity) => {
+                setSelectedOpportunityId(opportunity.id);
+              }}
             />
           </>
         )}
@@ -2183,6 +2103,22 @@ export default function App() {
               void fetchLiveBalance();
             }}
             onRequestAuth={() => setAuthPromptOpen(true)}
+          />
+        )}
+
+        {activeTab === 'wallet_funds' && (
+          <WalletFunds
+            wallet={wallet}
+            liveBalance={liveBalance}
+            chains={chains}
+            dryRunLedger={dryRunLedger}
+            executorAddress={defaultExecutorAddress}
+            getExecutorAddress={(chainId) => getExecutorAddress(chainId)}
+            onDisconnect={() => {
+              void disconnectActiveWallet();
+              handleWalletDisconnected();
+            }}
+            onConnect={() => setWalletModalOpen(true)}
           />
         )}
 

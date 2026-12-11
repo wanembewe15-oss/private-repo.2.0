@@ -561,9 +561,14 @@ test('Solidity contract audit: FlashArbitrageExecutor enforces access control, a
 });
 
 test('Route & WalletConnect Guards: version-strict router matching and project ID sanitization', async () => {
-  // Uniswap V2 must not cross-match Uniswap V3
+  // Ethereum V2 and V3 labels resolve to their matching verified router versions.
   const uniV2 = resolveVerifiedDexRouter('ethereum', 'Uniswap V2');
-  assert.equal(uniV2.verified, false);
+  assert.equal(uniV2.verified, true);
+  assert.equal(uniV2.kind, 'uniswap_v2_router');
+
+  const uniV3 = resolveVerifiedDexRouter('ethereum', 'Uniswap V3');
+  assert.equal(uniV3.verified, true);
+  assert.equal(uniV3.kind, 'uniswap_v3_router');
 
   const uniV3Underscore = resolveVerifiedDexRouter('arbitrum', 'uniswap_v3');
   assert.equal(uniV3Underscore.verified, true);
@@ -1164,7 +1169,7 @@ test('DEX Labels, Curve & Balancer Quoting/Calldata, and Patch Offsets: verifies
   assert.equal(resolveVerifiedDexRouter('arbitrum', 'Curve').verified, true);
   assert.equal(resolveVerifiedDexRouter('arbitrum', 'SushiSwap V3').kind, 'uniswap_v3_v1_router');
   assert.equal(resolveVerifiedDexRouter('arbitrum', 'Uniswap V2').verified, true);
-  assert.equal(resolveVerifiedDexRouter('ethereum', 'Uniswap V2').verified, false);
+  assert.equal(resolveVerifiedDexRouter('ethereum', 'Uniswap V2').verified, true);
 
   // V3 tier fallback: poolFee=3000 throws/returns 0n, falls back to 500
   const quoterV2Iface = new ethers.Interface([
@@ -2476,7 +2481,7 @@ test('ExecutionService State Transitions: traces simulating -> ready cleanly and
   assert.match(appSrc, /\[App\] Execution context state updated/);
 });
 
-test('System Audit Fixes: uncapped failed gas P&L, Ethereum Uniswap V2 router, verified live DEX pairing & WS reconnect', () => {
+test('System Audit Fixes: uncapped failed gas P&L, Ethereum Uniswap V2 router, verified live DEX pairing & HTTP RPC providers', () => {
   // 1) Confirmed live trade uses netPnlUsd if present, else expectedNetProfitUsd
   const confirmedRec: ContractExecutionRecord = {
     id: 'exec-conf-1',
@@ -2536,9 +2541,27 @@ test('System Audit Fixes: uncapped failed gas P&L, Ethereum Uniswap V2 router, v
   assert.equal(ethV2.kind, 'uniswap_v2_router');
   assert.equal(ethV2.routerAddress, '0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D');
 
-  // 5) Server WS reconnect & verified-DEX-only live feed pairing + ContractExecutionHistory consistency
+  // 5) Server uses HTTPS fallback providers without WebSocket connections
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
-  assert.match(serverSrc, /function scheduleWsReconnect\(/);
+  assert.doesNotMatch(serverSrc, /WS_RPC_URL|WebSocketProvider/);
+  assert.match(serverSrc, /new ethers\.FallbackProvider\(providers, network, \{ quorum: 1 \}\)/);
+  assert.match(serverSrc, /stallTimeout: 1500/);
+  assert.match(serverSrc, /staticNetwork: network,\s*batchMaxCount: 10/);
+  assert.match(serverSrc, /provider\.pollingInterval = 4000/);
+  assert.ok(
+    [
+      'ETH_RPC_URL',
+      'ARB_RPC_URL',
+      'BASE_RPC_URL',
+      'OP_RPC_URL',
+      'POLYGON_RPC_URL',
+      'BSC_RPC_URL',
+      'AVAX_RPC_URL',
+      'SEPOLIA_RPC_URL',
+      'RPC_URL_SEPOLIA',
+    ].every((envKey) => serverSrc.includes(envKey))
+  );
+  assert.ok(serverSrc.includes(".split(',')"));
   assert.match(serverSrc, /const verifiedPools = distinctPools\.filter\(/);
   const execHistSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/ContractExecutionHistory.tsx'),

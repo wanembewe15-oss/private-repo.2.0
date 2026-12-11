@@ -128,6 +128,8 @@ export function MyTradesTab({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
   const [clearing, setClearing] = useState<boolean>(false);
+  const [tradeMode, setTradeMode] = useState<'simulated' | 'live'>('simulated');
+  const [period, setPeriod] = useState<'first' | '24h' | '7d' | 'all'>('first');
 
   const todayKey = toLocalDateKey(Date.now());
 
@@ -161,6 +163,20 @@ export function MyTradesTab({
       successRatePct,
     };
   }, [executions, todayKey]);
+
+  const allTimeStats = useMemo(() => {
+    const settled = executions.filter((item) => item.status !== 'waiting');
+    const pnl = settled.reduce((sum, item) => sum + getExecutionNetPnlUsd(item), 0);
+    const wins = settled.filter((item) => getExecutionNetPnlUsd(item) > 0).length;
+    const gas = settled.reduce((sum, item) => sum + getExecutionGasCostUsd(item), 0);
+    return {
+      pnl,
+      winRate: settled.length ? Math.round((wins / settled.length) * 100) : 0,
+      avg: settled.length ? pnl / settled.length : 0,
+      gas,
+      count: settled.length,
+    };
+  }, [executions]);
 
   const chartData = useMemo<TodayChartPoint[]>(() => {
     const settled = todayStats.todayItems.filter((i) => i.status !== 'waiting');
@@ -283,24 +299,18 @@ export function MyTradesTab({
     <div className="space-y-5">
       {/* Header + View Switcher + Clear History */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => setViewMode('today')}
-            className="px-3 py-1.5 text-xs font-semibold rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm cursor-pointer"
-          >
-            My Trades Summary
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('full_ledger')}
-            className="px-3 py-1.5 text-xs font-medium rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
-          >
-            Full Ledger &amp; Heatmap
-          </button>
-        </div>
+        <h1 className="text-lg font-semibold text-slate-100">My Trades</h1>
 
         <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-md border border-slate-800 bg-[#0F1622] p-0.5 font-mono">
+            <button type="button" onClick={() => setTradeMode('simulated')} className={`px-2.5 py-1 text-[10px] rounded ${tradeMode === 'simulated' ? 'bg-amber-400 text-slate-950' : 'text-slate-400'}`}>Simulated</button>
+            <button type="button" onClick={() => setTradeMode('live')} className={`px-2.5 py-1 text-[10px] rounded ${tradeMode === 'live' ? 'bg-cyan-400 text-slate-950' : 'text-slate-400'}`}>Live</button>
+          </div>
+          <div className="inline-flex rounded-md border border-slate-800 bg-[#0F1622] p-0.5 font-mono">
+            {([['first', 'Since first trade'], ['24h', '24h'], ['7d', '7d'], ['all', 'All']] as const).map(([key, label]) => (
+              <button key={key} type="button" onClick={() => setPeriod(key)} className={`px-2 py-1 text-[10px] rounded ${period === key ? 'bg-slate-700 text-slate-100' : 'text-slate-500'}`}>{label}</button>
+            ))}
+          </div>
           {executions.length > 0 && (
             confirmClear ? (
               <div className="inline-flex items-center gap-1.5">
@@ -334,69 +344,28 @@ export function MyTradesTab({
         </div>
       </div>
 
-      {/* 1. TOP SUMMARY ROW: 3 Cards (Total P&L Today | Total Trades | Success Rate) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-        <div
-          className={`rounded-xl border bg-white dark:bg-[#111724] p-4 ${
-            pnlUp
-              ? 'border-emerald-500/40 shadow-[0_0_24px_-8px_rgba(16,185,129,0.28)]'
-              : 'border-red-500/40 shadow-[0_0_24px_-8px_rgba(239,68,68,0.25)]'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span>Total P&amp;L Today</span>
-            {pnlUp ? (
-              <TrendingUp className="w-4 h-4 text-emerald-500" />
-            ) : (
-              <TrendingDown className="w-4 h-4 text-red-500" />
-            )}
-          </div>
-          <div
-            className={`mt-2 text-2xl font-bold font-mono tabular-nums ${
-              pnlUp
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-red-600 dark:text-red-400'
-            }`}
-          >
-            {pnlUp ? '+' : '-'}$
-            {Math.abs(todayStats.totalPnlTodayUsd).toLocaleString(undefined, {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: 2,
-            })}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            Net realized &amp; dry-run P&amp;L today
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span>Total Trades</span>
-            <Activity className="w-4 h-4 text-sky-500" />
-          </div>
-          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {todayStats.totalTradesToday}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            Today ({executions.length} all-time)
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] p-4">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span>Success Rate</span>
-            <Award className="w-4 h-4 text-violet-500" />
-          </div>
-          <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {todayStats.successRatePct}%
-          </div>
-          <div className="mt-2.5 h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-sky-500 to-violet-500 transition-all duration-300"
-              style={{ width: `${todayStats.successRatePct}%` }}
-            />
-          </div>
-        </div>
+      {/* 1. TOP KPI ROW */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 font-mono">
+        {[
+          ['Net P&L · today', todayStats.totalPnlTodayUsd, `${todayStats.totalTradesToday} trades today`, 'pnl'],
+          ['Net P&L · all time', allTimeStats.pnl, `${allTimeStats.count} settled trades`, 'pnl'],
+          ['Win rate · all time', allTimeStats.winRate, 'rolling 10 trades', 'pct'],
+          ['Avg net per trade', allTimeStats.avg, allTimeStats.count ? `from ${allTimeStats.count} trades` : 'No trades yet', 'pnl'],
+          ['Gas spent', allTimeStats.gas, 'paid across settled trades', 'pnl'],
+        ].map((card) => {
+          const value = Number(card[1]);
+          const pnlCard = card[3] !== 'pct';
+          const positive = value >= 0;
+          return (
+            <article key={String(card[0])} className="h-[82px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
+              <div className="flex justify-between text-[10px] text-slate-400"><span>{card[0]}</span><span className="text-[9px] text-slate-600">{tradeMode === 'live' ? 'LIVE' : 'SIM'}</span></div>
+              <div className={`mt-2 text-lg font-bold tabular-nums ${pnlCard ? (positive ? 'text-cyan-300' : 'text-red-400') : 'text-slate-100'}`}>
+                {pnlCard ? `${positive ? '+' : '-'}$${Math.abs(value).toFixed(2)}` : `${value}%`}
+              </div>
+              <div className="mt-1 text-[9px] text-slate-500">{card[2]}</div>
+            </article>
+          );
+        })}
       </div>
 
       {/* 2. P&L CHART: Today's Cumulative Profit Over Time */}
@@ -404,7 +373,7 @@ export function MyTradesTab({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Profit Over Time Today
+              Cumulative P&amp;L
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Cumulative net P&amp;L across executed arbitrages today
@@ -476,12 +445,36 @@ export function MyTradesTab({
         </div>
       </section>
 
-      {/* 2B. PERFORMANCE CHART: Daily PnL, Win/Loss Ratio & Historical Gas Spend */}
-      <PerformanceChart
-        executions={executions}
-        loading={loading}
-        onGoToFeed={onGoToFeed}
-      />
+      {/* 2B. PERFORMANCE BREAKDOWN */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+        <div className="h-[148px] rounded-md border border-slate-800 bg-[#0F1622] p-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
+            <span>Gas spend</span>
+            <span className="text-[9px] font-mono text-slate-500">own scale</span>
+          </div>
+          <div className="mt-5 flex h-[92px] items-end gap-2 border-b border-slate-800">
+            {executions.slice(0, 14).map((item, index) => {
+              const gas = getExecutionGasCostUsd(item);
+              const height = Math.max(8, Math.min(78, gas * 12));
+              return <span key={item.id} title={`$${gas.toFixed(2)} gas`} className="flex-1 rounded-t bg-cyan-400/80" style={{ height }} />;
+            })}
+          </div>
+        </div>
+        <div className="h-[148px] rounded-md border border-slate-800 bg-[#0F1622] p-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
+            <span>Win rate · rolling 10 trades</span>
+            <span className="font-mono text-cyan-300">{allTimeStats.winRate}%</span>
+          </div>
+          <div className="mt-8 h-3 overflow-hidden rounded-full bg-slate-800">
+            <div className="h-full rounded-full bg-cyan-400" style={{ width: `${allTimeStats.winRate}%` }} />
+          </div>
+          <div className="mt-3 grid grid-cols-10 gap-1">
+            {executions.slice(-10).map((item) => (
+              <span key={item.id} className={`h-7 rounded-sm ${getExecutionNetPnlUsd(item) >= 0 ? 'bg-cyan-400/70' : 'bg-red-400/70'}`} />
+            ))}
+          </div>
+        </div>
+      </section>
 
       {/* 3. TRADES TABLE + FILTERS / EMPTY STATE */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] overflow-hidden">
@@ -660,6 +653,20 @@ export function MyTradesTab({
                         {isExpanded && (
                           <tr className="bg-slate-50/80 dark:bg-[#0B0F17]">
                             <td colSpan={7} className="px-4 py-3 text-xs space-y-2">
+                              <div className="rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
+                                <div className="mb-2 flex items-center justify-between text-[10px] text-slate-500">
+                                  <span>Execution trace</span>
+                                  <button type="button" onClick={() => onGoToFeed()} className="text-cyan-400 hover:underline">Replay in Fork Sim →</button>
+                                </div>
+                                <div className="grid grid-cols-6 gap-2 font-mono">
+                                  {['Flash loan', 'Swap leg 1', 'Swap leg 2', 'Repay', 'Profit check', 'Transfer'].map((step, index) => (
+                                    <div key={step} className="flex items-center gap-1.5">
+                                      <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full text-[9px] ${normStatus === 'failed' && index === 5 ? 'bg-red-400/20 text-red-300' : 'bg-cyan-400/15 text-cyan-300'}`}>{index + 1}</span>
+                                      <span className="text-slate-300">{step}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
                               <div className="flex flex-wrap items-center justify-between gap-3">
                                 <div className="space-y-1">
                                   <div className="text-slate-600 dark:text-slate-300">
@@ -796,6 +803,14 @@ export function MyTradesTab({
                     {isExpanded && (
                       <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
                         <p className="text-slate-600 dark:text-slate-300">{item.detail}</p>
+                        <div className="rounded-md border border-slate-800 bg-[#0F1622] p-2">
+                          <button type="button" onClick={(event) => { event.stopPropagation(); onGoToFeed(); }} className="mb-2 text-cyan-400">Replay in Fork Sim →</button>
+                          <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
+                            {['Flash loan', 'Swap leg 1', 'Swap leg 2', 'Repay', 'Profit check', 'Transfer'].map((step, index) => (
+                              <span key={step} className="text-slate-300">{index + 1}. {step}</span>
+                            ))}
+                          </div>
+                        </div>
                         {hasTxHash && item.txHash && (
                           <div className="flex items-center justify-between gap-2 rounded bg-slate-100 dark:bg-[#0B0F17] px-2.5 py-1.5 font-mono text-[11px]">
                             <span className="truncate">{item.txHash}</span>

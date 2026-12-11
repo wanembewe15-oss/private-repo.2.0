@@ -93522,24 +93522,39 @@ function isSafeExternalRpcUrl(raw, allowedProtocols) {
     return null;
   }
 }
-var DEFAULT_KEYLESS_WS_RPCS = {
-  ethereum: "wss://ethereum-rpc.publicnode.com",
-  arbitrum: "wss://arbitrum-one-rpc.publicnode.com",
-  base: "wss://base-rpc.publicnode.com",
-  optimism: "wss://optimism-rpc.publicnode.com",
-  polygon: "wss://polygon-bor-rpc.publicnode.com",
-  bsc: "wss://bsc-rpc.publicnode.com",
-  avalanche: "wss://avalanche-c-chain-rpc.publicnode.com"
-};
 var TESTNET_RPC_PATTERN = /(sepolia|goerli|holesky|amoy|mumbai|fuji|chapel|testnet)/i;
 var envRpcWarnings = [];
 var privateRpcChains = [];
+var RPC_ENV_KEYS = {
+  ethereum: ["RPC_URL_SEPOLIA", "SEPOLIA_RPC_URL", "ETH_RPC_URL"],
+  arbitrum: ["ARB_RPC_URL"],
+  optimism: ["OP_RPC_URL"],
+  base: ["BASE_RPC_URL"],
+  polygon: ["POLYGON_RPC_URL"],
+  bsc: ["BSC_RPC_URL"],
+  avalanche: ["AVAX_RPC_URL"]
+};
 for (const key of Object.keys(CHAIN_CONFIGS)) {
-  const envKey = `RPC_URL_${key.toUpperCase()}`;
-  const customHttp = isSafeExternalRpcUrl(process.env[envKey], ["https:", "http:"]);
-  if (customHttp) {
-    const parsedHost = new URL(customHttp).hostname;
-    if (TESTNET_RPC_PATTERN.test(customHttp)) {
+  const rpcEnvKey = `RPC_URL_${key.toUpperCase()}`;
+  const envKeys = [rpcEnvKey, ...RPC_ENV_KEYS[key] ?? [], `${key.toUpperCase()}_RPC_URL`];
+  const configuredUrls = envKeys.flatMap(
+    (envKey) => (process.env[envKey] ?? "").split(",").map((rawUrl) => ({
+      envKey,
+      url: isSafeExternalRpcUrl(rawUrl, ["https:"])
+    })).filter((entry) => entry.url !== null)
+  );
+  const uniqueConfiguredUrls = configuredUrls.filter(
+    (entry, index, entries) => entries.findIndex((candidate) => candidate.url === entry.url) === index
+  );
+  const sepoliaUrls = key === "ethereum" ? uniqueConfiguredUrls.filter(
+    (entry) => entry.envKey === "SEPOLIA_RPC_URL" || /sepolia/i.test(entry.url)
+  ) : [];
+  const selectedUrls = sepoliaUrls.length > 0 ? sepoliaUrls : uniqueConfiguredUrls;
+  const acceptedUrls = [];
+  for (const { envKey, url } of selectedUrls) {
+    const parsedHost = new URL(url).hostname;
+    const isEthereumSepoliaRpc = key === "ethereum" && (envKey === "SEPOLIA_RPC_URL" || /sepolia/i.test(url));
+    if (TESTNET_RPC_PATTERN.test(url) && !isEthereumSepoliaRpc) {
       envRpcWarnings.push({
         chainId: key,
         envKey,
@@ -93548,159 +93563,71 @@ for (const key of Object.keys(CHAIN_CONFIGS)) {
       });
       continue;
     }
-    if (!CHAIN_CONFIGS[key].rpcUrls.includes(customHttp)) {
-      CHAIN_CONFIGS[key].rpcUrls = [customHttp, ...CHAIN_CONFIGS[key].rpcUrls];
-    }
-    if (!/publicnode\.com$/i.test(parsedHost)) {
+    acceptedUrls.push(url);
+    if (!/publicnode\.com$/i.test(parsedHost) && !privateRpcChains.includes(key)) {
       privateRpcChains.push(key);
     }
   }
+  if (sepoliaUrls.length > 0 && acceptedUrls.length > 0) {
+    const customHttp = acceptedUrls[0];
+    if (/sepolia/i.test(customHttp) || sepoliaUrls.some((entry) => entry.envKey === "SEPOLIA_RPC_URL")) {
+      CHAIN_CONFIGS.ethereum.chainIdNum = 11155111;
+      CHAIN_CONFIGS.ethereum.name = "Ethereum Sepolia";
+      CHAIN_CONFIGS.ethereum.explorerUrl = "https://sepolia.etherscan.io";
+      CHAIN_CONFIGS.ethereum.usdcAddress = "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8";
+      CHAIN_CONFIGS.ethereum.aavePoolAddress = "0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951";
+      CHAIN_CONFIGS.ethereum.defaultAsset = {
+        symbol: "WETH",
+        address: "0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c",
+        decimals: 18
+      };
+      CHAIN_CONFIGS.ethereum.rpcUrls = acceptedUrls;
+    }
+  } else if (acceptedUrls.length > 0) {
+    CHAIN_CONFIGS[key].rpcUrls = [
+      ...acceptedUrls.filter((url) => !CHAIN_CONFIGS[key].rpcUrls.includes(url)),
+      ...CHAIN_CONFIGS[key].rpcUrls
+    ];
+  }
 }
+var CHAIN_PROVIDERS = Object.fromEntries(
+  Object.keys(CHAIN_CONFIGS).map((key) => {
+    const config = CHAIN_CONFIGS[key];
+    const network = new ethers_exports.Network(config.name, BigInt(config.chainIdNum));
+    const providers = config.rpcUrls.map((url, index) => {
+      const provider = new ethers_exports.JsonRpcProvider(url, network, {
+        staticNetwork: network,
+        batchMaxCount: 10
+      });
+      provider.pollingInterval = 4e3;
+      return {
+        provider,
+        priority: index + 1,
+        weight: 1,
+        stallTimeout: 1500
+      };
+    });
+    return [key, new ethers_exports.FallbackProvider(providers, network, { quorum: 1 })];
+  })
+);
 var {
   validAddresses: envExecutorAddresses,
   warnings: envExecutorAddressWarnings
 } = auditEnvExecutorAddresses(process.env);
-var scannerSseListeners = /* @__PURE__ */ new Set();
-var activeWsProviders = /* @__PURE__ */ new Map();
-var wsReconnectTimers = /* @__PURE__ */ new Map();
-var wsReconnectAttempts = /* @__PURE__ */ new Map();
-var latestWsBlocks = /* @__PURE__ */ new Map();
-var lastWsTriggeredScanMs = 0;
-function scheduleWsReconnect(key, primaryWsUrl, fallbackWsUrl) {
-  if (wsReconnectTimers.has(key)) return;
-  const attempt = (wsReconnectAttempts.get(key) ?? 0) + 1;
-  wsReconnectAttempts.set(key, attempt);
-  const delayMs = Math.min(6e4, 15e3 * Math.pow(2, Math.min(2, attempt - 1)));
-  const timer = setTimeout(() => {
-    wsReconnectTimers.delete(key);
-    if (!activeWsProviders.has(key)) {
-      connectWsBlockStream(key, primaryWsUrl, fallbackWsUrl);
-    }
-  }, delayMs);
-  if (typeof timer.unref === "function") timer.unref();
-  wsReconnectTimers.set(key, timer);
-}
-function connectWsBlockStream(key, wsUrl, fallbackWsUrl = null) {
-  const existingTimer = wsReconnectTimers.get(key);
-  if (existingTimer) {
-    clearTimeout(existingTimer);
-    wsReconnectTimers.delete(key);
-  }
-  try {
-    const wsProvider = new ethers_exports.WebSocketProvider(wsUrl);
-    activeWsProviders.set(key, wsProvider);
-    let fellBack = false;
-    let disposed = false;
-    const triggerFallbackOrRemove = () => {
-      if (disposed) return;
-      disposed = true;
-      if (activeWsProviders.get(key) === wsProvider) {
-        activeWsProviders.delete(key);
-      }
-      const prev = latestWsBlocks.get(key);
-      if (prev) {
-        latestWsBlocks.set(key, { ...prev, connected: false });
-      }
-      void wsProvider.destroy().catch(() => {
-      });
-      if (!fellBack && fallbackWsUrl && fallbackWsUrl !== wsUrl) {
-        fellBack = true;
-        connectWsBlockStream(key, fallbackWsUrl, null);
-      } else {
-        scheduleWsReconnect(key, wsUrl, fallbackWsUrl);
-      }
+var SEPOLIA_UNISWAP_V3_ROUTER = "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E";
+function resolveConfiguredDexRouter(chainId, dexLabel) {
+  const normalizedDex = dexLabel.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  if (chainId === "ethereum" && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111 && (normalizedDex === "uniswap v3" || normalizedDex === "uniswap v3 sepolia")) {
+    return {
+      verified: true,
+      routerAddress: SEPOLIA_UNISWAP_V3_ROUTER,
+      matchedDex: "Uniswap V3 Sepolia",
+      kind: "uniswap_v3_router",
+      reason: `Verified Uniswap V3 Sepolia router (${SEPOLIA_UNISWAP_V3_ROUTER}).`
     };
-    wsProvider.on("error", () => {
-      triggerFallbackOrRemove();
-    });
-    try {
-      const sock = wsProvider.websocket;
-      if (typeof sock?.on === "function") {
-        sock.on("error", triggerFallbackOrRemove);
-        sock.on("close", triggerFallbackOrRemove);
-      } else if (typeof sock?.addEventListener === "function") {
-        sock.addEventListener("error", triggerFallbackOrRemove);
-        sock.addEventListener("close", triggerFallbackOrRemove);
-      }
-    } catch {
-    }
-    wsProvider.on("block", (blockNumber) => {
-      wsReconnectAttempts.set(key, 0);
-      const now = Date.now();
-      const prev = latestWsBlocks.get(key);
-      const expectedBlockMs = CHAIN_CONFIGS[key].blockTimeSec * 1e3;
-      const elapsedMs = prev ? Math.max(5, now - prev.updatedAt) : 45;
-      const inferredLatencyMs = prev ? Math.max(8, Math.min(450, Math.round(Math.abs(elapsedMs - expectedBlockMs) * 0.25 + 18))) : 32;
-      latestWsBlocks.set(key, {
-        blockNumber,
-        updatedAt: now,
-        latencyMs: inferredLatencyMs,
-        connected: true
-      });
-      if (cachedTelemetry) {
-        cachedTelemetry.data = cachedTelemetry.data.map(
-          (item) => item.chainId === key ? {
-            ...item,
-            blockNumber: Math.max(item.blockNumber, blockNumber),
-            wsConnected: true,
-            lastBlockAt: now
-          } : item
-        );
-      }
-      for (const listener of scannerSseListeners) {
-        listener({
-          type: "block",
-          chainId: key,
-          blockNumber,
-          wsConnected: true,
-          rpcLatencyMs: inferredLatencyMs,
-          timestamp: now
-        });
-      }
-      if (scannerSseListeners.size > 0 && now - lastWsTriggeredScanMs > 2800) {
-        lastWsTriggeredScanMs = now;
-        void getAllChainTelemetry(false).then((telemetry) => scanLiveOpportunities(telemetry, true)).then(() => {
-          for (const listener of scannerSseListeners) {
-            listener({
-              type: "scan",
-              chainId: key,
-              blockNumber,
-              wsConnected: true,
-              timestamp: Date.now()
-            });
-          }
-        }).catch(() => {
-        });
-      }
-    });
-  } catch {
-    if (fallbackWsUrl && fallbackWsUrl !== wsUrl) {
-      connectWsBlockStream(key, fallbackWsUrl, null);
-    } else {
-      scheduleWsReconnect(key, wsUrl, fallbackWsUrl);
-    }
   }
+  return resolveVerifiedDexRouter(chainId, dexLabel);
 }
-function initWebSocketBlockStreams() {
-  const wsKeys = [
-    "ethereum",
-    "arbitrum",
-    "base",
-    "optimism",
-    "polygon",
-    "bsc",
-    "avalanche"
-  ];
-  for (const key of wsKeys) {
-    const envVar = `WS_RPC_URL_${key.toUpperCase()}`;
-    const envWs = isSafeExternalRpcUrl(process.env[envVar], ["wss:", "ws:"]);
-    const fallbackWs = DEFAULT_KEYLESS_WS_RPCS[key] ?? null;
-    const wsUrl = envWs ?? fallbackWs;
-    if (!wsUrl) continue;
-    connectWsBlockStream(key, wsUrl, fallbackWs);
-  }
-}
-initWebSocketBlockStreams();
 var TOKEN_WATCHLIST = [
   { chainId: "ethereum", symbol: "WETH", address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2" },
   { chainId: "ethereum", symbol: "WBTC", address: "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599" },
@@ -93781,6 +93708,10 @@ async function jsonRpcCall(rpcUrl, method, params = []) {
   }
   return payload.result;
 }
+function getRpcEndpointHostname(rpcUrls) {
+  const firstSafeUrl = rpcUrls.map((url) => isSafeExternalRpcUrl(url, ["https:"])).find((url) => url !== null);
+  return firstSafeUrl ? new URL(firstSafeUrl).hostname : "unavailable";
+}
 async function probeChainTelemetry(chainKey, nativePrices) {
   const cfg = CHAIN_CONFIGS[chainKey];
   const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
@@ -93801,68 +93732,59 @@ async function probeChainTelemetry(chainKey, nativePrices) {
     xlayer: 0.1,
     ink: 0.01
   };
-  for (const rpcUrl of cfg.rpcUrls) {
-    const start = performance.now();
-    try {
-      const [blockHex, gasPriceHex, priorityHex] = await Promise.all([
-        jsonRpcCall(rpcUrl, "eth_blockNumber"),
-        jsonRpcCall(rpcUrl, "eth_gasPrice"),
-        jsonRpcCall(rpcUrl, "eth_maxPriorityFeePerGas").catch(() => "0x0")
-      ]);
-      const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
-      const blockNumber = Number.parseInt(blockHex, 16);
-      const totalGasWei = Number(BigInt(gasPriceHex));
-      const priorityWei = Number(BigInt(priorityHex));
-      const totalGasGwei = Number((totalGasWei / 1e9).toFixed(4));
-      const priorityFeeGwei = Number(Math.min(totalGasGwei, priorityWei / 1e9).toFixed(4));
-      const baseFeeGwei = Number(Math.max(0, totalGasGwei - priorityFeeGwei).toFixed(4));
-      const gasUnits = 34e4;
-      const execGasEth = totalGasGwei * 1e-9 * gasUnits;
-      const l1DataFeeUsd = cfg.isL2 ? Number((18e-6 * nativePriceUsd).toFixed(4)) : 0;
-      const estFlashSwapGasUsd2 = Number((execGasEth * nativePriceUsd + l1DataFeeUsd).toFixed(4));
-      const sample = {
-        timestamp: Date.now(),
-        latencyMs: rpcLatencyMs,
-        gasGwei: totalGasGwei,
-        gasUsd: estFlashSwapGasUsd2
-      };
-      const existing2 = telemetryHistory.get(chainKey) ?? [];
-      const nextHistory = [...existing2.slice(-19), sample];
-      telemetryHistory.set(chainKey, nextHistory);
-      const wsState2 = latestWsBlocks.get(chainKey);
-      const effectiveBlockNumber = Math.max(
-        Number.isFinite(blockNumber) ? blockNumber : 0,
-        wsState2?.blockNumber ?? 0
-      );
-      return {
-        chainId: chainKey,
-        chainIdNum: cfg.chainIdNum,
-        name: cfg.name,
-        shortName: cfg.shortName,
-        nativeSymbol: cfg.nativeSymbol,
-        isL2: cfg.isL2,
-        blockNumber: effectiveBlockNumber,
-        baseFeeGwei,
-        priorityFeeGwei,
-        totalGasGwei,
-        nativePriceUsd,
-        l1DataFeeUsd,
-        estFlashSwapGasUsd: estFlashSwapGasUsd2,
-        rpcLatencyMs,
-        rpcStatus: rpcLatencyMs > 1200 ? "degraded" : "healthy",
-        rpcEndpoint: new URL(rpcUrl).hostname,
-        wsConnected: Boolean(wsState2?.connected),
-        lastBlockAt: wsState2?.updatedAt ?? Date.now(),
-        updatedAt: Date.now(),
-        history: nextHistory
-      };
-    } catch {
-    }
+  const start = performance.now();
+  try {
+    const provider = CHAIN_PROVIDERS[chainKey];
+    const [blockNumber, feeData] = await Promise.all([
+      provider.getBlockNumber(),
+      provider.getFeeData()
+    ]);
+    const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
+    const totalGasWei = Number(feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n);
+    const priorityWei = Number(feeData.maxPriorityFeePerGas ?? 0n);
+    const totalGasGwei = Number((totalGasWei / 1e9).toFixed(4));
+    const priorityFeeGwei = Number(Math.min(totalGasGwei, priorityWei / 1e9).toFixed(4));
+    const baseFeeGwei = Number(Math.max(0, totalGasGwei - priorityFeeGwei).toFixed(4));
+    const gasUnits = 34e4;
+    const execGasEth = totalGasGwei * 1e-9 * gasUnits;
+    const l1DataFeeUsd = cfg.isL2 ? Number((18e-6 * nativePriceUsd).toFixed(4)) : 0;
+    const estFlashSwapGasUsd2 = Number((execGasEth * nativePriceUsd + l1DataFeeUsd).toFixed(4));
+    const sample = {
+      timestamp: Date.now(),
+      latencyMs: rpcLatencyMs,
+      gasGwei: totalGasGwei,
+      gasUsd: estFlashSwapGasUsd2
+    };
+    const existing2 = telemetryHistory.get(chainKey) ?? [];
+    const nextHistory = [...existing2.slice(-19), sample];
+    telemetryHistory.set(chainKey, nextHistory);
+    return {
+      chainId: chainKey,
+      chainIdNum: cfg.chainIdNum,
+      name: cfg.name,
+      shortName: cfg.shortName,
+      nativeSymbol: cfg.nativeSymbol,
+      isL2: cfg.isL2,
+      blockNumber: Number.isFinite(blockNumber) ? blockNumber : 0,
+      baseFeeGwei,
+      priorityFeeGwei,
+      totalGasGwei,
+      nativePriceUsd,
+      l1DataFeeUsd,
+      estFlashSwapGasUsd: estFlashSwapGasUsd2,
+      rpcLatencyMs,
+      rpcStatus: rpcLatencyMs > 1200 ? "degraded" : "healthy",
+      rpcEndpoint: getRpcEndpointHostname(cfg.rpcUrls),
+      wsConnected: false,
+      lastBlockAt: Date.now(),
+      updatedAt: Date.now(),
+      history: nextHistory
+    };
+  } catch {
   }
   const fallbackGas = fallbackGasGwei[chainKey];
   const estFlashSwapGasUsd = Number((fallbackGas * 1e-9 * 34e4 * nativePriceUsd).toFixed(4));
   const existing = telemetryHistory.get(chainKey) ?? [];
-  const wsState = latestWsBlocks.get(chainKey);
   return {
     chainId: chainKey,
     chainIdNum: cfg.chainIdNum,
@@ -93870,7 +93792,7 @@ async function probeChainTelemetry(chainKey, nativePrices) {
     shortName: cfg.shortName,
     nativeSymbol: cfg.nativeSymbol,
     isL2: cfg.isL2,
-    blockNumber: wsState?.blockNumber ?? 0,
+    blockNumber: 0,
     baseFeeGwei: fallbackGas,
     priorityFeeGwei: 0,
     totalGasGwei: fallbackGas,
@@ -93879,9 +93801,9 @@ async function probeChainTelemetry(chainKey, nativePrices) {
     estFlashSwapGasUsd,
     rpcLatencyMs: 0,
     rpcStatus: "offline",
-    rpcEndpoint: new URL(cfg.rpcUrls[0]).hostname,
-    wsConnected: Boolean(wsState?.connected),
-    lastBlockAt: wsState?.updatedAt,
+    rpcEndpoint: getRpcEndpointHostname(cfg.rpcUrls),
+    wsConnected: false,
+    lastBlockAt: void 0,
     updatedAt: Date.now(),
     history: existing
   };
@@ -93944,6 +93866,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
       if (!p.chainId || !p.dexId || !p.pairAddress || !p.priceUsd) continue;
       const chainKey = slugToChain[p.chainId];
       if (!chainKey) continue;
+      if (chainKey === "ethereum" && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111) continue;
       const baseSym = p.baseToken?.symbol?.toUpperCase();
       const quoteSym = p.quoteToken?.symbol?.toUpperCase();
       if (!baseSym || !quoteSym || !stableQuotes.has(quoteSym)) continue;
@@ -93969,7 +93892,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
     const chainKey = groupKey.split(":")[0];
     const distinctPools = Array.from(byDex.entries());
     const verifiedPools = distinctPools.filter(
-      ([dex]) => resolveVerifiedDexRouter(chainKey, dex).verified
+      ([dex]) => resolveConfiguredDexRouter(chainKey, dex).verified
     );
     if (verifiedPools.length < 2) continue;
     verifiedPools.sort((a, b2) => Number(a[1].priceUsd) - Number(b2[1].priceUsd));
@@ -93996,8 +93919,8 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
     const baseMeta = lookupCanonicalToken(chainKey, baseAddr);
     const quoteMeta = lookupCanonicalToken(chainKey, quoteAddr);
     const lenderConfigured = safeFlashProvider === "balancer_v2" ? chainCfg.balancerVaultAddress !== ZERO_ADDR : safeFlashProvider === "aave_v3" ? chainCfg.aavePoolAddress !== ZERO_ADDR : chainCfg.uniswapV3Factory !== ZERO_ADDR;
-    const buyRouterInfo = resolveVerifiedDexRouter(chainKey, buyDex);
-    const sellRouterInfo = resolveVerifiedDexRouter(chainKey, sellDex);
+    const buyRouterInfo = resolveConfiguredDexRouter(chainKey, buyDex);
+    const sellRouterInfo = resolveConfiguredDexRouter(chainKey, sellDex);
     const economics = evaluateOpportunityEconomics({
       buyPriceUsd,
       sellPriceUsd,
@@ -94016,8 +93939,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
     });
     const cleanBuyPool = extractPoolAddress(buyPool.pairAddress) ?? (buyPool.pairAddress ?? "");
     const cleanSellPool = extractPoolAddress(sellPool.pairAddress) ?? (sellPool.pairAddress ?? "");
-    const wsBlock = latestWsBlocks.get(chainKey);
-    const liqBlock = Math.max(wsBlock?.blockNumber ?? 0, chainTele?.blockNumber ?? 0);
+    const liqBlock = chainTele?.blockNumber ?? 0;
     opportunities.push({
       id: `${chainKey}-${pairLabel}-${buyDex}-${sellDex}`.toLowerCase().replace(/[^a-z0-9-]/g, ""),
       chainId: chainKey,
@@ -94054,19 +93976,32 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
       blockNumber: liqBlock,
       liquidityBlockHeight: liqBlock,
       blockAge: 0,
-      wsConnected: Boolean(wsBlock?.connected ?? chainTele?.wsConnected),
+      wsConnected: false,
       detectedAt: now,
       dataSource: "live_dex",
       safetyNotes: economics.safetyNotes
     });
   }
-  if (opportunities.length < 4) {
+  const isEthereumSepolia = CHAIN_CONFIGS.ethereum.chainIdNum === 11155111;
+  if (opportunities.length < 4 || isEthereumSepolia) {
     const ethTele = telemetryMap.get("ethereum");
     const arbTele = telemetryMap.get("arbitrum");
     const baseTele = telemetryMap.get("base");
     const polyTele = telemetryMap.get("polygon");
     const ethPx = ethTele?.nativePriceUsd ?? 3180;
-    const benchmarkSeeds = [
+    const benchmarkSeeds = isEthereumSepolia ? [
+      {
+        chainId: "ethereum",
+        pair: "WETH/USDC",
+        buyDex: "Uniswap V3 Sepolia",
+        sellDex: "Uniswap V3 Sepolia",
+        buyPx: ethPx * 0.9991,
+        sellPx: ethPx * 1.0002,
+        buyLiq: 34e5,
+        sellLiq: 48e6,
+        provider: "aave_v3"
+      }
+    ] : [
       {
         chainId: "arbitrum",
         pair: "WETH/USDC",
@@ -94133,8 +94068,8 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         baseAddress: seedBaseAddr,
         quoteAddress: seedQuoteAddr,
         lenderConfigured: true,
-        buyRouterVerified: resolveVerifiedDexRouter(seed.chainId, seed.buyDex).verified,
-        sellRouterVerified: resolveVerifiedDexRouter(seed.chainId, seed.sellDex).verified
+        buyRouterVerified: resolveConfiguredDexRouter(seed.chainId, seed.buyDex).verified,
+        sellRouterVerified: resolveConfiguredDexRouter(seed.chainId, seed.sellDex).verified
       });
       const id2 = `ref-${seed.chainId}-${seed.pair}`.toLowerCase().replace(/[^a-z0-9-]/g, "");
       if (!opportunities.some((o) => o.id === id2)) {
@@ -94354,7 +94289,8 @@ async function quoteAndEncodeArbitrageLegs(params) {
     const out = await runPinnedEthCall(params.rpcUrls, to, data4, params.blockTag);
     return out.result;
   };
-  const onChainLeg1Quote = params.sellRouter.verified && params.sellRouter.kind && params.sellRouter.routerAddress ? await quoteDexLegOnChain({
+  const isEthereumSepoliaProfile = params.chainId === "ethereum" && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111;
+  const onChainLeg1Quote = !isEthereumSepoliaProfile && params.sellRouter.verified && params.sellRouter.kind && params.sellRouter.routerAddress ? await quoteDexLegOnChain({
     chainId: params.chainId,
     dexName: params.sellDex,
     routerKind: params.sellRouter.kind,
@@ -94381,7 +94317,7 @@ async function quoteAndEncodeArbitrageLegs(params) {
     priceRatio: spotLeg1Ratio
   });
   const minQuoteOutRaw = applySlippageFloor(expectedQuoteOutRaw, params.slippageBps);
-  const onChainLeg2Quote = params.buyRouter.verified && params.buyRouter.kind && params.buyRouter.routerAddress && expectedQuoteOutRaw > 0n ? await quoteDexLegOnChain({
+  const onChainLeg2Quote = !isEthereumSepoliaProfile && params.buyRouter.verified && params.buyRouter.kind && params.buyRouter.routerAddress && expectedQuoteOutRaw > 0n ? await quoteDexLegOnChain({
     chainId: params.chainId,
     dexName: params.buyDex,
     routerKind: params.buyRouter.kind,
@@ -94497,9 +94433,8 @@ app.get("/api/opportunities", async (req, res) => {
     const opportunities = await scanLiveOpportunities(telemetry, force);
     const teleMap = new Map(telemetry.map((t2) => [t2.chainId, t2]));
     const enriched = opportunities.map((opp) => {
-      const ws = latestWsBlocks.get(opp.chainId);
       const t2 = teleMap.get(opp.chainId);
-      const currentBlock = Math.max(opp.blockNumber || 0, t2?.blockNumber || 0, ws?.blockNumber || 0);
+      const currentBlock = Math.max(opp.blockNumber || 0, t2?.blockNumber || 0);
       const liqBlock = opp.liquidityBlockHeight > 0 ? opp.liquidityBlockHeight : currentBlock;
       const blockAge = currentBlock > 0 && liqBlock > 0 ? Math.max(0, currentBlock - liqBlock) : 0;
       return {
@@ -94507,7 +94442,7 @@ app.get("/api/opportunities", async (req, res) => {
         blockNumber: currentBlock,
         liquidityBlockHeight: liqBlock,
         blockAge,
-        wsConnected: Boolean(ws?.connected ?? t2?.wsConnected)
+        wsConnected: false
       };
     });
     res.json({
@@ -94532,29 +94467,18 @@ app.get("/api/scanner/stream", (req, res) => {
     } catch {
     }
   };
-  const latestBlocksSnapshot = {};
-  for (const [k, v] of latestWsBlocks.entries()) {
-    latestBlocksSnapshot[k] = {
-      blockNumber: v.blockNumber,
-      wsConnected: v.connected,
-      rpcLatencyMs: v.latencyMs
-    };
-  }
   sendEvent({
     type: "connected",
-    wsBlockStreamsActive: activeWsProviders.size,
+    wsBlockStreamsActive: 0,
     privateRpcCount: privateRpcChains.length,
-    latestBlocks: latestBlocksSnapshot,
+    latestBlocks: {},
     timestamp: Date.now()
   });
-  const listener = (evt) => sendEvent(evt);
-  scannerSseListeners.add(listener);
   const heartbeat = setInterval(() => {
     sendEvent({ type: "heartbeat", timestamp: Date.now() });
   }, 15e3);
   req.on("close", () => {
     clearInterval(heartbeat);
-    scannerSseListeners.delete(listener);
   });
 });
 app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
@@ -94796,7 +94720,7 @@ app.get("/api/execution-policy", (_req, res) => {
   res.json({
     ...getServerExecutionPolicy(),
     privateRpcChains,
-    wsBlockStreamsActive: activeWsProviders.size,
+    wsBlockStreamsActive: 0,
     executorAddresses: envExecutorAddresses,
     executorAddressWarnings: envExecutorAddressWarnings,
     rpcWarnings: envRpcWarnings
@@ -95623,8 +95547,8 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     const lenderAddressOnChain = flashLoanProvider === "aave_v3" ? cfg.aavePoolAddress : flashLoanProvider === "balancer_v2" ? cfg.balancerVaultAddress : flashLoanProvider === "uniswap_v3" ? cfg.uniswapV3Factory : ZERO_ADDR;
     const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
     const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
-    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDexName);
-    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDexName);
+    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
+    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
     const routersValid = buyRouter.verified && sellRouter.verified;
     const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
     const sellPoolAddress = extractPoolAddress(body.sellPairAddress);
@@ -95865,10 +95789,7 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       fetchNativeUsdPrices()
     ]);
     const chainTele = telemetry.find((t2) => t2.chainId === chainId);
-    const currentHeadBlock = Math.max(
-      chainTele?.blockNumber ?? 0,
-      latestWsBlocks.get(chainId)?.blockNumber ?? 0
-    );
+    const currentHeadBlock = chainTele?.blockNumber ?? 0;
     const conflictValidationItems = body.items.map((item, idx) => ({
       id: String(item.opportunityId || `batch-item-${idx}`),
       chainId,
@@ -95987,8 +95908,8 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
         decimals: baseDecResult.decimals,
         allowZero: true
       });
-      const buyRouter = resolveVerifiedDexRouter(chainId, buyDexName);
-      const sellRouter = resolveVerifiedDexRouter(chainId, sellDexName);
+      const buyRouter = resolveConfiguredDexRouter(chainId, buyDexName);
+      const sellRouter = resolveConfiguredDexRouter(chainId, sellDexName);
       const routersValid = buyRouter.verified && sellRouter.verified;
       const buyPoolAddress = extractPoolAddress(rawItem.buyPairAddress);
       const sellPoolAddress = extractPoolAddress(rawItem.sellPairAddress);
@@ -97039,8 +96960,8 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const borrowTokens = borrowParsed.tokenAmount;
     const buyDexName = body.buyDex || "Uniswap V3";
     const sellDexName = body.sellDex || "SushiSwap";
-    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDexName);
-    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDexName);
+    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
+    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
     const routersValid = buyRouter.verified && sellRouter.verified;
     const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
     const sellPoolAddress = extractPoolAddress(body.sellPairAddress);

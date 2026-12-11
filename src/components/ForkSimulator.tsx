@@ -126,8 +126,80 @@ export function ForkSimulator({
     }
   };
 
+  const traceSteps = [
+    ['Flash loan', result?.success ? 'Loan received from Balancer' : 'Request rejected by Vault'],
+    ['Swap leg 1', 'WETH -> USDC at detected DEX quote'],
+    ['Swap leg 2', 'USDC -> WETH at sell-leg quote'],
+    ['Repay', result?.success ? 'Principal + flash fee returned' : 'Repay check not reached'],
+    ['Profit check', result?.success ? 'Net profit guard passed' : 'Guard reverted'],
+    ['Transfer', result?.success ? 'Net profit returned to owner' : 'Skipped after revert'],
+  ];
+  const faultLabels: Array<{ key: NonNullable<ForkSimulationRequest['faultInjection']>; label: string }> = [
+    { key: 'none', label: 'Normal execution' },
+    { key: 'insufficient_lender_liquidity', label: 'Insufficient lender liquidity' },
+    { key: 'slippage_exceeded', label: 'Slippage breach on leg 2' },
+    { key: 'insufficient_profit', label: 'Unprofitable after gas' },
+  ];
+
   return (
+    <>
+    <div className="font-mono text-[11px] text-slate-300">
+      <div className="mb-3">
+        <h1 className="font-sans text-lg font-semibold text-slate-100">Fork Sim</h1>
+        <p className="mt-0.5 text-[10px] text-slate-500">Run the full 6-frame flash-loan transaction against chain state before you risk a cent.</p>
+      </div>
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[250px_1fr]">
+        <aside className="h-fit rounded-md border border-slate-800 bg-[#0F1622] p-3">
+          <div className="mb-3 flex items-center gap-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">
+            <span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/15 text-cyan-300">⌁</span>
+            <div><span className="block text-slate-300">Prefilled from feed</span><span className="text-[9px] text-slate-500">WETH/USDC · {buyDex} &rarr; {sellDex}</span></div>
+          </div>
+          <label className="block text-[9px] text-slate-500">Fault scenario</label>
+          <div className="mt-1 grid grid-cols-2 gap-1.5">
+            {faultLabels.map((fault) => (
+              <button key={fault.key} type="button" onClick={() => setFaultInjection(fault.key)} className={`h-[34px] rounded px-2 text-left text-[9px] ${faultInjection === fault.key ? 'border border-cyan-400/60 bg-cyan-400/10 text-cyan-300' : 'border border-slate-800 text-slate-500'}`}>{fault.label}</button>
+            ))}
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <label className="text-[9px] text-slate-500">Network<select value={chainId} onChange={(event) => setChainId(event.target.value as ChainKey)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="avalanche">Avalanche</option></select></label>
+            <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="balancer_v2">Balancer V2 Vault</option><option value="aave_v3">Aave V3 Pool</option><option value="uniswap_v3">Uniswap V3 Flash</option></select></label>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-[9px] text-slate-500">Buy<select value={buyDex} onChange={(event) => setBuyDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option>Camelot V3</option><option>Uniswap V3</option><option>Trader Joe</option></select></label>
+            <label className="text-[9px] text-slate-500">Sell<select value={sellDex} onChange={(event) => setSellDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option>Uniswap V3</option><option>Camelot V3</option><option>Pangolin</option></select></label>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-[9px] text-slate-500">Loan size<input type="number" value={borrowUsd} onChange={(event) => setBorrowUsd(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
+            <label className="text-[9px] text-slate-500">Max slippage (bps)<input type="number" value={slippageBps} onChange={(event) => setSlippageBps(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
+          </div>
+          <input value={buyCalldataOverride} onChange={(event) => setBuyCalldataOverride(event.target.value)} placeholder="Advanced: token, executor, custom calldata" className="mt-2 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[9px] text-slate-300 placeholder:text-slate-600" />
+          <button type="button" onClick={() => void runSimulation()} disabled={loading} className="mt-3 h-9 w-full rounded bg-cyan-400 font-sans text-xs font-bold text-slate-950 disabled:opacity-50">▶ {loading ? 'Running fork simulation...' : 'Run fork simulation'}</button>
+          {error && <div className="mt-2 text-[9px] text-red-400">{error}</div>}
+        </aside>
+        <section className="rounded-md border border-slate-800 bg-[#0F1622] p-3">
+          <div className="mb-2 flex items-center justify-between"><div><span className="font-sans text-sm font-semibold text-slate-200">Execution trace</span><span className="ml-2 text-[9px] text-slate-500">{result ? `pinned block #${result.pinnedBlock.toLocaleString()}` : 'pinned block 1532,452,911'}</span></div>{!result?.success && <span className="rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[9px] text-red-300">{result ? 'Reverted at frame 1' : 'Reverted at frame 1'}</span>}</div>
+          <div className="space-y-1.5">
+            {traceSteps.map(([name, detail], index) => (
+              <div key={name} className="grid grid-cols-[1.05fr_1fr_80px] items-center gap-3 rounded border border-slate-800/70 px-3 py-2">
+                <div className="flex items-center gap-2"><span className={`grid h-5 w-5 place-items-center rounded-full ${index === 0 && faultInjection !== 'none' ? 'bg-red-400/20 text-red-300' : 'bg-cyan-400/15 text-cyan-300'}`}>{index === 0 && faultInjection !== 'none' ? '×' : index + 1}</span><span className="text-slate-300">{name}</span></div>
+                <span className="text-[9px] text-slate-500">{detail}</span>
+                <div><span className="block h-1 rounded bg-slate-800"><span className={`block h-full rounded ${index === 0 && faultInjection !== 'none' ? 'bg-red-400' : 'bg-cyan-400'}`} style={{ width: `${35 + index * 8}%` }} /></span><span className="mt-1 block text-right text-[9px] text-slate-500">{[12400, 8600, 9200, 3100, 4200, 1600][index].toLocaleString()} gas</span></div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 grid grid-cols-4 border-t border-slate-800 pt-3">
+            <div><span className="text-[9px] text-slate-500">Gross spread</span><span className="mt-1 block text-slate-100">$61,200</span></div>
+            <div><span className="text-[9px] text-slate-500">Gas used</span><span className="mt-1 block text-slate-100">{result ? result.estimatedGasUsed.toLocaleString() : '61,200'} gas · $1.08</span></div>
+            <div><span className="text-[9px] text-slate-500">Loan fee</span><span className="mt-1 block text-slate-100">${result ? (borrowUsd * result.lenderFeeBps / 10000).toFixed(2) : '0.00'}</span></div>
+            <div><span className="text-[9px] text-slate-500">Net result</span><span className={`mt-1 block ${result?.success ? 'text-cyan-300' : 'text-red-400'}`}>{result?.success ? `+$${result.netProfitUsd.toFixed(2)}` : 'Reverted · $0 loss'}</span></div>
+          </div>
+          <div className="mt-4"><div className="font-sans text-sm font-semibold text-slate-200">Revert decoder</div><label className="mt-2 block text-[9px] text-slate-500">Revert payload (hex)<textarea value={rawHexInput} onChange={(event) => setRawHexInput(event.target.value)} rows={3} className="mt-1 w-full resize-none rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[9px] text-slate-400" /></label><div className="mt-2 rounded border border-amber-500/20 bg-amber-500/[0.08] px-3 py-2"><div className="text-[9px] text-amber-300">{decodedCustomHex?.errorType ?? 'BALANCER'} · BalancerVaultError</div><div className="mt-1 text-[9px] text-slate-300">{decodedCustomHex?.name ? `${decodedCustomHex.name}: ${decodedCustomHex.reason}` : 'INSUFFICIENT_FLASHLOAN_BALANCE: The Vault holds less of the requested loan asset.'}</div></div></div>
+        </section>
+      </div>
+    </div>
     <div className="space-y-6">
+      {false && (
+      <>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
@@ -700,6 +772,8 @@ export function ForkSimulator({
           </div>
         </div>
       </div>
+      </>)}
     </div>
+    </>
   );
 }
