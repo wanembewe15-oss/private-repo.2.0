@@ -91,6 +91,10 @@ import {
   formatDexName,
   getDexFeeBps,
 } from './src/lib/economics.ts';
+import {
+  calculateBacktestCostAdjustments,
+  normalizeBacktestCostModel,
+} from './src/utils/backtestCostModel.ts';
 import type {
   ArbitrageOpportunity,
   BacktestEquityPoint,
@@ -3948,6 +3952,12 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
     const rawMaxSlippage = parseOptionalFiniteNumber(body.maxSlippageBps, 25);
     const rawGasCeiling = parseOptionalFiniteNumber(body.gasCeilingGwei, 35);
     const rawLatency = parseOptionalFiniteNumber(body.executionLatencyMs, 180);
+    const costModel = normalizeBacktestCostModel(body.costModel);
+
+    if (!costModel) {
+      res.status(400).json({ error: 'Invalid backtest cost model parameters.' });
+      return;
+    }
 
     if (
       !Number.isFinite(rawMaxBorrow) ||
@@ -4075,6 +4085,17 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
           (chainTele?.estFlashSwapGasUsd ?? 0.6) * (windowGasGwei / Math.max(measuredGasGwei, 0.001))
         ).toFixed(2)
       );
+      const priorityFeeShare =
+        chainTele && chainTele.totalGasGwei > 0
+          ? chainTele.priorityFeeGwei / chainTele.totalGasGwei
+          : 0.2;
+      const costAdjustments = calculateBacktestCostAdjustments({
+        grossUsd: (maxBorrowUsd * grossSpreadBps) / 10_000,
+        gasUsd,
+        maxBorrowUsd,
+        priorityFeeShare,
+        costModel,
+      });
 
       const flashFeeUsd = Number(
         ((maxBorrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000).toFixed(2)
@@ -4083,7 +4104,18 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
       const simulatedSlippageBps = Math.min(maxSlippageBps + 12, 7 + absReturnPct * 420);
       const slippageUsd = Number(((maxBorrowUsd * simulatedSlippageBps) / 10_000).toFixed(2));
       const grossUsd = (maxBorrowUsd * grossSpreadBps) / 10_000;
-      const netProfitUsd = Number((grossUsd - flashFeeUsd - dexFeeUsd - slippageUsd - gasUsd).toFixed(2));
+      const netProfitUsd = Number(
+        (
+          grossUsd -
+          flashFeeUsd -
+          dexFeeUsd -
+          slippageUsd -
+          costAdjustments.adjustedGasUsd -
+          costAdjustments.failedTxGasUsd -
+          costAdjustments.competitionCostUsd -
+          costAdjustments.latencyDriftUsd
+        ).toFixed(2)
+      );
 
       // Latency race probability: higher execution latency misses fast MEV windows
       const raceThresholdMs = chainId === 'ethereum' ? 650 : 280;
@@ -4091,7 +4123,7 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
 
       let outcome: BacktestTradeRecord['outcome'] = 'filled';
       let realizedNet = netProfitUsd;
-      let realizedGas = gasUsd;
+      let realizedGas = costAdjustments.adjustedGasUsd;
 
       if (windowGasGwei > gasCeilingGwei) {
         outcome = 'skipped_gas';
@@ -4105,10 +4137,10 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
         realizedGas = 0;
       } else if (simulatedSlippageBps > maxSlippageBps) {
         outcome = 'reverted_slippage';
-        realizedNet = Number((-gasUsd).toFixed(2));
-        totalLossesUsd += gasUsd;
+        realizedNet = Number((-costAdjustments.adjustedGasUsd).toFixed(2));
+        totalLossesUsd += costAdjustments.adjustedGasUsd;
         cumulativeNetUsd += realizedNet;
-        cumulativeGasUsd += gasUsd;
+        cumulativeGasUsd += costAdjustments.adjustedGasUsd;
       } else if (netProfitUsd >= minNetProfitUsd) {
         outcome = 'filled';
         filledTrades++;
@@ -4116,7 +4148,8 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
         totalWinsUsd += netProfitUsd;
         cumulativeNetUsd += netProfitUsd;
         cumulativeGrossUsd += grossUsd;
-        cumulativeGasUsd += gasUsd;
+        realizedGas += costAdjustments.failedTxGasUsd;
+        cumulativeGasUsd += realizedGas;
         cumulativeFlashFeesUsd += flashFeeUsd;
       } else {
         outcome = 'skipped_gas';
@@ -4199,6 +4232,7 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
         gasCeilingGwei,
         executionLatencyMs,
         flashLoanProvider,
+        costModel,
       },
       dataSource,
       totalNetProfitUsd: Number(cumulativeNetUsd.toFixed(2)),

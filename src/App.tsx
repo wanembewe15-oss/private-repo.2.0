@@ -2133,7 +2133,9 @@ export default function App() {
             chains={chains}
             dryRunLedger={dryRunLedger}
             executorAddress={defaultExecutorAddress}
-            getExecutorAddress={(chainId) => getExecutorAddress(chainId)}
+            getExecutorAddress={getExecutorAddress}
+            isLiveMode={effectiveLiveMode}
+            emergencyPaused={emergencyPaused}
             onDisconnect={() => {
               void disconnectActiveWallet();
               handleWalletDisconnected();

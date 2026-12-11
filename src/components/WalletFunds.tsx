@@ -1,8 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, ExternalLink, RefreshCw, Wallet } from 'lucide-react';
-import type { ChainTelemetry, DryRunLedgerSummary, RealtimeWalletBalance } from '../types/arbitrage.ts';
+import type {
+  ChainTelemetry,
+  DryRunLedgerSummary,
+  ExecutorBalancesReport,
+  RealtimeWalletBalance,
+} from '../types/arbitrage.ts';
 import type { WalletState } from '../utils/wallet.ts';
 import { sweepExecutorProfit } from '../utils/wallet.ts';
+import { readApiJson } from '../lib/apiResponse.ts';
+import { evaluateAutoSweep } from '../utils/autoSweepRule.ts';
 
 interface Props {
   wallet: WalletState;
@@ -11,6 +18,8 @@ interface Props {
   dryRunLedger: DryRunLedgerSummary;
   executorAddress: string;
   getExecutorAddress: (chainId: 'ethereum' | 'arbitrum' | 'base') => string;
+  isLiveMode: boolean;
+  emergencyPaused: boolean;
   onDisconnect: () => void;
   onConnect: () => void;
 }
@@ -22,6 +31,8 @@ export function WalletFunds({
   dryRunLedger,
   executorAddress,
   getExecutorAddress,
+  isLiveMode,
+  emergencyPaused,
   onDisconnect,
   onConnect,
 }: Props) {
@@ -32,6 +43,14 @@ export function WalletFunds({
   const [reviewing, setReviewing] = useState(false);
   const [reviewed, setReviewed] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [autoSweepEnabled, setAutoSweepEnabled] = useState(false);
+  const [autoSweepThresholdUsd, setAutoSweepThresholdUsd] = useState(250);
+  const [autoSweepAsset, setAutoSweepAsset] = useState<'ETH' | 'USDC'>('ETH');
+  const [executorBalanceReport, setExecutorBalanceReport] = useState<ExecutorBalancesReport | null>(null);
+  const [executorBalanceLoading, setExecutorBalanceLoading] = useState(false);
+  const [executorBalanceError, setExecutorBalanceError] = useState<string | null>(null);
+  const [autoSweepBusy, setAutoSweepBusy] = useState(false);
+  const [autoSweepMessage, setAutoSweepMessage] = useState<string | null>(null);
 
   const address = wallet.address ?? '0x2aaF3c91d27fB4';
   const displayAddress = wallet.address
@@ -40,6 +59,49 @@ export function WalletFunds({
   const allowlistedAddress = wallet.address
     ? `${wallet.address.slice(0, 6)}…${wallet.address.slice(-4)}`
     : '0x2aaF…7fB4';
+  const executorAddressForSelectedChain = getExecutorAddress(selectedChain);
+
+  const refreshExecutorBalance = useCallback(async () => {
+    if (sampleMode) return;
+    if (!/^0x[0-9a-fA-F]{40}$/.test(executorAddressForSelectedChain)) {
+      setExecutorBalanceReport(null);
+      setExecutorBalanceError('A valid executor address is not configured for this chain.');
+      return;
+    }
+
+    setExecutorBalanceLoading(true);
+    setExecutorBalanceError(null);
+    try {
+      const query = new URLSearchParams({
+        chainId: selectedChain,
+        address: executorAddressForSelectedChain,
+      });
+      const response = await fetch(`/api/executor/balances?${query.toString()}`);
+      const report = await readApiJson<ExecutorBalancesReport>(response, '/api/executor/balances');
+      setExecutorBalanceReport(report);
+    } catch (error) {
+      setExecutorBalanceReport(null);
+      setExecutorBalanceError(
+        error instanceof Error ? error.message : 'Failed to refresh executor balance'
+      );
+    } finally {
+      setExecutorBalanceLoading(false);
+    }
+  }, [executorAddressForSelectedChain, sampleMode, selectedChain]);
+
+  useEffect(() => {
+    if (sampleMode) {
+      setExecutorBalanceReport(null);
+      setExecutorBalanceError(null);
+      return;
+    }
+
+    void refreshExecutorBalance();
+    const intervalId = window.setInterval(() => {
+      void refreshExecutorBalance();
+    }, 30_000);
+    return () => window.clearInterval(intervalId);
+  }, [refreshExecutorBalance, sampleMode]);
 
   const chainRows = useMemo(() => [
     { chain: 'Ethereum', native: '0.0412 ETH', usdc: '125.00', profit: '$507.20', value: '$588.96' },
@@ -87,7 +149,141 @@ export function WalletFunds({
     }
   };
 
+  const selectedChainTelemetry = chains.find((chain) => chain.chainId === selectedChain);
+  const isExecutorReportCurrent = Boolean(
+    executorBalanceReport &&
+      executorBalanceReport.chainId === selectedChain &&
+      executorBalanceReport.executorAddress.toLowerCase() ===
+        executorAddressForSelectedChain.toLowerCase() &&
+      Date.now() - executorBalanceReport.updatedAt < 60_000
+  );
+  const currentExecutorBalanceReport = isExecutorReportCurrent ? executorBalanceReport : null;
+  const nativePriceUsd = selectedChainTelemetry?.nativePriceUsd ?? 0;
+  const estimatedSweepGasUsd =
+    selectedChainTelemetry &&
+    Number.isFinite(selectedChainTelemetry.totalGasGwei) &&
+    selectedChainTelemetry.totalGasGwei > 0 &&
+    nativePriceUsd > 0
+      ? (95_000 * selectedChainTelemetry.totalGasGwei * 1e-9 * nativePriceUsd)
+      : Number.POSITIVE_INFINITY;
+  const sampleExecutorProfitUsd =
+    selectedChain === 'ethereum' ? 507.2 : selectedChain === 'arbitrum' ? 210.35 : 0;
+  const usdcExecutorBalance =
+    currentExecutorBalanceReport?.tokens.find((token) => token.symbol.toUpperCase() === 'USDC') ?? null;
+  const executorBalanceUsd = sampleMode
+    ? autoSweepAsset === 'ETH'
+      ? sampleExecutorProfitUsd
+      : Math.min(sampleExecutorProfitUsd, 125)
+    : autoSweepAsset === 'ETH'
+      ? currentExecutorBalanceReport?.nativeBalanceUsd ?? 0
+      : usdcExecutorBalance?.usdValue ?? 0;
+  const executorBalanceNative = sampleMode
+    ? autoSweepAsset === 'ETH'
+      ? sampleExecutorProfitUsd / (nativePriceUsd > 0 ? nativePriceUsd : 3180)
+      : Math.min(sampleExecutorProfitUsd, 125)
+    : autoSweepAsset === 'ETH'
+      ? currentExecutorBalanceReport?.nativeBalance ?? 0
+      : usdcExecutorBalance?.balanceNum ?? 0;
+  const sweepEvaluation = evaluateAutoSweep({
+    enabled: autoSweepEnabled,
+    asset: autoSweepAsset,
+    executorBalanceUsd,
+    executorBalanceNative,
+    minThresholdUsd: autoSweepThresholdUsd,
+    estimatedSweepGasUsd,
+    isLiveMode,
+    emergencyPaused,
+  });
+  const previewEvaluation = sampleMode
+    ? evaluateAutoSweep({
+        enabled: true,
+        asset: autoSweepAsset,
+        executorBalanceUsd,
+        executorBalanceNative,
+        minThresholdUsd: autoSweepThresholdUsd,
+        estimatedSweepGasUsd,
+        isLiveMode: true,
+        emergencyPaused: false,
+      })
+    : null;
+  const hasLiveExecutor = Boolean(
+    currentExecutorBalanceReport?.isValidFormat &&
+      currentExecutorBalanceReport.hasCode &&
+      !currentExecutorBalanceReport.isBurnOrZero
+  );
+  const canQueueSweep =
+    sweepEvaluation.shouldTrigger &&
+    !sampleMode &&
+    hasLiveExecutor &&
+    wallet.connected &&
+    Boolean(wallet.address);
+
+  const queueAutoSweep = async () => {
+    const reevaluated = evaluateAutoSweep({
+      enabled: autoSweepEnabled,
+      asset: autoSweepAsset,
+      executorBalanceUsd,
+      executorBalanceNative,
+      minThresholdUsd: autoSweepThresholdUsd,
+      estimatedSweepGasUsd,
+      isLiveMode,
+      emergencyPaused,
+    });
+    if (!reevaluated.shouldTrigger || !canQueueSweep || !wallet.address) {
+      setAutoSweepMessage(
+        emergencyPaused
+          ? 'Sweep blocked by the kill switch.'
+          : !isLiveMode
+            ? 'Switch to live mode to submit a real sweep.'
+            : sampleMode
+              ? 'Sample balances are preview-only.'
+              : !hasLiveExecutor
+                ? 'A deployed executor contract is required.'
+                : reevaluated.reason
+      );
+      return;
+    }
+
+    setAutoSweepBusy(true);
+    setAutoSweepMessage(null);
+    try {
+      const chainIdNum = selectedChain === 'ethereum' ? 1 : selectedChain === 'arbitrum' ? 42161 : 8453;
+      const usdcAddresses: Record<typeof selectedChain, string> = {
+        ethereum: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+        arbitrum: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+        base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bDa02913',
+      };
+      const receipt = await sweepExecutorProfit({
+        chainId: selectedChain,
+        chainIdNum,
+        executorAddress: executorAddressForSelectedChain,
+        recipientAddress: wallet.address,
+        kind: autoSweepAsset === 'ETH' ? 'native' : 'token',
+        tokenAddress: autoSweepAsset === 'USDC' ? usdcAddresses[selectedChain] : undefined,
+        assetSymbol: autoSweepAsset,
+        dryRunOnly: false,
+      });
+      setAutoSweepMessage(receipt.detail);
+      if (receipt.status === 'confirmed') {
+        await refreshExecutorBalance();
+      }
+    } catch (error) {
+      setAutoSweepMessage(error instanceof Error ? error.message : 'Sweep transaction failed');
+    } finally {
+      setAutoSweepBusy(false);
+    }
+  };
+
   const dryRunPnl = dryRunLedger.netPnlUsd || 650.20;
+  const autoSweepStatus = emergencyPaused
+    ? 'Paused by Kill switch'
+    : sampleMode || !isLiveMode
+      ? 'Simulated preview'
+      : !autoSweepEnabled
+        ? 'Disabled'
+        : hasLiveExecutor
+          ? 'Armed · Monitoring executor'
+          : 'Executor unavailable';
 
   return (
     <div className="font-mono text-[11px] text-slate-300">
@@ -131,7 +327,7 @@ export function WalletFunds({
           <section className="rounded-md border border-slate-800 bg-[#0F1622]">
             <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
               <div><span className="font-sans text-xs font-semibold text-slate-200">Balances by chain</span><span className="ml-2 text-[9px] text-slate-500">wallet + executor</span></div>
-              <button type="button" className="flex items-center gap-1 text-[9px] text-slate-500"><RefreshCw className="h-3 w-3" />Refresh</button>
+              <button type="button" onClick={() => void refreshExecutorBalance()} disabled={executorBalanceLoading || sampleMode} className="flex items-center gap-1 text-[9px] text-slate-500 disabled:opacity-40"><RefreshCw className={`h-3 w-3 ${executorBalanceLoading ? 'animate-spin' : ''}`} />Refresh</button>
             </div>
             <div className="grid grid-cols-[1.2fr_1fr_1fr_1.2fr_.7fr] px-3 py-2 text-[8px] text-slate-600">
               <span>CHAIN</span><span>WALLET NATIVE</span><span>WALLET USDC</span><span>EXECUTOR PROFIT</span><span>VALUE</span>
@@ -209,6 +405,98 @@ export function WalletFunds({
             <div className="flex justify-between text-[8px] text-slate-600"><span>Deposit · Ethereum</span><span>+0.1598 ETH</span></div>
             <div className="mt-1 flex justify-between text-[8px] text-slate-600"><span>Withdrawal · Arbitrum</span><span>-0.0500 ETH</span></div>
           </div>
+
+          <section className="mt-3 border-t border-slate-800 pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-sans text-[10px] font-semibold text-slate-200">Auto-sweep rules</span>
+              <span className={`rounded border px-1.5 py-0.5 text-[8px] ${
+                emergencyPaused
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                  : autoSweepStatus === 'Armed · Monitoring executor'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+              }`}>{autoSweepStatus}</span>
+            </div>
+            <label className="mt-2 flex items-center justify-between gap-2 text-[9px] text-slate-400">
+              <span>Auto-sweep enabled</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoSweepEnabled}
+                onClick={() => setAutoSweepEnabled((enabled) => !enabled)}
+                className={`h-4 w-8 rounded-full p-0.5 ${autoSweepEnabled ? 'bg-cyan-400' : 'bg-slate-700'}`}
+              >
+                <span className={`block h-3 w-3 rounded-full bg-white transition ${autoSweepEnabled ? 'translate-x-4' : ''}`} />
+              </button>
+            </label>
+            <div className="mt-2 grid grid-cols-[1fr_auto] gap-2">
+              <label className="text-[8px] text-slate-500">
+                Sweep when profit ≥ $
+                <input
+                  type="number"
+                  min="0"
+                  value={autoSweepThresholdUsd}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    if (Number.isFinite(value) && value >= 0) setAutoSweepThresholdUsd(value);
+                  }}
+                  className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+                />
+              </label>
+              <label className="text-[8px] text-slate-500">
+                Asset
+                <select
+                  value={autoSweepAsset}
+                  onChange={(event) => {
+                    if (event.target.value === 'ETH' || event.target.value === 'USDC') {
+                      setAutoSweepAsset(event.target.value);
+                    }
+                  }}
+                  className="mt-1 block rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+                >
+                  <option value="ETH">ETH</option>
+                  <option value="USDC">USDC</option>
+                </select>
+              </label>
+            </div>
+            <div className="mt-2 text-[8px] text-slate-500">Skips sweep if gas &gt; 5% of profit · Est. gas ${Number.isFinite(estimatedSweepGasUsd) ? estimatedSweepGasUsd.toFixed(2) : '—'}</div>
+            <div className="mt-1 flex justify-between text-[8px] text-slate-500">
+              <span>{sampleMode ? 'Sample executor profit' : 'Executor profit'}</span>
+              <span>{executorBalanceUsd.toFixed(2)} USD · {executorBalanceNative.toFixed(5)} {autoSweepAsset}</span>
+            </div>
+            <div className="mt-1 flex justify-between text-[8px] text-slate-500">
+              <span>Estimated net after gas</span>
+              <span>${sweepEvaluation.estimatedNetAfterGasUsd.toFixed(2)}</span>
+            </div>
+            {!sampleMode && executorBalanceError && <p role="alert" className="mt-1 text-[8px] text-rose-300">{executorBalanceError}</p>}
+            {!sampleMode && currentExecutorBalanceReport && !currentExecutorBalanceReport.hasCode && (
+              <p className="mt-1 text-[8px] text-amber-300">No deployed executor contract found at this address.</p>
+            )}
+            {autoSweepMessage && <p role="status" className="mt-1 break-words text-[8px] text-slate-400">{autoSweepMessage}</p>}
+            {sampleMode && previewEvaluation?.shouldTrigger && (
+              <p className="mt-1 text-[8px] text-amber-300">Preview meets the rule; sample funds cannot be swept.</p>
+            )}
+            <button
+              type="button"
+              onClick={() => void queueAutoSweep()}
+              disabled={!canQueueSweep || autoSweepBusy}
+              className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans text-[10px] font-bold text-slate-950 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {autoSweepBusy
+                ? 'Submitting sweep...'
+                : emergencyPaused
+                  ? 'Paused by Kill switch'
+                  : sampleMode || !isLiveMode
+                    ? 'Simulated preview · no transaction'
+                    : !wallet.connected
+                      ? 'Connect wallet to sweep'
+                      : !hasLiveExecutor
+                        ? 'Executor unavailable'
+                    : !sweepEvaluation.shouldTrigger
+                      ? 'Queue sweep now · threshold not met'
+                      : `Queue sweep now · ${autoSweepAsset === 'ETH' ? 'sweepETH' : 'sweepToken'}`}
+            </button>
+          </section>
         </aside>
       </div>
     </div>

@@ -430,6 +430,13 @@ export type BacktestStrategyType =
   | 'stablecoin_depeg'
   | 'liquidation_backrun';
 
+export interface BacktestCostModel {
+  failedTxGasPct: number;
+  competitionRatePct: number;
+  latencyDriftBps: number;
+  peakPriorityFeeMultiplier: number;
+}
+
 export interface BacktestRequest {
   chains: ChainKey[];
   pair: string;
@@ -441,6 +448,7 @@ export interface BacktestRequest {
   gasCeilingGwei: number;
   executionLatencyMs: number;
   flashLoanProvider: FlashLoanProviderKey;
+  costModel?: BacktestCostModel;
 }
 
 export interface BacktestEquityPoint {

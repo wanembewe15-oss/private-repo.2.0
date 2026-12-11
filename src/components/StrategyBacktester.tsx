@@ -3,6 +3,7 @@ import { Download, Play } from 'lucide-react';
 import type {
   BacktestRequest,
   BacktestResult,
+  BacktestCostModel,
   BacktestStrategyType,
   BacktestTradeRecord,
   ChainKey,
@@ -14,6 +15,7 @@ import { formatZambiaShortDate } from '../lib/timezone.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
 import { summarizeBottleneckStats } from '../utils/bottleneckTagger.ts';
+import { DEFAULT_BACKTEST_COST_MODEL } from '../utils/backtestCostModel.ts';
 
 interface StrategyBacktesterProps {
   initialConfig: Partial<BacktestRequest> | null;
@@ -57,7 +59,8 @@ export function StrategyBacktester({
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | BacktestTradeRecord['outcome']>('all');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [costs, setCosts] = useState([true, true, true, true]);
-  const [empiricalCostRates, setEmpiricalCostRates] = useState<number[] | null>(null);
+  const [costModel, setCostModel] = useState<BacktestCostModel>(DEFAULT_BACKTEST_COST_MODEL);
+  const [empiricalRatesApplied, setEmpiricalRatesApplied] = useState(false);
 
   const empiricalStats = useMemo(() => summarizeBottleneckStats(executions), [executions]);
   const empiricalFailureRate = useMemo(() => {
@@ -74,14 +77,63 @@ export function StrategyBacktester({
       : 0;
   }, [executions, dryRunLedger.dryRunCount, dryRunLedger.revertedCount]);
 
+  const empiricalLatencyDriftBps = useMemo(() => {
+    const observations = executions.flatMap((trade) => {
+      if (
+        trade.borrowUsd <= 0 ||
+        typeof trade.expectedSlippageUsd !== 'number' ||
+        typeof trade.actualSlippageUsd !== 'number'
+      ) {
+        return [];
+      }
+      return [Math.max(0, ((trade.actualSlippageUsd - trade.expectedSlippageUsd) / trade.borrowUsd) * 10_000)];
+    });
+    return observations.length > 0
+      ? Number((observations.reduce((total, value) => total + value, 0) / observations.length).toFixed(2))
+      : DEFAULT_BACKTEST_COST_MODEL.latencyDriftBps;
+  }, [executions]);
+
+  const empiricalPriorityFeeMultiplier = useMemo(() => {
+    const observations = executions.flatMap((trade) =>
+      typeof trade.estimatedGasUsd === 'number' &&
+      trade.estimatedGasUsd > 0 &&
+      typeof trade.gasPaidUsd === 'number' &&
+      trade.gasPaidUsd > 0
+        ? [trade.gasPaidUsd / trade.estimatedGasUsd]
+        : []
+    );
+    return observations.length > 0
+      ? Math.min(
+          10,
+          Math.max(
+            1,
+            Number((observations.reduce((total, value) => total + value, 0) / observations.length).toFixed(2))
+          )
+        )
+      : DEFAULT_BACKTEST_COST_MODEL.peakPriorityFeeMultiplier;
+  }, [executions]);
+
   const applyEmpiricalRates = () => {
-    setEmpiricalCostRates([
-      empiricalFailureRate,
-      empiricalStats.frontrunRatePct,
-      empiricalStats.slippageRatePct,
-      empiricalStats.gasSpikeRatePct,
-    ]);
+    setCostModel({
+      failedTxGasPct: empiricalFailureRate,
+      competitionRatePct: empiricalStats.frontrunRatePct,
+      latencyDriftBps: empiricalLatencyDriftBps,
+      peakPriorityFeeMultiplier: empiricalPriorityFeeMultiplier,
+    });
     setCosts([true, true, true, true]);
+    setEmpiricalRatesApplied(true);
+  };
+
+  const updateCostModel = <K extends keyof BacktestCostModel>(key: K, value: number) => {
+    setCostModel((current) => ({ ...current, [key]: value }));
+    setEmpiricalRatesApplied(false);
+  };
+
+  const activeCostModel: BacktestCostModel = {
+    failedTxGasPct: costs[0] ? costModel.failedTxGasPct : 0,
+    competitionRatePct: costs[1] ? costModel.competitionRatePct : 0,
+    latencyDriftBps: costs[2] ? costModel.latencyDriftBps : 0,
+    peakPriorityFeeMultiplier: costs[3] ? costModel.peakPriorityFeeMultiplier : 1,
   };
 
   useEffect(() => {
@@ -122,6 +174,7 @@ export function StrategyBacktester({
           gasCeilingGwei,
           executionLatencyMs,
           flashLoanProvider,
+          costModel: activeCostModel,
         }),
       });
       if (res.status === 401) {
@@ -233,16 +286,26 @@ export function StrategyBacktester({
   const winRate = result?.winRatePct ?? 79.3;
   const maxDrawdown = result?.maxDrawdownPct ?? 0;
   const gasSpent = result?.totalGasSpentUsd ?? 1.10;
-  const costLabels = ['Failed-transaction gas', 'Competition from other bots', 'Latency price drift', 'Priority fees at peak'];
+  const costFields: Array<{
+    label: string;
+    key: keyof BacktestCostModel;
+    min: number;
+    max: number;
+    step: number;
+    unit: string;
+  }> = [
+    { label: 'Failed-transaction gas', key: 'failedTxGasPct', min: 0, max: 100, step: 0.1, unit: '%' },
+    { label: 'Competition from other bots', key: 'competitionRatePct', min: 0, max: 100, step: 0.1, unit: '%' },
+    { label: 'Latency price drift', key: 'latencyDriftBps', min: 0, max: 1000, step: 0.1, unit: 'bps' },
+    { label: 'Priority fees at peak', key: 'peakPriorityFeeMultiplier', min: 1, max: 10, step: 0.1, unit: '×' },
+  ];
   const empiricalSampleSize = empiricalStats.totalAnalyzed || dryRunLedger.dryRunCount;
-  const costDescriptions = empiricalCostRates
-    ? [
-        `Observed failed/reverted rate · ${empiricalCostRates[0].toFixed(2)}% · ${empiricalSampleSize} analyzed`,
-        `Observed Frontrun rate · ${empiricalCostRates[1].toFixed(2)}% · ${empiricalSampleSize} analyzed`,
-        `Observed Slippage rate · ${empiricalCostRates[2].toFixed(2)}% · ${empiricalSampleSize} analyzed`,
-        `Observed Gas spike rate · ${empiricalCostRates[3].toFixed(2)}% · ${empiricalSampleSize} analyzed`,
-      ]
-    : ['6.000 Gwei · 37 dry run failures', 'Modeled spread compression', '6.000 ms -> 0.6 bps expected', '1.5 Gwei · peak-hour boost'];
+  const costDescriptions = [
+    `${empiricalRatesApplied ? 'Observed' : 'Configured'} failure rate · ${costModel.failedTxGasPct.toFixed(2)}% · ${empiricalRatesApplied ? empiricalSampleSize : 'expected failed gas'}`,
+    `${empiricalRatesApplied ? 'Observed Frontrun' : 'Modeled spread compression'} · ${costModel.competitionRatePct.toFixed(2)}%`,
+    `${empiricalRatesApplied ? 'Observed slippage variance' : 'Expected latency drift'} · ${costModel.latencyDriftBps.toFixed(2)} bps`,
+    `${empiricalRatesApplied ? 'Observed gas/estimate' : 'Peak priority fee'} · ${costModel.peakPriorityFeeMultiplier.toFixed(2)}×`,
+  ];
 
   return (
     <>
@@ -269,9 +332,49 @@ export function StrategyBacktester({
             <label className="text-[9px] text-slate-500">Max slippage<input type="number" value={maxSlippageBps} onChange={(event) => setMaxSlippageBps(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
             <label className="text-[9px] text-slate-500">Gas ceiling<input type="number" value={gasCeilingGwei} onChange={(event) => setGasCeilingGwei(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
           </div>
-          <div className="mt-3 border-t border-slate-800 pt-2"><div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-sans text-xs font-semibold text-slate-200"><span>Cost model</span><div className="flex items-center gap-2"><span className="text-[9px] text-slate-500">{costs.filter(Boolean).length} costs on</span><button type="button" onClick={applyEmpiricalRates} className="rounded border border-cyan-400/30 px-2 py-1 text-[9px] font-medium text-cyan-300 hover:bg-cyan-400/10">Use empirical My Trades rates</button></div></div>{costLabels.map((label, index) => (
-            <div key={label} className="mb-2 flex items-start justify-between gap-2"><div><span className="block text-[10px] text-slate-300">{label}</span><span className="text-[8px] text-slate-600">{costDescriptions[index]}</span></div><button type="button" onClick={() => setCosts((current) => current.map((value, i) => i === index ? !value : value))} className={`mt-0.5 h-4 w-8 rounded-full p-0.5 ${costs[index] ? 'bg-cyan-400' : 'bg-slate-700'}`}><span className={`block h-3 w-3 rounded-full bg-white transition ${costs[index] ? 'translate-x-4' : ''}`} /></button></div>
-          ))}</div>
+          <div className="mt-3 border-t border-slate-800 pt-2">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-sans text-xs font-semibold text-slate-200">
+              <span>Cost model</span>
+              <div className="flex items-center gap-2">
+                <span className="text-[9px] text-slate-500">{costs.filter(Boolean).length} costs on</span>
+                <button type="button" onClick={applyEmpiricalRates} className="rounded border border-cyan-400/30 px-2 py-1 text-[9px] font-medium text-cyan-300 hover:bg-cyan-400/10">Use empirical My Trades rates</button>
+              </div>
+            </div>
+            {costFields.map((field, index) => (
+              <div key={field.key} className="mb-2 flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <label className="block text-[10px] text-slate-300">{field.label}</label>
+                  <div className="mt-1 flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={field.min}
+                      max={field.max}
+                      step={field.step}
+                      value={costModel[field.key]}
+                      onChange={(event) => {
+                        const value = Number(event.target.value);
+                        if (Number.isFinite(value) && value >= field.min && value <= field.max) {
+                          updateCostModel(field.key, value);
+                        }
+                      }}
+                      className="w-20 rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 text-[9px] text-slate-200"
+                    />
+                    <span className="text-[8px] text-slate-500">{field.unit}</span>
+                  </div>
+                  <span className="text-[8px] text-slate-600">{costDescriptions[index]}</span>
+                </div>
+                <button
+                  type="button"
+                  aria-label={`${field.label} ${costs[index] ? 'on' : 'off'}`}
+                  aria-pressed={costs[index]}
+                  onClick={() => setCosts((current) => current.map((value, i) => i === index ? !value : value))}
+                  className={`mt-0.5 h-4 w-8 rounded-full p-0.5 ${costs[index] ? 'bg-cyan-400' : 'bg-slate-700'}`}
+                >
+                  <span className={`block h-3 w-3 rounded-full bg-white transition ${costs[index] ? 'translate-x-4' : ''}`} />
+                </button>
+              </div>
+            ))}
+          </div>
         </aside>
         <section className="space-y-2.5">
           <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
