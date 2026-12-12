@@ -2155,7 +2155,26 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'lenders' && <LenderVerifier />}
+        {activeTab === 'lenders' && (
+          <LenderVerifier
+            onSimulateWithLender={({ chainId: cId, assetSymbol, assetAddress, assetPriceUsd, loanSizeTokens }) => {
+              const chainNumMap: Record<string, number> = { ethereum: 1, arbitrum: 42161, base: 8453, optimism: 10, polygon: 137, bsc: 56, avalanche: 43114 };
+              setForkSimPrefill({
+                chainId: cId,
+                chainIdNum: chainNumMap[cId] ?? 42161,
+                baseAsset: assetSymbol,
+                baseAssetAddress: assetAddress,
+                quoteAsset: "USDC",
+                optimalLoanUsd: Math.max(100, loanSizeTokens * (assetPriceUsd || 2500)),
+                assetPriceUsd: assetPriceUsd || null,
+                buyDex: cId === "base" ? "Aerodrome" : "Camelot V3",
+                sellDex: "Uniswap V3",
+                dataSource: "live_dex",
+              });
+              setActiveTab("fork_sim");
+            }}
+          />
+        )}
 
         {activeTab === 'fork_sim' && (
           <ForkSimulator

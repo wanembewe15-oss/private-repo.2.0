@@ -68,7 +68,16 @@ function LenderStatusText({ status }: { status: LiveLenderItem['status'] }) {
   }
 }
 
-export function LenderVerifier() {
+export interface LenderSimulatePayload {
+  chainId: ChainKey;
+  lender: "aave_v3" | "balancer_v2" | "uniswap_v3";
+  assetSymbol: string;
+  assetAddress: string;
+  assetPriceUsd: number;
+  loanSizeTokens: number;
+}
+
+export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?: (payload: LenderSimulatePayload) => void }) {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
   const [customAsset, setCustomAsset] = useState<string>('');
   const [customSymbol, setCustomSymbol] = useState<string>('');
@@ -76,6 +85,7 @@ export function LenderVerifier() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [loanSize, setLoanSize] = useState<number>(50);
+  const [selectedLender, setSelectedLender] = useState<"aave_v3" | "balancer_v2" | "uniswap_v3">("balancer_v2");
   const [verificationOpen, setVerificationOpen] = useState<boolean>(false);
 
   const explorerBase =
@@ -167,7 +177,11 @@ export function LenderVerifier() {
           {report.lenders.map((lender) => (
             <div
               key={lender.provider}
-              className={`bg-[#0F1622] border rounded-md p-3 flex flex-col justify-between space-y-3 ${lender.provider === 'balancer_v2' ? 'border-cyan-400/60' : 'border-slate-800'}`}
+              onClick={() => setSelectedLender(lender.provider as "aave_v3" | "balancer_v2" | "uniswap_v3")}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setSelectedLender(lender.provider as "aave_v3" | "balancer_v2" | "uniswap_v3"); }}
+              className={`bg-[#0F1622] border rounded-md p-3 flex flex-col justify-between space-y-3 cursor-pointer transition-colors ${selectedLender === lender.provider ? 'border-cyan-400 ring-1 ring-cyan-400/30' : 'border-slate-800 hover:border-slate-700'}`}
             >
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
@@ -176,7 +190,8 @@ export function LenderVerifier() {
                       <h3 className="text-sm font-sans font-semibold text-slate-100">
                         {lender.providerLabel}
                       </h3>
-                      {lender.provider === 'balancer_v2' && <span className="rounded border border-cyan-400/30 bg-cyan-400/10 px-1.5 py-0.5 text-[8px] text-cyan-300">BEST FOR {loanSize} WETH</span>}
+                      {selectedLender === lender.provider && <span className="rounded border border-cyan-400/40 bg-cyan-400/15 px-1.5 py-0.5 text-[8px] font-semibold text-cyan-300">SELECTED</span>}
+                      {lender.provider === 'balancer_v2' && <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[8px] text-slate-300">0 BPS FEE</span>}
                     </div>
                     <LenderStatusText status={lender.status} />
                   </div>
@@ -271,8 +286,27 @@ export function LenderVerifier() {
                 )}
               </div>
 
-              <div className="pt-2 border-t border-slate-800">
-                <button type="button" onClick={() => setVerificationOpen((open) => !open)} className="flex w-full items-center gap-1 text-[10px] text-slate-400">
+              <div className="pt-2 border-t border-slate-800 space-y-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const p = lender.provider as "aave_v3" | "balancer_v2" | "uniswap_v3";
+                    setSelectedLender(p);
+                    onSimulateWithLender?.({
+                      chainId,
+                      lender: p,
+                      assetSymbol: report.assetSymbol,
+                      assetAddress: report.assetAddress,
+                      assetPriceUsd: report.assetPriceUsd,
+                      loanSizeTokens: loanSize,
+                    });
+                  }}
+                  className={`w-full rounded px-2.5 py-1.5 text-[11px] font-sans font-semibold transition-colors cursor-pointer ${selectedLender === lender.provider ? "bg-cyan-400 text-slate-950 hover:bg-cyan-300" : "border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-cyan-400/50"}`}
+                >
+                  Simulate with {lender.providerLabel} →
+                </button>
+                <button type="button" onClick={(e) => { e.stopPropagation(); setVerificationOpen((open) => !open); }} className="flex w-full items-center gap-1 text-[10px] text-slate-400">
                   <ChevronDown className={`h-3 w-3 transition-transform ${verificationOpen ? 'rotate-180' : ''}`} />
                   <span>How this was verified</span>
                 </button>
