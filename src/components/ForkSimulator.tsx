@@ -306,16 +306,21 @@ export function ForkSimulator({
       tokenPriceUsd !== null &&
       tokenPriceUsd > 0 &&
       Number.isFinite(prefill.optimalLoanUsd) &&
-      prefill.optimalLoanUsd >= 0
+      prefill.optimalLoanUsd > 0
     ) {
       const loanAmount = Number((prefill.optimalLoanUsd / tokenPriceUsd).toFixed(4));
       setLoanAssetPriceUsd(tokenPriceUsd);
       setLoanAmountTokenInput(String(loanAmount));
       setBorrowUsd(loanAmount * tokenPriceUsd);
+    } else if (tokenPriceUsd !== null && tokenPriceUsd > 0) {
+      const fallbackAmount = DEFAULT_LOAN_TOKEN_AMOUNTS[symbol] ?? 1;
+      setLoanAssetPriceUsd(tokenPriceUsd);
+      setLoanAmountTokenInput(String(fallbackAmount));
+      setBorrowUsd(fallbackAmount * tokenPriceUsd);
     } else {
       setLoanAssetPriceUsd(null);
       setLoanAmountTokenInput('');
-      setBorrowUsd(prefill.optimalLoanUsd);
+      setBorrowUsd(prefill.optimalLoanUsd > 0 ? prefill.optimalLoanUsd : 1000);
     }
   }, [prefill]);
 
@@ -356,6 +361,14 @@ export function ForkSimulator({
     if (!isAuthenticated) {
       setError('Sign in with Google to run server-side fork simulations.');
       onRequestAuth?.();
+      return;
+    }
+    if (!Number.isFinite(borrowUsd) || borrowUsd <= 0) {
+      setError('Enter a loan amount greater than 0 before running Fork Sim.');
+      return;
+    }
+    if (!Number.isFinite(buyPriceUsd) || buyPriceUsd <= 0 || !Number.isFinite(sellPriceUsd) || sellPriceUsd <= 0) {
+      setError('Buy price and sell price must both be greater than $0.');
       return;
     }
     setLoading(true);
