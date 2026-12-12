@@ -106,6 +106,7 @@ import {
   refreshConnectedWalletState,
   restoreInjectedWalletSession,
   restoreWalletConnectSession,
+  switchWalletChain,
   type WalletState,
 } from './utils/wallet.ts';
 
@@ -1106,6 +1107,23 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  const [switchingChainId, setSwitchingChainId] = useState<number | null>(null);
+  const handleWebAppSwitchChain = useCallback(async (targetChainIdNum: number, label?: string) => {
+    if (!wallet.connected) return;
+    setSwitchingChainId(targetChainIdNum);
+    setWalletNotice(null);
+    try {
+      await switchWalletChain(targetChainIdNum);
+      const next = await refreshConnectedWalletState().catch(() => null);
+      if (next) setWallet(next);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Failed to switch network to ${label ?? targetChainIdNum}.`;
+      setWalletNotice(msg);
+    } finally {
+      setSwitchingChainId(null);
+    }
+  }, [wallet.connected]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2111,13 +2129,32 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
               {wallet.connected && (
                 <>
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">Active Chain: </span>
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">
-                      {liveBalance?.activeChain?.chainName ?? `Chain ${wallet.chainIdNum ?? 1}`}
-                    </span>
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="text-slate-500 dark:text-slate-400">Active Chain:</span>
+                    <select
+                      aria-label="Switch active blockchain network"
+                      value={wallet.chainIdNum ?? liveBalance?.activeChainIdNum ?? 1}
+                      disabled={switchingChainId !== null}
+                      onChange={(e) => {
+                        const nextId = Number(e.target.value);
+                        if (Number.isFinite(nextId)) void handleWebAppSwitchChain(nextId);
+                      }}
+                      className="rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F17] px-2 py-0.5 text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer focus:border-amber-400 focus:outline-none"
+                    >
+                      <option value={1}>Ethereum Mainnet</option>
+                      <option value={42161}>Arbitrum One</option>
+                      <option value={8453}>Base</option>
+                      <option value={10}>Optimism</option>
+                      <option value={137}>Polygon PoS</option>
+                      <option value={56}>BNB Smart Chain</option>
+                      <option value={43114}>Avalanche C-Chain</option>
+                      <option value={11155111}>Ethereum Sepolia (Testnet)</option>
+                    </select>
+                    {switchingChainId !== null && (
+                      <span className="text-[11px] text-amber-400">Switching…</span>
+                    )}
                     {liveBalance?.activeChain?.blockNumber ? (
-                      <span className="ml-1.5 font-mono tabular-nums text-[11px] text-slate-400">
+                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
                         #{liveBalance.activeChain.blockNumber.toLocaleString()}
                       </span>
                     ) : null}
@@ -2199,12 +2236,16 @@ export default function App() {
               {liveBalance.chains.map((c) => {
                 const isActive = c.chainIdNum === liveBalance.activeChainIdNum;
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={c.chainId}
-                    className={`rounded-md border px-3 py-2 text-xs ${
+                    disabled={switchingChainId !== null}
+                    onClick={() => void handleWebAppSwitchChain(c.chainIdNum, c.chainName)}
+                    title={`Switch wallet to ${c.chainName}`}
+                    className={`text-left rounded-md border px-3 py-2 text-xs transition cursor-pointer ${
                       isActive
                         ? 'vektor-tricolor-pill border-amber-400/60'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17]'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] hover:border-amber-400/50'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -2223,7 +2264,7 @@ export default function App() {
                         {c.usdcBalance.toLocaleString(undefined, { maximumFractionDigits: 2 })} USDC
                       </span>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
