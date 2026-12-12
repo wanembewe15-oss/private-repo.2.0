@@ -313,7 +313,7 @@ export function ForkSimulator({
       setLoanAmountTokenInput(String(loanAmount));
       setBorrowUsd(loanAmount * tokenPriceUsd);
     } else if (tokenPriceUsd !== null && tokenPriceUsd > 0) {
-      const fallbackAmount = DEFAULT_LOAN_TOKEN_AMOUNTS[symbol] ?? 1;
+      const fallbackAmount = 1;
       setLoanAssetPriceUsd(tokenPriceUsd);
       setLoanAmountTokenInput(String(fallbackAmount));
       setBorrowUsd(fallbackAmount * tokenPriceUsd);
