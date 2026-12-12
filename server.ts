@@ -204,6 +204,7 @@ try {
 
 interface AuthenticatedRequest extends express.Request {
   authUid?: string;
+  authEmail?: string;
 }
 
 async function requireFirebaseAuth(
@@ -230,6 +231,9 @@ async function requireFirebaseAuth(
       return;
     }
     req.authUid = decoded.uid;
+    if (typeof decoded.email === "string" && decoded.email.trim() && decoded.email_verified !== false) {
+      req.authEmail = decoded.email.trim();
+    }
     next();
   } catch {
     res.status(401).json({ error: 'Session expired or invalid authentication token. Please sign in again.' });
@@ -4888,24 +4892,15 @@ app.post('/api/notifications/tx-receipt', requireFirebaseAuth, async (req, res) 
     return;
   }
 
-  if (
-    body.recipientEmail !== undefined &&
-    body.recipientEmail !== null &&
-    typeof body.recipientEmail !== 'string'
-  ) {
-    res.status(400).json({ error: 'Invalid transaction receipt field: recipientEmail.' });
-    return;
-  }
-  const recipientEmail =
-    (typeof body.recipientEmail === 'string' ? body.recipientEmail.trim() : '') ||
-    process.env.ALERT_EMAIL?.trim() ||
-    '';
+  const recipientEmail = (req as AuthenticatedRequest).authEmail ?? '';
   if (
     !recipientEmail ||
     recipientEmail.length > 254 ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)
   ) {
-    res.status(400).json({ error: 'Invalid transaction receipt field: recipientEmail.' });
+    res.status(403).json({
+      error: 'A verified Firebase account email is required to send transaction receipts.',
+    });
     return;
   }
 

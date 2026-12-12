@@ -1701,9 +1701,9 @@ export default function App() {
             </button>
             <button type="button" onClick={() => setActiveTab('wallet')} className={`rounded border px-2 py-1 text-slate-200 cursor-pointer ${activeTab === 'wallet' ? 'border-emerald-400/60 bg-emerald-400/10' : 'border-slate-800 bg-[#0F1622] hover:border-amber-400/60'}`}>
               <span className="font-mono tabular-nums">
-                {wallet.connected
-                  ? `${truncatedAddress ?? '0x2aaF…7fB4'} · ${(liveBalance?.activeChain?.nativeBalance ?? Number(wallet.balanceNative ?? 0)).toFixed(4)} ETH`
-                  : '0x2aaF…7fB4 · 0.0000 ETH'}
+                {wallet.connected && truncatedAddress
+                  ? `${truncatedAddress} · ${(liveBalance?.activeChain?.nativeBalance ?? Number(wallet.balanceNative ?? 0)).toFixed(4)} ETH`
+                  : 'Connect Account'}
               </span>
             </button>
             {authReady && !authUser && (
