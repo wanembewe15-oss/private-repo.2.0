@@ -145,6 +145,12 @@ interface ForkSimulatorProps {
   onOpenFullGuide?: () => void;
 }
 
+function bpsToPercentString(bps: number): string { return `${(Number.isFinite(bps) ? bps / 100 : 0).toFixed(2)}%`; }
+
+const MIN_SLIPPAGE_BPS = 1;
+const MAX_SLIPPAGE_BPS = 500;
+function clampSlippageBps(val: unknown, fallback = 25): number { const n = typeof val === "number" ? val : Number(val); return Number.isFinite(n) && String(val ?? "").trim() !== "" ? Math.min(MAX_SLIPPAGE_BPS, Math.max(MIN_SLIPPAGE_BPS, Math.round(n))) : fallback; }
+
 export function ForkSimulator({
   executorAddress,
   getExecutorAddress,
