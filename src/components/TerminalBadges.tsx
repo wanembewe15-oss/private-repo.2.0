@@ -109,8 +109,8 @@ export function ChainIcon({
   const meta = CHAIN_META_MAP[chainId] ?? {
     label: chainId.toUpperCase(),
     short: chainId.slice(0, 4).toUpperCase(),
-    color: '#38BDF8',
-    bg: 'rgba(56,189,248,0.16)',
+    color: '#FACC15',
+    bg: 'rgba(250,204,21,0.16)',
   };
   const knownSvg =
     chainId === 'ethereum' ||

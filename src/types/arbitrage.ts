@@ -46,6 +46,14 @@ export type FlashLoanProviderKey =
 
 export type ForkSimulationLender = 'aave' | 'balancer' | 'uniswap';
 
+export type PriorityBoostTier = 1 | 1.25 | 1.5;
+
+export type PriorityBoostCapReason =
+  | 'none'
+  | 'max_gas_ceiling'
+  | 'min_profit_floor'
+  | 'base_exceeds_max_gas';
+
 export type OpportunityDataSource = 'live_dex' | 'reference_feed' | 'demo';
 
 export interface ChainConfig {
@@ -134,6 +142,8 @@ export interface ArbitrageOpportunity {
   wsConnected?: boolean;
   detectedAt: number;
   dataSource: OpportunityDataSource;
+  balancerVerifiedLiquidityUsd?: number | null;
+  lenderRoutingReason?: string;
   safetyNotes: string[];
 }
 
@@ -202,6 +212,9 @@ export interface SimulationRequest {
   slippageBps: number;
   mevProtection: MevProtectionMode;
   gasMultiplier: number;
+  priorityBoost?: PriorityBoostTier;
+  maxGasGwei?: number | null;
+  minProfitUsd?: number;
   executorAddress: string;
   executionMode?: 'simulation' | 'live';
   callerAddress?: string;
@@ -239,9 +252,18 @@ export interface SimulationResult {
   netRoiBps: number;
   breakEvenBorrowUsd: number;
   priceImpactBps: number;
+  slippageBps?: number;
+  slippageBufferUsd?: number;
   estimatedGasUnits: number;
   maxFeePerGasGwei: number;
   maxPriorityFeeGwei: number;
+  priorityBoostRequested?: PriorityBoostTier;
+  effectivePriorityBoost?: number;
+  priorityBoostCapReason?: PriorityBoostCapReason;
+  priorityBoostAllowed?: boolean;
+  flashLoanProvider?: FlashLoanProviderKey;
+  balancerVerifiedLiquidityUsd?: number | null;
+  lenderRoutingReason?: string;
   blockNumber: number;
   calldataHex: string;
   buyCalldata: string;
@@ -696,9 +718,12 @@ export interface LivePreflightRequest {
   dexFeeUsd: number;
   flashLoanFeeUsd: number;
   slippageBps: number;
+  mevProtection?: MevProtectionMode;
   mevBribeUsd?: number;
   customRpcUrl?: string | null;
   maxGasGwei?: number | null;
+  priorityBoost?: PriorityBoostTier;
+  minProfitUsd?: number;
   dailyLossLimitUsd?: number | null;
   todayLiveLossUsd?: number;
   emergencyPaused?: boolean;
@@ -712,6 +737,7 @@ export interface LivePreflightCheck {
     | 'rpc_synced'
     | 'signer_gas_balance'
     | 'max_gas_ceiling'
+    | 'slippage_protection'
     | 'daily_loss_limit'
     | 'eth_call_simulation'
     | 'profit_gate';
@@ -733,6 +759,9 @@ export interface LivePreflightReport {
   signerBalanceWei: string;
   estimatedGasUnits: string;
   maxFeePerGasGwei: number;
+  maxPriorityFeeGwei?: number;
+  effectivePriorityBoost?: number;
+  priorityBoostCapReason?: PriorityBoostCapReason;
   estimatedGasCostUsd: number;
   expectedProfitBeforeGasUsd: number;
   slippageBufferUsd: number;
@@ -806,6 +835,9 @@ export interface BatchSimulationRequest {
   flashLoanProvider: FlashLoanProviderKey;
   slippageBps: number;
   gasMultiplier: number;
+  priorityBoost?: PriorityBoostTier;
+  maxGasGwei?: number | null;
+  minProfitUsd?: number;
   mevProtection: MevProtectionMode;
   executionMode?: 'simulation' | 'live';
   items: BatchSimulationItemInput[];
@@ -855,6 +887,10 @@ export interface BatchSimulationResult {
   baseGasGwei: number;
   priorityGasGwei: number;
   maxFeePerGasGwei: number;
+  priorityBoostRequested?: PriorityBoostTier;
+  effectivePriorityBoost?: number;
+  priorityBoostCapReason?: PriorityBoostCapReason;
+  priorityBoostAllowed?: boolean;
   nativePriceUsd: number;
   l1DataFeeUsd: number;
   gasCostUsd: number;

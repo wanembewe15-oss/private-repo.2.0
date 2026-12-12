@@ -925,9 +925,9 @@ var require_http_errors = __commonJS({
   }
 });
 
-// node_modules/body-parser/node_modules/ms/index.js
+// node_modules/body-parser/node_modules/debug/node_modules/ms/index.js
 var require_ms = __commonJS({
-  "node_modules/body-parser/node_modules/ms/index.js"(exports2, module2) {
+  "node_modules/body-parser/node_modules/debug/node_modules/ms/index.js"(exports2, module2) {
     var s2 = 1e3;
     var m2 = s2 * 60;
     var h2 = m2 * 60;
@@ -16542,6 +16542,7 @@ var require_utils = __commonJS({
     var defineProperty = require_es_define_property();
     var has = Object.prototype.hasOwnProperty;
     var isArray = Array.isArray;
+    var objectToString = Object.prototype.toString;
     var overflowChannel = getSideChannel();
     var markOverflow = function markOverflow2(obj, maxIndex) {
       overflowChannel.set(obj, maxIndex);
@@ -16567,6 +16568,14 @@ var require_utils = __commonJS({
     var getConflictIndex = function getConflictIndex2(obj) {
       return conflictChannel.get(obj);
     };
+    var namedOverflowChannel = getSideChannel();
+    var markNamedOverflow = function markNamedOverflow2(obj) {
+      namedOverflowChannel.set(obj, true);
+    };
+    var isIndexKey = function isIndexKey2(key) {
+      var index = parseInt(key, 10);
+      return String(index) === key && index >= 0;
+    };
     var hexTable = (function() {
       var array = [];
       for (var i2 = 0; i2 < 256; ++i2) {
@@ -16574,15 +16583,27 @@ var require_utils = __commonJS({
       }
       return array;
     })();
+    var arrayIndices = function arrayIndices2(arr) {
+      var keys = Object.keys(arr);
+      var indices = [];
+      for (var i2 = 0; i2 < keys.length; ++i2) {
+        var index = parseInt(keys[i2], 10);
+        if (String(index) === keys[i2] && index >= 0 && index < arr.length) {
+          indices[indices.length] = index;
+        }
+      }
+      return indices;
+    };
     var compactQueue = function compactQueue2(queue) {
       while (queue.length > 1) {
         var item = queue.pop();
         var obj = item.obj[item.prop];
         if (isArray(obj)) {
           var compacted = [];
-          for (var j = 0; j < obj.length; ++j) {
-            if (typeof obj[j] !== "undefined") {
-              compacted[compacted.length] = obj[j];
+          var indices = arrayIndices(obj);
+          for (var j = 0; j < indices.length; ++j) {
+            if (typeof obj[indices[j]] !== "undefined") {
+              compacted[compacted.length] = obj[indices[j]];
             }
           }
           item.obj[item.prop] = compacted;
@@ -16591,9 +16612,10 @@ var require_utils = __commonJS({
     };
     var arrayToObject = function arrayToObject2(source, options) {
       var obj = options && options.plainObjects ? { __proto__: null } : {};
-      for (var i2 = 0; i2 < source.length; ++i2) {
-        if (typeof source[i2] !== "undefined") {
-          obj[i2] = source[i2];
+      var indices = arrayIndices(source);
+      for (var i2 = 0; i2 < indices.length; ++i2) {
+        if (typeof source[indices[i2]] !== "undefined") {
+          obj[indices[i2]] = source[indices[i2]];
         }
       }
       return obj;
@@ -16621,6 +16643,15 @@ var require_utils = __commonJS({
       }
       return max;
     };
+    var countElements = function countElements2(arr) {
+      var count = 0;
+      for (var i2 = 0; i2 < arr.length; ++i2) {
+        if (has.call(arr, i2)) {
+          count += 1;
+        }
+      }
+      return count;
+    };
     var limitedPair = function limitedPair2(first, second, options) {
       var pair = [first, second];
       if (options && typeof options.arrayLimit === "number" && pair.length > options.arrayLimit) {
@@ -16631,21 +16662,73 @@ var require_utils = __commonJS({
       }
       return pair;
     };
-    var merge = function merge2(target, source, options) {
-      if (!source) {
+    var isOpaqueObject = function isOpaqueObject2(value) {
+      return !!value && typeof value === "object" && !isArray(value) && objectToString.call(value) !== "[object Object]";
+    };
+    var mergeIntoOverflow = function mergeIntoOverflow2(merge2, target, source, options, merging) {
+      var keys = Object.keys(source);
+      for (var i2 = 0; i2 < keys.length; i2++) {
+        var key = keys[i2];
+        var item = source[key];
+        if (has.call(target, key)) {
+          var targetItem = target[key];
+          if (targetItem && typeof targetItem === "object" && item && typeof item === "object") {
+            setProperty(target, key, merge2(targetItem, item, options, merging));
+          } else {
+            var next = getMaxIndex(target) + 1;
+            target[next] = item;
+            setMaxIndex(target, next);
+          }
+        } else {
+          setProperty(target, key, item);
+          if (!isIndexKey(key)) {
+            markNamedOverflow(target);
+          } else if (parseInt(key, 10) > getMaxIndex(target)) {
+            setMaxIndex(target, parseInt(key, 10));
+          }
+        }
+      }
+      return target;
+    };
+    var arrayLikeOverflowTarget = function arrayLikeOverflowTarget2(target, source, options) {
+      if (!isArray(source)) {
+        if (!isOverflow(source) || isConflict(target)) {
+          return void 0;
+        }
+        if (isArray(target)) {
+          return markOverflow(arrayToObject(target, options), target.length - 1);
+        }
+      }
+      return isOverflow(target) && !namedOverflowChannel.has(target) ? target : void 0;
+    };
+    var mergeOnce = function mergeOnce2(merge2, target, source, options, merging) {
+      var inProgress = merging.get(target) || [];
+      for (var i2 = 0; i2 < inProgress.length; i2++) {
+        if (inProgress[i2] === source) {
+          return target;
+        }
+      }
+      inProgress[inProgress.length] = source;
+      merging.set(target, inProgress);
+      var merged = merge2(target, source, options, merging, true);
+      inProgress.length -= 1;
+      return merged;
+    };
+    var merge = function merge2(target, source, options, merging, entered) {
+      if (typeof source === "undefined") {
         return target;
       }
-      if (typeof source !== "object" && typeof source !== "function") {
+      if (source === null || typeof source !== "object" && typeof source !== "function" || isOpaqueObject(source)) {
         if (isArray(target)) {
           var nextIndex = target.length;
-          if (options && typeof options.arrayLimit === "number" && nextIndex >= options.arrayLimit) {
+          if (options && typeof options.arrayLimit === "number" && target.length >= options.arrayLimit && countElements(target) >= options.arrayLimit) {
             if (options.throwOnLimitExceeded) {
               throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
             }
             return markOverflow(arrayToObject(target.concat(source), options), nextIndex);
           }
           target[nextIndex] = source;
-        } else if (target && typeof target === "object") {
+        } else if (target && typeof target === "object" && !isOpaqueObject(target)) {
           if (isOverflow(target)) {
             var newIndex = getMaxIndex(target) + 1;
             target[newIndex] = source;
@@ -16660,7 +16743,9 @@ var require_utils = __commonJS({
           } else if (options && options.strictMerge) {
             var conflict = limitedPair(target, source, options);
             return isArray(conflict) ? markConflict(conflict, 1) : conflict;
-          } else if (options && (options.plainObjects || options.allowPrototypes) || !has.call(Object.prototype, source)) {
+          } else if (isOpaqueObject(source)) {
+            return limitedPair(target, source, options);
+          } else if (source !== null && source !== "" && (options && (options.plainObjects || options.allowPrototypes) || !has.call(Object.prototype, source))) {
             target[source] = true;
           }
         } else {
@@ -16668,38 +16753,47 @@ var require_utils = __commonJS({
         }
         return target;
       }
-      if (!target || typeof target !== "object") {
+      if (!target || typeof target !== "object" || isOpaqueObject(target)) {
         if (isOverflow(source)) {
+          var shift = has.call(source, 0) ? 1 : 0;
           var sourceKeys = Object.keys(source);
           var result = options && options.plainObjects ? { __proto__: null, 0: target } : { 0: target };
           for (var m2 = 0; m2 < sourceKeys.length; m2++) {
             var oldKey = parseInt(sourceKeys[m2], 10);
-            result[oldKey + 1] = source[sourceKeys[m2]];
+            result[oldKey + shift] = source[sourceKeys[m2]];
           }
-          return markOverflow(result, getMaxIndex(source) + 1);
+          return markOverflow(result, getMaxIndex(source) + shift);
         }
         var combined = [target].concat(source);
-        if (options && typeof options.arrayLimit === "number" && combined.length > options.arrayLimit) {
+        if (options && typeof options.arrayLimit === "number" && countElements(combined) > options.arrayLimit) {
           if (options.throwOnLimitExceeded) {
             throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
           }
           return markOverflow(arrayToObject(combined, options), combined.length - 1);
         }
+        if (options && options.strictMerge && !isArray(source)) {
+          markConflict(combined, combined.length - 1);
+        }
         return combined;
       }
-      var mergeTarget = target;
-      if (isArray(target) && !isArray(source)) {
-        mergeTarget = arrayToObject(target, options);
-        if (isConflict(target)) {
-          markConflict(mergeTarget, target.length - 1);
-        }
+      if (merging && !entered) {
+        return mergeOnce(merge2, target, source, options, merging);
+      }
+      var overflowTarget = arrayLikeOverflowTarget(target, source, options);
+      if (overflowTarget) {
+        return mergeIntoOverflow(merge2, overflowTarget, source, options, merging);
+      }
+      var mergeTarget = isArray(target) && !isArray(source) ? arrayToObject(target, options) : target;
+      if (mergeTarget !== target && isConflict(target)) {
+        markConflict(mergeTarget, target.length - 1);
       }
       if (isArray(target) && isArray(source)) {
-        source.forEach(function(item, i2) {
+        Object.keys(source).forEach(function(i2) {
+          var item = source[i2];
           if (has.call(target, i2)) {
             var targetItem = target[i2];
             if (targetItem && typeof targetItem === "object" && item && typeof item === "object") {
-              target[i2] = merge2(targetItem, item, options);
+              target[i2] = merge2(targetItem, item, options, merging);
             } else {
               target[target.length] = item;
             }
@@ -16707,7 +16801,7 @@ var require_utils = __commonJS({
             target[i2] = item;
           }
         });
-        if (options && typeof options.arrayLimit === "number" && target.length > options.arrayLimit) {
+        if (options && typeof options.arrayLimit === "number" && target.length > options.arrayLimit && countElements(target) > options.arrayLimit) {
           if (options.throwOnLimitExceeded) {
             throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
           }
@@ -16718,7 +16812,7 @@ var require_utils = __commonJS({
       return Object.keys(source).reduce(function(acc, key) {
         var value = source[key];
         if (has.call(acc, key)) {
-          setProperty(acc, key, merge2(acc[key], value, options));
+          setProperty(acc, key, merge2(acc[key], value, options, merging));
         } else {
           setProperty(acc, key, value);
         }
@@ -16726,9 +16820,9 @@ var require_utils = __commonJS({
           markOverflow(acc, maxNumericIndex(acc, getMaxIndex(source)));
         }
         if (isOverflow(acc)) {
-          var keyNum = parseInt(key, 10);
-          if (String(keyNum) === key && keyNum >= 0 && keyNum > getMaxIndex(acc)) {
-            setMaxIndex(acc, keyNum);
+          markNamedOverflow(acc);
+          if (isIndexKey(key) && parseInt(key, 10) > getMaxIndex(acc)) {
+            setMaxIndex(acc, parseInt(key, 10));
           }
         }
         if (isConflict(acc)) {
@@ -16763,8 +16857,10 @@ var require_utils = __commonJS({
     var hasToPrimitive = typeof Symbol === "function" && typeof Symbol.toPrimitive === "symbol";
     var arrayJoin = Array.prototype.join;
     var arrayToString = Array.prototype.toString;
-    var objectToString = Object.prototype.toString;
     var toCoercible = function toCoercible2(value, joining) {
+      if (typeof value === "symbol") {
+        return Symbol.prototype.toString.call(value);
+      }
       if (!value || typeof value !== "object" && typeof value !== "function") {
         return value;
       }
@@ -16807,8 +16903,12 @@ var require_utils = __commonJS({
       return objectToString.call(value);
     };
     var limit = 1024;
+    var reservedChar = /[^\w.-]/;
+    var isUnreserved = function isUnreserved2(c) {
+      return c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c === 45 || c === 46 || c === 95;
+    };
     var encode3 = function encode4(str, defaultEncoder, charset, kind, format) {
-      if (str.length === 0) {
+      if (str.length === 0 && (typeof str === "string" || isArray(str))) {
         return str;
       }
       var string = str;
@@ -16818,13 +16918,36 @@ var require_utils = __commonJS({
         string = String(toCoercible(str));
       }
       if (charset === "iso-8859-1") {
-        return escape(string).replace(/%u[0-9a-f]{4}/gi, function($0) {
-          return "%26%23" + parseInt($0.slice(2), 16) + "%3B";
+        return escape(string).replace(/%u(D[89AB][0-9A-F]{2})%u(D[C-F][0-9A-F]{2})|%u([0-9A-F]{4})/gi, function($0, high, low, unit) {
+          var codePoint;
+          if (high) {
+            codePoint = 65536 + (parseInt(high, 16) - 55296 << 10) + (parseInt(low, 16) - 56320);
+          } else {
+            codePoint = parseInt(unit, 16);
+            if (codePoint >= 55296 && codePoint <= 57343) {
+              codePoint = 65533;
+            }
+          }
+          return "%26%23" + codePoint + "%3B";
         }).replace(/\+/g, "%2B");
       }
-      var out = "";
-      for (var j = 0; j < string.length; j += limit) {
-        var segment = string.length >= limit ? string.slice(j, j + limit) : string;
+      var start = 0;
+      if (string.length > 16) {
+        start = string.search(reservedChar);
+        if (start === -1) {
+          start = string.length;
+        }
+      } else {
+        while (start < string.length && isUnreserved(string.charCodeAt(start))) {
+          start += 1;
+        }
+      }
+      if (start === string.length) {
+        return string;
+      }
+      var out = string.slice(0, start);
+      for (var j = start; j < string.length; j += limit) {
+        var segment = string.slice(j, j + limit);
         if (j + limit < string.length) {
           var last = segment.charCodeAt(segment.length - 1);
           if (last >= 55296 && last <= 56319) {
@@ -16832,30 +16955,37 @@ var require_utils = __commonJS({
             j -= 1;
           }
         }
-        var arr = [];
+        var arr = string.length >= limit ? [] : null;
         for (var i2 = 0; i2 < segment.length; ++i2) {
           var c = segment.charCodeAt(i2);
+          var piece;
           if (c === 45 || c === 46 || c === 95 || c === 126 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || format === formats.RFC1738 && (c === 40 || c === 41)) {
-            arr[arr.length] = segment.charAt(i2);
-            continue;
+            piece = segment.charAt(i2);
+          } else if (c < 128) {
+            piece = hexTable[c];
+          } else if (c < 2048) {
+            piece = hexTable[192 | c >> 6] + hexTable[128 | c & 63];
+          } else if (c < 55296 || c >= 57344) {
+            piece = hexTable[224 | c >> 12] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
+          } else {
+            var next = segment.charCodeAt(i2 + 1);
+            if (c <= 56319 && next >= 56320 && next <= 57343) {
+              i2 += 1;
+              c = 65536 + ((c & 1023) << 10 | next & 1023);
+              piece = hexTable[240 | c >> 18] + hexTable[128 | c >> 12 & 63] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
+            } else {
+              piece = "%EF%BF%BD";
+            }
           }
-          if (c < 128) {
-            arr[arr.length] = hexTable[c];
-            continue;
+          if (arr) {
+            arr[arr.length] = piece;
+          } else {
+            out += piece;
           }
-          if (c < 2048) {
-            arr[arr.length] = hexTable[192 | c >> 6] + hexTable[128 | c & 63];
-            continue;
-          }
-          if (c < 55296 || c >= 57344) {
-            arr[arr.length] = hexTable[224 | c >> 12] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
-            continue;
-          }
-          i2 += 1;
-          c = 65536 + ((c & 1023) << 10 | segment.charCodeAt(i2) & 1023);
-          arr[arr.length] = hexTable[240 | c >> 18] + hexTable[128 | c >> 12 & 63] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
         }
-        out += arr.join("");
+        if (arr) {
+          out += arr.join("");
+        }
       }
       return out;
     };
@@ -16887,10 +17017,23 @@ var require_utils = __commonJS({
       }
       return !!(obj.constructor && typeof obj.constructor.isBuffer === "function" && obj.constructor.isBuffer(obj));
     };
+    var isPrimitive = function isPrimitive2(value) {
+      return value === null || typeof value !== "object" && typeof value !== "function";
+    };
+    var appendOverflow = function appendOverflow2(target, offset, source) {
+      var keys = Object.keys(source);
+      for (var i2 = 0; i2 < keys.length; ++i2) {
+        target[offset + parseInt(keys[i2], 10)] = source[keys[i2]];
+      }
+      return markOverflow(target, offset + getMaxIndex(source));
+    };
     var combine = function combine2(a, b2, arrayLimit, plainObjects, throwOnLimitExceeded) {
       if (isOverflow(a)) {
         if (throwOnLimitExceeded) {
           throw new RangeError("Array limit exceeded. Only " + arrayLimit + " element" + (arrayLimit === 1 ? "" : "s") + " allowed in an array.");
+        }
+        if (isOverflow(b2)) {
+          return appendOverflow(a, getMaxIndex(a) + 1, b2);
         }
         var bValues = isArray(b2) ? b2 : [b2];
         var newIndex = getMaxIndex(a);
@@ -16901,7 +17044,11 @@ var require_utils = __commonJS({
         setMaxIndex(a, newIndex);
         return a;
       }
-      var result = [].concat(a, b2);
+      if (isOverflow(b2)) {
+        var head = [].concat(a);
+        return appendOverflow(arrayToObject(head, { plainObjects }), head.length, b2);
+      }
+      var result = isPrimitive(a) && isPrimitive(b2) ? [a, b2] : [].concat(a, b2);
       if (result.length > arrayLimit) {
         if (throwOnLimitExceeded) {
           throw new RangeError("Array limit exceeded. Only " + arrayLimit + " element" + (arrayLimit === 1 ? "" : "s") + " allowed in an array.");
@@ -16929,10 +17076,12 @@ var require_utils = __commonJS({
       encode: encode3,
       isBuffer,
       isOverflow,
+      isPrimitive,
       isRegExp,
       markOverflow,
       maybeMap,
       merge,
+      setProperty,
       toCoercible
     };
   }
@@ -16964,6 +17113,36 @@ var require_stringify = __commonJS({
       push.apply(arr, isArray(valueOrArray) ? valueOrArray : [valueOrArray]);
     };
     var toISO = Date.prototype.toISOString;
+    var arrayJoin = Array.prototype.join;
+    var arrayToString = Array.prototype.toString;
+    var serializeJoinedDates = function serializeJoinedDates2(value, serializeDate, ancestors) {
+      if (value instanceof Date) {
+        return serializeDate(value);
+      }
+      if (!isArray(value) || value.toString !== arrayToString || value.join !== arrayJoin) {
+        return value;
+      }
+      var joining = ancestors || getSideChannel();
+      if (joining.has(value)) {
+        return "";
+      }
+      joining.set(value, true);
+      var copy4;
+      for (var i2 = 0; i2 < value.length; i2 += 1) {
+        var serialized = serializeJoinedDates2(value[i2], serializeDate, joining);
+        if (!copy4 && serialized !== value[i2]) {
+          copy4 = [];
+          for (var j = 0; j < i2; j += 1) {
+            copy4[j] = value[j];
+          }
+        }
+        if (copy4) {
+          copy4[i2] = serialized;
+        }
+      }
+      joining["delete"](value);
+      return copy4 || value;
+    };
     var defaultFormat = formats["default"];
     var defaults = {
       addQueryPrefix: false,
@@ -16993,27 +17172,25 @@ var require_stringify = __commonJS({
     var isNonNullishPrimitive = function isNonNullishPrimitive2(v) {
       return typeof v === "string" || typeof v === "number" || typeof v === "boolean" || typeof v === "symbol" || typeof v === "bigint";
     };
-    var sentinel = {};
+    var cannotCycle = function cannotCycle2(value, filter) {
+      return typeof filter !== "function" && (!value || typeof value !== "object" && typeof value !== "function");
+    };
+    var encodeKeysOnly = function encodeKeysOnly2(encoder2, encodedValue) {
+      return function(str, defaultEncoder, charset, type, format) {
+        return type === "value" && str === encodedValue ? str : encoder2(str, defaultEncoder, charset, type, format);
+      };
+    };
     var stringify3 = function stringify4(object2, prefix, generateArrayPrefix, commaRoundTrip, allowEmptyArrays, strictNullHandling, skipNulls, encodeDotInKeys, encoder2, filter, sort, allowDots, serializeDate, format, formatter, encodeValuesOnly, charset, sideChannel, depth, currentDepth) {
       var obj = object2;
       if (currentDepth > depth) {
         throw new RangeError("Input depth exceeded depth option of " + depth);
       }
-      var tmpSc = sideChannel;
+      var ancestor = cannotCycle(object2, filter) ? void 0 : sideChannel.get(object2);
       var step = 0;
-      var findFlag = false;
-      while ((tmpSc = tmpSc.get(sentinel)) !== void 0 && !findFlag) {
-        var pos = tmpSc.get(object2);
-        step += 1;
-        if (typeof pos !== "undefined") {
-          if (pos === step) {
-            throw new RangeError("Cyclic object value");
-          } else {
-            findFlag = true;
-          }
-        }
-        if (typeof tmpSc.get(sentinel) === "undefined") {
-          step = 0;
+      if (ancestor && ancestor.depth > 0) {
+        step = currentDepth - ancestor.depth;
+        if (ancestor.step === step) {
+          throw new RangeError("Cyclic object value");
         }
       }
       obj = typeof filter === "function" ? filter(prefix, obj) : obj;
@@ -17021,10 +17198,7 @@ var require_stringify = __commonJS({
         obj = serializeDate(obj);
       } else if (generateArrayPrefix === "comma" && isArray(obj)) {
         obj = utils.maybeMap(obj, function(value2) {
-          if (value2 instanceof Date) {
-            return serializeDate(value2);
-          }
-          return value2;
+          return serializeJoinedDates(value2, serializeDate);
         });
       }
       if (obj === null) {
@@ -17046,12 +17220,12 @@ var require_stringify = __commonJS({
       }
       var objKeys;
       if (generateArrayPrefix === "comma" && isArray(obj)) {
-        if (encodeValuesOnly && encoder2) {
+        if (encoder2) {
           obj = utils.maybeMap(obj, function(v) {
             return v == null ? v : encoder2(v, defaults.encoder, charset, "value", format);
           });
         }
-        objKeys = [{ value: obj.length > 0 ? utils.toCoercible(obj).join(",") || null : void 0 }];
+        objKeys = [{ value: obj.length > 0 ? obj.length === 1 && obj[0] == null ? null : utils.toCoercible(obj).join(",") : void 0 }];
       } else if (isArray(filter)) {
         objKeys = filter;
       } else {
@@ -17063,17 +17237,15 @@ var require_stringify = __commonJS({
       if (allowEmptyArrays && isArray(obj) && obj.length === 0 && Object.keys(obj).length === 0) {
         return formatter(encoder2 && !encodeValuesOnly ? encoder2(adjustedPrefix, defaults.encoder, charset, "key", format) : adjustedPrefix) + "[]";
       }
+      sideChannel.set(object2, { depth: currentDepth, step });
       for (var j = 0; j < objKeys.length; ++j) {
         var key = objKeys[j];
         var value = typeof key === "object" && key && typeof key.value !== "undefined" ? key.value : obj[key];
-        if (skipNulls && value === null) {
+        if (key == null || skipNulls && value === null) {
           continue;
         }
         var encodedKey = allowDots && encodeDotInKeys ? String(key).replace(/\./g, "%2E") : String(key);
         var keyPrefix = isArray(obj) ? typeof generateArrayPrefix === "function" ? generateArrayPrefix(adjustedPrefix, encodedKey) : adjustedPrefix : adjustedPrefix + (allowDots ? "." + encodedKey : "[" + encodedKey + "]");
-        sideChannel.set(object2, step);
-        var valueSideChannel = getSideChannel();
-        valueSideChannel.set(sentinel, sideChannel);
         pushToArray(values, stringify4(
           value,
           keyPrefix,
@@ -17083,7 +17255,7 @@ var require_stringify = __commonJS({
           strictNullHandling,
           skipNulls,
           encodeDotInKeys,
-          generateArrayPrefix === "comma" && encodeValuesOnly && isArray(obj) ? null : encoder2,
+          generateArrayPrefix === "comma" && encoder2 && isArray(obj) ? !encodeValuesOnly && encodeKeysOnly(encoder2, value) || null : encoder2,
           filter,
           sort,
           allowDots,
@@ -17092,10 +17264,15 @@ var require_stringify = __commonJS({
           formatter,
           encodeValuesOnly,
           charset,
-          valueSideChannel,
+          sideChannel,
           depth,
           currentDepth + 1
         ));
+      }
+      if (ancestor) {
+        sideChannel.set(object2, ancestor);
+      } else {
+        sideChannel["delete"](object2);
       }
       return values;
     };
@@ -17136,7 +17313,7 @@ var require_stringify = __commonJS({
       } else {
         arrayFormat = defaults.arrayFormat;
       }
-      if ("commaRoundTrip" in opts && typeof opts.commaRoundTrip !== "boolean") {
+      if (typeof opts.commaRoundTrip !== "undefined" && typeof opts.commaRoundTrip !== "boolean") {
         throw new TypeError("`commaRoundTrip` must be a boolean, or absent");
       }
       var allowDots = typeof opts.allowDots === "undefined" ? opts.encodeDotInKeys === true ? true : defaults.allowDots : !!opts.allowDots;
@@ -17172,7 +17349,7 @@ var require_stringify = __commonJS({
         filter = options.filter;
         obj = filter("", obj);
       } else if (isArray(options.filter)) {
-        filter = options.filter;
+        filter = options.filter.slice();
         objKeys = filter;
       }
       var keys = [];
@@ -17208,7 +17385,7 @@ var require_stringify = __commonJS({
           options.skipNulls,
           options.encodeDotInKeys,
           options.encode ? options.encoder : null,
-          options.filter,
+          filter,
           options.sort,
           options.allowDots,
           options.serializeDate,
@@ -17244,6 +17421,7 @@ var require_parse = __commonJS({
     var has = Object.prototype.hasOwnProperty;
     var isArray = Array.isArray;
     var getPrototypeOf = Object.getPrototypeOf;
+    var fromCharCode = String.fromCharCode;
     var isPlainContainer = function isPlainContainer2(value) {
       if (!value || typeof value !== "object") {
         return false;
@@ -17254,15 +17432,15 @@ var require_parse = __commonJS({
       var proto = getPrototypeOf(value);
       return proto === Object.prototype || proto === null;
     };
-    var emptyCopyOf = function emptyCopyOf2(value) {
+    var emptyCopyOf = function emptyCopyOf2(value, options) {
       if (isArray(value)) {
         var arr = [];
         arr.length = value.length;
         return arr;
       }
-      return getPrototypeOf(value) === null ? { __proto__: null } : {};
+      return options.plainObjects || getPrototypeOf(value) === null ? { __proto__: null } : {};
     };
-    var copyInput = function copyInput2(input) {
+    var copyInput = function copyInput2(input, options) {
       var copies = getSideChannel();
       var result = {};
       var queue = [{ source: input, target: result }];
@@ -17274,13 +17452,13 @@ var require_parse = __commonJS({
           var value = source[keys[j]];
           if (isPlainContainer(value)) {
             if (!copies.has(value)) {
-              var copy4 = emptyCopyOf(value);
+              var copy4 = emptyCopyOf(value, options);
               copies.set(value, copy4);
               queue[queue.length] = { source: value, target: copy4 };
             }
-            target[keys[j]] = copies.get(value);
+            utils.setProperty(target, keys[j], copies.get(value));
           } else {
-            target[keys[j]] = value;
+            utils.setProperty(target, keys[j], value);
           }
         }
       }
@@ -17311,8 +17489,29 @@ var require_parse = __commonJS({
       throwOnLimitExceeded: false
     };
     var interpretNumericEntities = function(str) {
-      return str.replace(/&#(\d+);/g, function($0, numberStr) {
-        return String.fromCharCode(parseInt(numberStr, 10));
+      var skipLowSurrogate = false;
+      return str.replace(/&#(\d+);(?=(?:&#(\d+);)?)/g, function($0, numberStr, nextStr) {
+        if (skipLowSurrogate) {
+          skipLowSurrogate = false;
+          return "";
+        }
+        var c = parseInt(numberStr, 10);
+        if (c > 1114111) {
+          return "\uFFFD";
+        }
+        if (c > 65535) {
+          c -= 65536;
+          return fromCharCode(55296 | c >> 10, 56320 | c & 1023);
+        }
+        if (c >= 55296 && c <= 57343) {
+          var next = nextStr ? parseInt(nextStr, 10) : 0;
+          if (c <= 56319 && next >= 56320 && next <= 57343) {
+            skipLowSurrogate = true;
+            return fromCharCode(c, next);
+          }
+          return "\uFFFD";
+        }
+        return fromCharCode(c);
       });
     };
     var parseArrayValue = function(val, options, currentArrayLength) {
@@ -17330,141 +17529,27 @@ var require_parse = __commonJS({
         }
         return val.split(",");
       }
-      if (options.throwOnLimitExceeded && currentArrayLength >= options.arrayLimit) {
+      if (options.throwOnLimitExceeded && currentArrayLength >= options.arrayLimit && currentArrayLength > 0) {
         throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
       }
       return val;
     };
-    var isoSentinel = "utf8=%26%2310003%3B";
-    var charsetSentinel = "utf8=%E2%9C%93";
-    var parseValues = function parseQueryStringValues(str, options) {
-      var obj = { __proto__: null };
-      var cleanStr = options.ignoreQueryPrefix ? str.replace(/^\?/, "") : str;
-      cleanStr = cleanStr.replace(/%5B/gi, "[").replace(/%5D/gi, "]");
-      var limit = options.parameterLimit === Infinity ? void 0 : options.parameterLimit;
-      var parts = cleanStr.split(
-        options.delimiter,
-        options.throwOnLimitExceeded && typeof limit !== "undefined" ? limit + 1 : limit
-      );
-      if (options.throwOnLimitExceeded && typeof limit !== "undefined" && parts.length > limit) {
-        throw new RangeError("Parameter limit exceeded. Only " + limit + " parameter" + (limit === 1 ? "" : "s") + " allowed.");
-      }
-      var skipIndex = -1;
-      var i2;
-      var charset = options.charset;
-      if (options.charsetSentinel) {
-        for (i2 = 0; i2 < parts.length; ++i2) {
-          if (parts[i2].indexOf("utf8=") === 0) {
-            if (parts[i2] === charsetSentinel) {
-              charset = "utf-8";
-            } else if (parts[i2] === isoSentinel) {
-              charset = "iso-8859-1";
-            }
-            skipIndex = i2;
-            i2 = parts.length;
+    var combineDuplicate = function combineDuplicate2(existing, val, own, options) {
+      var values = isArray(val) ? val : [val];
+      if (own && isArray(existing) && !utils.isOverflow(val) && existing.length + values.length <= options.arrayLimit) {
+        var offset = existing.length;
+        for (var i2 = 0; i2 < values.length; ++i2) {
+          if (has.call(values, i2)) {
+            existing[offset + i2] = values[i2];
           }
         }
+        existing.length = offset + values.length;
+        return existing;
       }
-      for (i2 = 0; i2 < parts.length; ++i2) {
-        if (i2 === skipIndex) {
-          continue;
-        }
-        var part = parts[i2];
-        var bracketEqualsPos = part.indexOf("]=");
-        var pos = bracketEqualsPos === -1 ? part.indexOf("=") : bracketEqualsPos + 1;
-        var isEmptyBracketKey = pos > 1 && part.slice(pos - 2, pos) === "[]";
-        var key;
-        var val;
-        if (pos === -1) {
-          key = options.decoder(part, defaults.decoder, charset, "key");
-          val = options.strictNullHandling ? null : "";
-        } else {
-          key = options.decoder(part.slice(0, pos), defaults.decoder, charset, "key");
-          if (key !== null) {
-            val = utils.maybeMap(
-              parseArrayValue(
-                part.slice(pos + 1),
-                options,
-                isArray(obj[key]) ? obj[key].length : 0
-              ),
-              function(encodedVal) {
-                return options.decoder(encodedVal, defaults.decoder, charset, "value");
-              }
-            );
-          }
-        }
-        if (val && options.interpretNumericEntities && charset === "iso-8859-1") {
-          val = interpretNumericEntities(String(val));
-        }
-        if (isEmptyBracketKey) {
-          val = isArray(val) ? [val] : val;
-        }
-        if (options.comma && isArray(val) && val.length > options.arrayLimit) {
-          val = utils.combine([], val, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
-        }
-        if (key !== null) {
-          var existing = has.call(obj, key);
-          if (existing && (options.duplicates === "combine" || isEmptyBracketKey)) {
-            obj[key] = utils.combine(
-              obj[key],
-              val,
-              options.arrayLimit,
-              options.plainObjects,
-              options.throwOnLimitExceeded
-            );
-          } else if (!existing || options.duplicates === "last") {
-            obj[key] = val;
-          }
-        }
-      }
-      return obj;
+      return utils.combine(existing, val, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
     };
-    var parseObject = function(chain, val, options, valuesParsed) {
-      var currentArrayLength = 0;
-      if (chain.length > 0 && chain[chain.length - 1] === "[]") {
-        var parentKey = chain.slice(0, -1).join("");
-        currentArrayLength = Array.isArray(val) && val[parentKey] ? val[parentKey].length : 0;
-      }
-      var leaf = valuesParsed ? val : parseArrayValue(val, options, currentArrayLength);
-      for (var i2 = chain.length - 1; i2 >= 0; --i2) {
-        var obj;
-        var root = chain[i2];
-        if (root === "[]" && options.parseArrays) {
-          if (utils.isOverflow(leaf)) {
-            obj = leaf;
-          } else {
-            obj = options.allowEmptyArrays && (leaf === "" || options.strictNullHandling && leaf === null) ? [] : utils.combine(
-              [],
-              leaf,
-              options.arrayLimit,
-              options.plainObjects,
-              options.throwOnLimitExceeded
-            );
-          }
-        } else {
-          obj = options.plainObjects ? { __proto__: null } : {};
-          var cleanRoot = root.charAt(0) === "[" && root.charAt(root.length - 1) === "]" ? root.slice(1, -1) : root;
-          var decodedRoot = options.decodeDotInKeys ? cleanRoot.replace(/%2E/g, ".") : cleanRoot;
-          var index = parseInt(decodedRoot, 10);
-          var isValidArrayIndex = !isNaN(index) && root !== decodedRoot && String(index) === decodedRoot && index >= 0 && options.parseArrays;
-          if (!options.parseArrays && decodedRoot === "") {
-            obj = { 0: leaf };
-          } else if (isValidArrayIndex && index < options.arrayLimit) {
-            obj = [];
-            obj[index] = leaf;
-          } else if (isValidArrayIndex && options.throwOnLimitExceeded) {
-            throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
-          } else if (isValidArrayIndex) {
-            obj[index] = leaf;
-            utils.markOverflow(obj, index);
-          } else if (decodedRoot !== "__proto__") {
-            obj[decodedRoot] = leaf;
-          }
-        }
-        leaf = obj;
-      }
-      return leaf;
-    };
+    var isoSentinel = "utf8=%26%2310003%3b";
+    var charsetSentinel = "utf8=%e2%9c%93";
     var topLevelDotsToBrackets = function topLevelDotsToBrackets2(key) {
       var result = "";
       var depth = 0;
@@ -17492,10 +17577,158 @@ var require_parse = __commonJS({
       }
       return result;
     };
+    var parseValues = function parseQueryStringValues(str, options) {
+      var obj = { __proto__: null };
+      var combined = { __proto__: null };
+      var cleanStr = options.ignoreQueryPrefix ? str.replace(/^\?/, "") : str;
+      var rawStr = cleanStr;
+      cleanStr = cleanStr.replace(/%5B/gi, "[").replace(/%5D/gi, "]");
+      var limit = options.parameterLimit === Infinity ? void 0 : options.parameterLimit;
+      var splitLimit = options.throwOnLimitExceeded && typeof limit !== "undefined" ? limit + 1 : limit;
+      var parts = cleanStr.split(options.delimiter, splitLimit);
+      var rawParts;
+      var hasLiteralBracketEquals = function(index) {
+        if (!rawParts) {
+          rawParts = rawStr.split(options.delimiter, splitLimit);
+        }
+        return rawParts.length !== parts.length || rawParts[index].indexOf("]=") !== -1;
+      };
+      if (options.throwOnLimitExceeded && typeof limit !== "undefined" && parts.length > limit) {
+        throw new RangeError("Parameter limit exceeded. Only " + limit + " parameter" + (limit === 1 ? "" : "s") + " allowed.");
+      }
+      var skipIndex = -1;
+      var i2;
+      var charset = options.charset;
+      if (options.charsetSentinel) {
+        for (i2 = 0; i2 < parts.length; ++i2) {
+          if (parts[i2].indexOf("utf8=") === 0) {
+            var sentinel = parts[i2].toLowerCase();
+            if (sentinel === charsetSentinel) {
+              charset = "utf-8";
+            } else if (sentinel === isoSentinel) {
+              charset = "iso-8859-1";
+            }
+            skipIndex = i2;
+            i2 = parts.length;
+          }
+        }
+      }
+      for (i2 = 0; i2 < parts.length; ++i2) {
+        if (i2 === skipIndex) {
+          continue;
+        }
+        var part = parts[i2];
+        var equalsPos = part.indexOf("=");
+        var bracketEqualsPos = part.indexOf("]=");
+        var pos = bracketEqualsPos === -1 || bracketEqualsPos + 1 === equalsPos || part.lastIndexOf("[", equalsPos) === -1 && !hasLiteralBracketEquals(i2) ? equalsPos : bracketEqualsPos + 1;
+        var keyEnd = pos === -1 ? part.length : pos;
+        var isEmptyBracketKey = keyEnd > 1 && part.slice(keyEnd - 2, keyEnd) === "[]";
+        var key;
+        var val;
+        if (pos === -1) {
+          key = options.decoder(part, defaults.decoder, charset, "key");
+          if (key === null) {
+            continue;
+          }
+          val = options.strictNullHandling ? null : "";
+        } else {
+          key = options.decoder(part.slice(0, pos), defaults.decoder, charset, "key");
+          if (key === null) {
+            continue;
+          }
+        }
+        if (typeof key === "string" && options.decodeDotInKeys) {
+          key = key.replace(/%2e/g, "%2E");
+        }
+        if (pos !== -1) {
+          val = utils.maybeMap(
+            parseArrayValue(
+              part.slice(pos + 1),
+              options,
+              isArray(obj[key]) && (options.duplicates === "combine" || isEmptyBracketKey) ? obj[key].length : 0
+            ),
+            function(encodedVal) {
+              return options.decoder(encodedVal, defaults.decoder, charset, "value");
+            }
+          );
+        }
+        if (val && options.interpretNumericEntities && charset === "iso-8859-1") {
+          val = utils.maybeMap(val, function(value) {
+            return value ? interpretNumericEntities(String(value)) : value;
+          });
+        }
+        if (isEmptyBracketKey) {
+          val = isArray(val) ? [val] : val;
+        }
+        if (options.comma && isArray(val) && val.length > options.arrayLimit) {
+          val = utils.combine([], val, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
+        }
+        var existing = has.call(obj, key);
+        if (existing && (options.duplicates === "combine" || isEmptyBracketKey)) {
+          obj[key] = combineDuplicate(obj[key], val, obj[key] === combined[key], options);
+          combined[key] = obj[key];
+        } else if (!existing || options.duplicates === "last") {
+          obj[key] = val;
+        }
+      }
+      return obj;
+    };
+    var stripWrappingBrackets = function stripWrappingBrackets2(key) {
+      return key.charAt(0) === "[" && key.charAt(key.length - 1) === "]" ? key.slice(1, -1) : key;
+    };
+    var parseObject = function(chain, val, options, valuesParsed) {
+      var currentArrayLength = 0;
+      if (chain.length > 0 && chain[chain.length - 1] === "[]") {
+        var parentKey = chain.slice(0, -1).join("");
+        currentArrayLength = Array.isArray(val) && val[parentKey] ? val[parentKey].length : 0;
+      }
+      var leaf = valuesParsed ? val : parseArrayValue(val, options, currentArrayLength);
+      if (leaf !== val && isArray(leaf) && leaf.length > options.arrayLimit) {
+        leaf = utils.combine([], leaf, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
+      }
+      for (var i2 = chain.length - 1; i2 >= 0; --i2) {
+        var obj;
+        var root = chain[i2];
+        if (root === "[]" && options.parseArrays) {
+          if (utils.isOverflow(leaf)) {
+            obj = leaf;
+          } else {
+            obj = options.allowEmptyArrays && (leaf === "" || options.strictNullHandling && leaf === null) ? [] : utils.isPrimitive(leaf) && options.arrayLimit >= 1 ? [leaf] : utils.combine(
+              [],
+              leaf,
+              options.arrayLimit,
+              options.plainObjects,
+              options.throwOnLimitExceeded
+            );
+          }
+        } else {
+          obj = options.plainObjects ? { __proto__: null } : {};
+          var cleanRoot = stripWrappingBrackets(root);
+          var decodedRoot = options.decodeDotInKeys ? cleanRoot.replace(/%2E/gi, ".") : cleanRoot;
+          var index = parseInt(decodedRoot, 10);
+          var isValidArrayIndex = !isNaN(index) && root !== decodedRoot && String(index) === decodedRoot && index >= 0 && options.parseArrays;
+          if (!options.parseArrays && decodedRoot === "") {
+            obj[0] = leaf;
+          } else if (isValidArrayIndex && index < options.arrayLimit) {
+            obj = [];
+            obj[index] = leaf;
+          } else if (isValidArrayIndex && options.throwOnLimitExceeded) {
+            throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
+          } else if (isValidArrayIndex) {
+            obj[index] = leaf;
+            utils.markOverflow(obj, index);
+          } else if (decodedRoot !== "__proto__") {
+            obj[decodedRoot] = leaf;
+          }
+        }
+        leaf = obj;
+      }
+      return leaf;
+    };
     var splitKeyIntoSegments = function splitKeyIntoSegments2(originalKey, options) {
       var key = options.allowDots ? topLevelDotsToBrackets(originalKey) : originalKey;
       if (options.depth <= 0) {
-        if (!options.plainObjects && has.call(Object.prototype, key)) {
+        if (!options.plainObjects && has.call(Object.prototype, stripWrappingBrackets(key))) {
           if (!options.allowPrototypes) {
             return;
           }
@@ -17552,6 +17785,9 @@ var require_parse = __commonJS({
         segments[segments.length] = "[" + key.slice(open) + "]";
       }
       return segments;
+    };
+    var isFlatKey = function isFlatKey2(key, options) {
+      return key !== "" && key !== "__proto__" && key.indexOf("[") === -1 && (!options.allowDots || key.indexOf(".") === -1) && (!options.decodeDotInKeys || key.indexOf("%") === -1) && (options.plainObjects || options.allowPrototypes || !has.call(Object.prototype, key));
     };
     var parseKeys = function parseQueryStringKeys(givenKey, val, options, valuesParsed) {
       if (!givenKey) {
@@ -17619,13 +17855,18 @@ var require_parse = __commonJS({
       if (str === "" || str === null || typeof str === "undefined") {
         return options.plainObjects ? { __proto__: null } : {};
       }
-      var tempObj = typeof str === "string" ? parseValues(str, options) : copyInput(str);
+      var isString = typeof str === "string";
+      var tempObj = isString ? parseValues(str, options) : copyInput(str, options);
       var obj = options.plainObjects ? { __proto__: null } : {};
+      var merging = isString ? null : getSideChannel();
       var keys = Object.keys(tempObj);
       for (var i2 = 0; i2 < keys.length; ++i2) {
         var key = keys[i2];
-        var newObj = parseKeys(key, tempObj[key], options, typeof str === "string");
-        obj = utils.merge(obj, newObj, options);
+        if (isString && isFlatKey(key, options)) {
+          obj[key] = has.call(obj, key) ? utils.merge(obj[key], tempObj[key], options) : tempObj[key];
+        } else {
+          obj = utils.merge(obj, parseKeys(key, tempObj[key], options, isString), options, merging);
+        }
       }
       if (options.allowSparse === true) {
         return obj;
@@ -17931,9 +18172,9 @@ var require_merge_descriptors = __commonJS({
   }
 });
 
-// node_modules/finalhandler/node_modules/ms/index.js
+// node_modules/finalhandler/node_modules/debug/node_modules/ms/index.js
 var require_ms2 = __commonJS({
-  "node_modules/finalhandler/node_modules/ms/index.js"(exports2, module2) {
+  "node_modules/finalhandler/node_modules/debug/node_modules/ms/index.js"(exports2, module2) {
     var s2 = 1e3;
     var m2 = s2 * 60;
     var h2 = m2 * 60;
@@ -18651,9 +18892,9 @@ var require_finalhandler = __commonJS({
   }
 });
 
-// node_modules/express/node_modules/ms/index.js
+// node_modules/express/node_modules/debug/node_modules/ms/index.js
 var require_ms3 = __commonJS({
-  "node_modules/express/node_modules/ms/index.js"(exports2, module2) {
+  "node_modules/express/node_modules/debug/node_modules/ms/index.js"(exports2, module2) {
     var s2 = 1e3;
     var m2 = s2 * 60;
     var h2 = m2 * 60;
@@ -20756,16 +20997,16 @@ var require_fresh = __commonJS({
   }
 });
 
-// node_modules/send/node_modules/mime/types.json
+// node_modules/mime/types.json
 var require_types = __commonJS({
-  "node_modules/send/node_modules/mime/types.json"(exports2, module2) {
+  "node_modules/mime/types.json"(exports2, module2) {
     module2.exports = { "application/andrew-inset": ["ez"], "application/applixware": ["aw"], "application/atom+xml": ["atom"], "application/atomcat+xml": ["atomcat"], "application/atomsvc+xml": ["atomsvc"], "application/bdoc": ["bdoc"], "application/ccxml+xml": ["ccxml"], "application/cdmi-capability": ["cdmia"], "application/cdmi-container": ["cdmic"], "application/cdmi-domain": ["cdmid"], "application/cdmi-object": ["cdmio"], "application/cdmi-queue": ["cdmiq"], "application/cu-seeme": ["cu"], "application/dash+xml": ["mpd"], "application/davmount+xml": ["davmount"], "application/docbook+xml": ["dbk"], "application/dssc+der": ["dssc"], "application/dssc+xml": ["xdssc"], "application/ecmascript": ["ecma"], "application/emma+xml": ["emma"], "application/epub+zip": ["epub"], "application/exi": ["exi"], "application/font-tdpfr": ["pfr"], "application/font-woff": [], "application/font-woff2": [], "application/geo+json": ["geojson"], "application/gml+xml": ["gml"], "application/gpx+xml": ["gpx"], "application/gxf": ["gxf"], "application/gzip": ["gz"], "application/hyperstudio": ["stk"], "application/inkml+xml": ["ink", "inkml"], "application/ipfix": ["ipfix"], "application/java-archive": ["jar", "war", "ear"], "application/java-serialized-object": ["ser"], "application/java-vm": ["class"], "application/javascript": ["js", "mjs"], "application/json": ["json", "map"], "application/json5": ["json5"], "application/jsonml+json": ["jsonml"], "application/ld+json": ["jsonld"], "application/lost+xml": ["lostxml"], "application/mac-binhex40": ["hqx"], "application/mac-compactpro": ["cpt"], "application/mads+xml": ["mads"], "application/manifest+json": ["webmanifest"], "application/marc": ["mrc"], "application/marcxml+xml": ["mrcx"], "application/mathematica": ["ma", "nb", "mb"], "application/mathml+xml": ["mathml"], "application/mbox": ["mbox"], "application/mediaservercontrol+xml": ["mscml"], "application/metalink+xml": ["metalink"], "application/metalink4+xml": ["meta4"], "application/mets+xml": ["mets"], "application/mods+xml": ["mods"], "application/mp21": ["m21", "mp21"], "application/mp4": ["mp4s", "m4p"], "application/msword": ["doc", "dot"], "application/mxf": ["mxf"], "application/octet-stream": ["bin", "dms", "lrf", "mar", "so", "dist", "distz", "pkg", "bpk", "dump", "elc", "deploy", "exe", "dll", "deb", "dmg", "iso", "img", "msi", "msp", "msm", "buffer"], "application/oda": ["oda"], "application/oebps-package+xml": ["opf"], "application/ogg": ["ogx"], "application/omdoc+xml": ["omdoc"], "application/onenote": ["onetoc", "onetoc2", "onetmp", "onepkg"], "application/oxps": ["oxps"], "application/patch-ops-error+xml": ["xer"], "application/pdf": ["pdf"], "application/pgp-encrypted": ["pgp"], "application/pgp-signature": ["asc", "sig"], "application/pics-rules": ["prf"], "application/pkcs10": ["p10"], "application/pkcs7-mime": ["p7m", "p7c"], "application/pkcs7-signature": ["p7s"], "application/pkcs8": ["p8"], "application/pkix-attr-cert": ["ac"], "application/pkix-cert": ["cer"], "application/pkix-crl": ["crl"], "application/pkix-pkipath": ["pkipath"], "application/pkixcmp": ["pki"], "application/pls+xml": ["pls"], "application/postscript": ["ai", "eps", "ps"], "application/prs.cww": ["cww"], "application/pskc+xml": ["pskcxml"], "application/raml+yaml": ["raml"], "application/rdf+xml": ["rdf"], "application/reginfo+xml": ["rif"], "application/relax-ng-compact-syntax": ["rnc"], "application/resource-lists+xml": ["rl"], "application/resource-lists-diff+xml": ["rld"], "application/rls-services+xml": ["rs"], "application/rpki-ghostbusters": ["gbr"], "application/rpki-manifest": ["mft"], "application/rpki-roa": ["roa"], "application/rsd+xml": ["rsd"], "application/rss+xml": ["rss"], "application/rtf": ["rtf"], "application/sbml+xml": ["sbml"], "application/scvp-cv-request": ["scq"], "application/scvp-cv-response": ["scs"], "application/scvp-vp-request": ["spq"], "application/scvp-vp-response": ["spp"], "application/sdp": ["sdp"], "application/set-payment-initiation": ["setpay"], "application/set-registration-initiation": ["setreg"], "application/shf+xml": ["shf"], "application/smil+xml": ["smi", "smil"], "application/sparql-query": ["rq"], "application/sparql-results+xml": ["srx"], "application/srgs": ["gram"], "application/srgs+xml": ["grxml"], "application/sru+xml": ["sru"], "application/ssdl+xml": ["ssdl"], "application/ssml+xml": ["ssml"], "application/tei+xml": ["tei", "teicorpus"], "application/thraud+xml": ["tfi"], "application/timestamped-data": ["tsd"], "application/vnd.3gpp.pic-bw-large": ["plb"], "application/vnd.3gpp.pic-bw-small": ["psb"], "application/vnd.3gpp.pic-bw-var": ["pvb"], "application/vnd.3gpp2.tcap": ["tcap"], "application/vnd.3m.post-it-notes": ["pwn"], "application/vnd.accpac.simply.aso": ["aso"], "application/vnd.accpac.simply.imp": ["imp"], "application/vnd.acucobol": ["acu"], "application/vnd.acucorp": ["atc", "acutc"], "application/vnd.adobe.air-application-installer-package+zip": ["air"], "application/vnd.adobe.formscentral.fcdt": ["fcdt"], "application/vnd.adobe.fxp": ["fxp", "fxpl"], "application/vnd.adobe.xdp+xml": ["xdp"], "application/vnd.adobe.xfdf": ["xfdf"], "application/vnd.ahead.space": ["ahead"], "application/vnd.airzip.filesecure.azf": ["azf"], "application/vnd.airzip.filesecure.azs": ["azs"], "application/vnd.amazon.ebook": ["azw"], "application/vnd.americandynamics.acc": ["acc"], "application/vnd.amiga.ami": ["ami"], "application/vnd.android.package-archive": ["apk"], "application/vnd.anser-web-certificate-issue-initiation": ["cii"], "application/vnd.anser-web-funds-transfer-initiation": ["fti"], "application/vnd.antix.game-component": ["atx"], "application/vnd.apple.installer+xml": ["mpkg"], "application/vnd.apple.mpegurl": ["m3u8"], "application/vnd.apple.pkpass": ["pkpass"], "application/vnd.aristanetworks.swi": ["swi"], "application/vnd.astraea-software.iota": ["iota"], "application/vnd.audiograph": ["aep"], "application/vnd.blueice.multipass": ["mpm"], "application/vnd.bmi": ["bmi"], "application/vnd.businessobjects": ["rep"], "application/vnd.chemdraw+xml": ["cdxml"], "application/vnd.chipnuts.karaoke-mmd": ["mmd"], "application/vnd.cinderella": ["cdy"], "application/vnd.claymore": ["cla"], "application/vnd.cloanto.rp9": ["rp9"], "application/vnd.clonk.c4group": ["c4g", "c4d", "c4f", "c4p", "c4u"], "application/vnd.cluetrust.cartomobile-config": ["c11amc"], "application/vnd.cluetrust.cartomobile-config-pkg": ["c11amz"], "application/vnd.commonspace": ["csp"], "application/vnd.contact.cmsg": ["cdbcmsg"], "application/vnd.cosmocaller": ["cmc"], "application/vnd.crick.clicker": ["clkx"], "application/vnd.crick.clicker.keyboard": ["clkk"], "application/vnd.crick.clicker.palette": ["clkp"], "application/vnd.crick.clicker.template": ["clkt"], "application/vnd.crick.clicker.wordbank": ["clkw"], "application/vnd.criticaltools.wbs+xml": ["wbs"], "application/vnd.ctc-posml": ["pml"], "application/vnd.cups-ppd": ["ppd"], "application/vnd.curl.car": ["car"], "application/vnd.curl.pcurl": ["pcurl"], "application/vnd.dart": ["dart"], "application/vnd.data-vision.rdz": ["rdz"], "application/vnd.dece.data": ["uvf", "uvvf", "uvd", "uvvd"], "application/vnd.dece.ttml+xml": ["uvt", "uvvt"], "application/vnd.dece.unspecified": ["uvx", "uvvx"], "application/vnd.dece.zip": ["uvz", "uvvz"], "application/vnd.denovo.fcselayout-link": ["fe_launch"], "application/vnd.dna": ["dna"], "application/vnd.dolby.mlp": ["mlp"], "application/vnd.dpgraph": ["dpg"], "application/vnd.dreamfactory": ["dfac"], "application/vnd.ds-keypoint": ["kpxx"], "application/vnd.dvb.ait": ["ait"], "application/vnd.dvb.service": ["svc"], "application/vnd.dynageo": ["geo"], "application/vnd.ecowin.chart": ["mag"], "application/vnd.enliven": ["nml"], "application/vnd.epson.esf": ["esf"], "application/vnd.epson.msf": ["msf"], "application/vnd.epson.quickanime": ["qam"], "application/vnd.epson.salt": ["slt"], "application/vnd.epson.ssf": ["ssf"], "application/vnd.eszigno3+xml": ["es3", "et3"], "application/vnd.ezpix-album": ["ez2"], "application/vnd.ezpix-package": ["ez3"], "application/vnd.fdf": ["fdf"], "application/vnd.fdsn.mseed": ["mseed"], "application/vnd.fdsn.seed": ["seed", "dataless"], "application/vnd.flographit": ["gph"], "application/vnd.fluxtime.clip": ["ftc"], "application/vnd.framemaker": ["fm", "frame", "maker", "book"], "application/vnd.frogans.fnc": ["fnc"], "application/vnd.frogans.ltf": ["ltf"], "application/vnd.fsc.weblaunch": ["fsc"], "application/vnd.fujitsu.oasys": ["oas"], "application/vnd.fujitsu.oasys2": ["oa2"], "application/vnd.fujitsu.oasys3": ["oa3"], "application/vnd.fujitsu.oasysgp": ["fg5"], "application/vnd.fujitsu.oasysprs": ["bh2"], "application/vnd.fujixerox.ddd": ["ddd"], "application/vnd.fujixerox.docuworks": ["xdw"], "application/vnd.fujixerox.docuworks.binder": ["xbd"], "application/vnd.fuzzysheet": ["fzs"], "application/vnd.genomatix.tuxedo": ["txd"], "application/vnd.geogebra.file": ["ggb"], "application/vnd.geogebra.tool": ["ggt"], "application/vnd.geometry-explorer": ["gex", "gre"], "application/vnd.geonext": ["gxt"], "application/vnd.geoplan": ["g2w"], "application/vnd.geospace": ["g3w"], "application/vnd.gmx": ["gmx"], "application/vnd.google-apps.document": ["gdoc"], "application/vnd.google-apps.presentation": ["gslides"], "application/vnd.google-apps.spreadsheet": ["gsheet"], "application/vnd.google-earth.kml+xml": ["kml"], "application/vnd.google-earth.kmz": ["kmz"], "application/vnd.grafeq": ["gqf", "gqs"], "application/vnd.groove-account": ["gac"], "application/vnd.groove-help": ["ghf"], "application/vnd.groove-identity-message": ["gim"], "application/vnd.groove-injector": ["grv"], "application/vnd.groove-tool-message": ["gtm"], "application/vnd.groove-tool-template": ["tpl"], "application/vnd.groove-vcard": ["vcg"], "application/vnd.hal+xml": ["hal"], "application/vnd.handheld-entertainment+xml": ["zmm"], "application/vnd.hbci": ["hbci"], "application/vnd.hhe.lesson-player": ["les"], "application/vnd.hp-hpgl": ["hpgl"], "application/vnd.hp-hpid": ["hpid"], "application/vnd.hp-hps": ["hps"], "application/vnd.hp-jlyt": ["jlt"], "application/vnd.hp-pcl": ["pcl"], "application/vnd.hp-pclxl": ["pclxl"], "application/vnd.hydrostatix.sof-data": ["sfd-hdstx"], "application/vnd.ibm.minipay": ["mpy"], "application/vnd.ibm.modcap": ["afp", "listafp", "list3820"], "application/vnd.ibm.rights-management": ["irm"], "application/vnd.ibm.secure-container": ["sc"], "application/vnd.iccprofile": ["icc", "icm"], "application/vnd.igloader": ["igl"], "application/vnd.immervision-ivp": ["ivp"], "application/vnd.immervision-ivu": ["ivu"], "application/vnd.insors.igm": ["igm"], "application/vnd.intercon.formnet": ["xpw", "xpx"], "application/vnd.intergeo": ["i2g"], "application/vnd.intu.qbo": ["qbo"], "application/vnd.intu.qfx": ["qfx"], "application/vnd.ipunplugged.rcprofile": ["rcprofile"], "application/vnd.irepository.package+xml": ["irp"], "application/vnd.is-xpr": ["xpr"], "application/vnd.isac.fcs": ["fcs"], "application/vnd.jam": ["jam"], "application/vnd.jcp.javame.midlet-rms": ["rms"], "application/vnd.jisp": ["jisp"], "application/vnd.joost.joda-archive": ["joda"], "application/vnd.kahootz": ["ktz", "ktr"], "application/vnd.kde.karbon": ["karbon"], "application/vnd.kde.kchart": ["chrt"], "application/vnd.kde.kformula": ["kfo"], "application/vnd.kde.kivio": ["flw"], "application/vnd.kde.kontour": ["kon"], "application/vnd.kde.kpresenter": ["kpr", "kpt"], "application/vnd.kde.kspread": ["ksp"], "application/vnd.kde.kword": ["kwd", "kwt"], "application/vnd.kenameaapp": ["htke"], "application/vnd.kidspiration": ["kia"], "application/vnd.kinar": ["kne", "knp"], "application/vnd.koan": ["skp", "skd", "skt", "skm"], "application/vnd.kodak-descriptor": ["sse"], "application/vnd.las.las+xml": ["lasxml"], "application/vnd.llamagraphics.life-balance.desktop": ["lbd"], "application/vnd.llamagraphics.life-balance.exchange+xml": ["lbe"], "application/vnd.lotus-1-2-3": ["123"], "application/vnd.lotus-approach": ["apr"], "application/vnd.lotus-freelance": ["pre"], "application/vnd.lotus-notes": ["nsf"], "application/vnd.lotus-organizer": ["org"], "application/vnd.lotus-screencam": ["scm"], "application/vnd.lotus-wordpro": ["lwp"], "application/vnd.macports.portpkg": ["portpkg"], "application/vnd.mcd": ["mcd"], "application/vnd.medcalcdata": ["mc1"], "application/vnd.mediastation.cdkey": ["cdkey"], "application/vnd.mfer": ["mwf"], "application/vnd.mfmp": ["mfm"], "application/vnd.micrografx.flo": ["flo"], "application/vnd.micrografx.igx": ["igx"], "application/vnd.mif": ["mif"], "application/vnd.mobius.daf": ["daf"], "application/vnd.mobius.dis": ["dis"], "application/vnd.mobius.mbk": ["mbk"], "application/vnd.mobius.mqy": ["mqy"], "application/vnd.mobius.msl": ["msl"], "application/vnd.mobius.plc": ["plc"], "application/vnd.mobius.txf": ["txf"], "application/vnd.mophun.application": ["mpn"], "application/vnd.mophun.certificate": ["mpc"], "application/vnd.mozilla.xul+xml": ["xul"], "application/vnd.ms-artgalry": ["cil"], "application/vnd.ms-cab-compressed": ["cab"], "application/vnd.ms-excel": ["xls", "xlm", "xla", "xlc", "xlt", "xlw"], "application/vnd.ms-excel.addin.macroenabled.12": ["xlam"], "application/vnd.ms-excel.sheet.binary.macroenabled.12": ["xlsb"], "application/vnd.ms-excel.sheet.macroenabled.12": ["xlsm"], "application/vnd.ms-excel.template.macroenabled.12": ["xltm"], "application/vnd.ms-fontobject": ["eot"], "application/vnd.ms-htmlhelp": ["chm"], "application/vnd.ms-ims": ["ims"], "application/vnd.ms-lrm": ["lrm"], "application/vnd.ms-officetheme": ["thmx"], "application/vnd.ms-outlook": ["msg"], "application/vnd.ms-pki.seccat": ["cat"], "application/vnd.ms-pki.stl": ["stl"], "application/vnd.ms-powerpoint": ["ppt", "pps", "pot"], "application/vnd.ms-powerpoint.addin.macroenabled.12": ["ppam"], "application/vnd.ms-powerpoint.presentation.macroenabled.12": ["pptm"], "application/vnd.ms-powerpoint.slide.macroenabled.12": ["sldm"], "application/vnd.ms-powerpoint.slideshow.macroenabled.12": ["ppsm"], "application/vnd.ms-powerpoint.template.macroenabled.12": ["potm"], "application/vnd.ms-project": ["mpp", "mpt"], "application/vnd.ms-word.document.macroenabled.12": ["docm"], "application/vnd.ms-word.template.macroenabled.12": ["dotm"], "application/vnd.ms-works": ["wps", "wks", "wcm", "wdb"], "application/vnd.ms-wpl": ["wpl"], "application/vnd.ms-xpsdocument": ["xps"], "application/vnd.mseq": ["mseq"], "application/vnd.musician": ["mus"], "application/vnd.muvee.style": ["msty"], "application/vnd.mynfc": ["taglet"], "application/vnd.neurolanguage.nlu": ["nlu"], "application/vnd.nitf": ["ntf", "nitf"], "application/vnd.noblenet-directory": ["nnd"], "application/vnd.noblenet-sealer": ["nns"], "application/vnd.noblenet-web": ["nnw"], "application/vnd.nokia.n-gage.data": ["ngdat"], "application/vnd.nokia.n-gage.symbian.install": ["n-gage"], "application/vnd.nokia.radio-preset": ["rpst"], "application/vnd.nokia.radio-presets": ["rpss"], "application/vnd.novadigm.edm": ["edm"], "application/vnd.novadigm.edx": ["edx"], "application/vnd.novadigm.ext": ["ext"], "application/vnd.oasis.opendocument.chart": ["odc"], "application/vnd.oasis.opendocument.chart-template": ["otc"], "application/vnd.oasis.opendocument.database": ["odb"], "application/vnd.oasis.opendocument.formula": ["odf"], "application/vnd.oasis.opendocument.formula-template": ["odft"], "application/vnd.oasis.opendocument.graphics": ["odg"], "application/vnd.oasis.opendocument.graphics-template": ["otg"], "application/vnd.oasis.opendocument.image": ["odi"], "application/vnd.oasis.opendocument.image-template": ["oti"], "application/vnd.oasis.opendocument.presentation": ["odp"], "application/vnd.oasis.opendocument.presentation-template": ["otp"], "application/vnd.oasis.opendocument.spreadsheet": ["ods"], "application/vnd.oasis.opendocument.spreadsheet-template": ["ots"], "application/vnd.oasis.opendocument.text": ["odt"], "application/vnd.oasis.opendocument.text-master": ["odm"], "application/vnd.oasis.opendocument.text-template": ["ott"], "application/vnd.oasis.opendocument.text-web": ["oth"], "application/vnd.olpc-sugar": ["xo"], "application/vnd.oma.dd2+xml": ["dd2"], "application/vnd.openofficeorg.extension": ["oxt"], "application/vnd.openxmlformats-officedocument.presentationml.presentation": ["pptx"], "application/vnd.openxmlformats-officedocument.presentationml.slide": ["sldx"], "application/vnd.openxmlformats-officedocument.presentationml.slideshow": ["ppsx"], "application/vnd.openxmlformats-officedocument.presentationml.template": ["potx"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ["xlsx"], "application/vnd.openxmlformats-officedocument.spreadsheetml.template": ["xltx"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ["docx"], "application/vnd.openxmlformats-officedocument.wordprocessingml.template": ["dotx"], "application/vnd.osgeo.mapguide.package": ["mgp"], "application/vnd.osgi.dp": ["dp"], "application/vnd.osgi.subsystem": ["esa"], "application/vnd.palm": ["pdb", "pqa", "oprc"], "application/vnd.pawaafile": ["paw"], "application/vnd.pg.format": ["str"], "application/vnd.pg.osasli": ["ei6"], "application/vnd.picsel": ["efif"], "application/vnd.pmi.widget": ["wg"], "application/vnd.pocketlearn": ["plf"], "application/vnd.powerbuilder6": ["pbd"], "application/vnd.previewsystems.box": ["box"], "application/vnd.proteus.magazine": ["mgz"], "application/vnd.publishare-delta-tree": ["qps"], "application/vnd.pvi.ptid1": ["ptid"], "application/vnd.quark.quarkxpress": ["qxd", "qxt", "qwd", "qwt", "qxl", "qxb"], "application/vnd.realvnc.bed": ["bed"], "application/vnd.recordare.musicxml": ["mxl"], "application/vnd.recordare.musicxml+xml": ["musicxml"], "application/vnd.rig.cryptonote": ["cryptonote"], "application/vnd.rim.cod": ["cod"], "application/vnd.rn-realmedia": ["rm"], "application/vnd.rn-realmedia-vbr": ["rmvb"], "application/vnd.route66.link66+xml": ["link66"], "application/vnd.sailingtracker.track": ["st"], "application/vnd.seemail": ["see"], "application/vnd.sema": ["sema"], "application/vnd.semd": ["semd"], "application/vnd.semf": ["semf"], "application/vnd.shana.informed.formdata": ["ifm"], "application/vnd.shana.informed.formtemplate": ["itp"], "application/vnd.shana.informed.interchange": ["iif"], "application/vnd.shana.informed.package": ["ipk"], "application/vnd.simtech-mindmapper": ["twd", "twds"], "application/vnd.smaf": ["mmf"], "application/vnd.smart.teacher": ["teacher"], "application/vnd.solent.sdkm+xml": ["sdkm", "sdkd"], "application/vnd.spotfire.dxp": ["dxp"], "application/vnd.spotfire.sfs": ["sfs"], "application/vnd.stardivision.calc": ["sdc"], "application/vnd.stardivision.draw": ["sda"], "application/vnd.stardivision.impress": ["sdd"], "application/vnd.stardivision.math": ["smf"], "application/vnd.stardivision.writer": ["sdw", "vor"], "application/vnd.stardivision.writer-global": ["sgl"], "application/vnd.stepmania.package": ["smzip"], "application/vnd.stepmania.stepchart": ["sm"], "application/vnd.sun.wadl+xml": ["wadl"], "application/vnd.sun.xml.calc": ["sxc"], "application/vnd.sun.xml.calc.template": ["stc"], "application/vnd.sun.xml.draw": ["sxd"], "application/vnd.sun.xml.draw.template": ["std"], "application/vnd.sun.xml.impress": ["sxi"], "application/vnd.sun.xml.impress.template": ["sti"], "application/vnd.sun.xml.math": ["sxm"], "application/vnd.sun.xml.writer": ["sxw"], "application/vnd.sun.xml.writer.global": ["sxg"], "application/vnd.sun.xml.writer.template": ["stw"], "application/vnd.sus-calendar": ["sus", "susp"], "application/vnd.svd": ["svd"], "application/vnd.symbian.install": ["sis", "sisx"], "application/vnd.syncml+xml": ["xsm"], "application/vnd.syncml.dm+wbxml": ["bdm"], "application/vnd.syncml.dm+xml": ["xdm"], "application/vnd.tao.intent-module-archive": ["tao"], "application/vnd.tcpdump.pcap": ["pcap", "cap", "dmp"], "application/vnd.tmobile-livetv": ["tmo"], "application/vnd.trid.tpt": ["tpt"], "application/vnd.triscape.mxs": ["mxs"], "application/vnd.trueapp": ["tra"], "application/vnd.ufdl": ["ufd", "ufdl"], "application/vnd.uiq.theme": ["utz"], "application/vnd.umajin": ["umj"], "application/vnd.unity": ["unityweb"], "application/vnd.uoml+xml": ["uoml"], "application/vnd.vcx": ["vcx"], "application/vnd.visio": ["vsd", "vst", "vss", "vsw"], "application/vnd.visionary": ["vis"], "application/vnd.vsf": ["vsf"], "application/vnd.wap.wbxml": ["wbxml"], "application/vnd.wap.wmlc": ["wmlc"], "application/vnd.wap.wmlscriptc": ["wmlsc"], "application/vnd.webturbo": ["wtb"], "application/vnd.wolfram.player": ["nbp"], "application/vnd.wordperfect": ["wpd"], "application/vnd.wqd": ["wqd"], "application/vnd.wt.stf": ["stf"], "application/vnd.xara": ["xar"], "application/vnd.xfdl": ["xfdl"], "application/vnd.yamaha.hv-dic": ["hvd"], "application/vnd.yamaha.hv-script": ["hvs"], "application/vnd.yamaha.hv-voice": ["hvp"], "application/vnd.yamaha.openscoreformat": ["osf"], "application/vnd.yamaha.openscoreformat.osfpvg+xml": ["osfpvg"], "application/vnd.yamaha.smaf-audio": ["saf"], "application/vnd.yamaha.smaf-phrase": ["spf"], "application/vnd.yellowriver-custom-menu": ["cmp"], "application/vnd.zul": ["zir", "zirz"], "application/vnd.zzazz.deck+xml": ["zaz"], "application/voicexml+xml": ["vxml"], "application/wasm": ["wasm"], "application/widget": ["wgt"], "application/winhlp": ["hlp"], "application/wsdl+xml": ["wsdl"], "application/wspolicy+xml": ["wspolicy"], "application/x-7z-compressed": ["7z"], "application/x-abiword": ["abw"], "application/x-ace-compressed": ["ace"], "application/x-apple-diskimage": [], "application/x-arj": ["arj"], "application/x-authorware-bin": ["aab", "x32", "u32", "vox"], "application/x-authorware-map": ["aam"], "application/x-authorware-seg": ["aas"], "application/x-bcpio": ["bcpio"], "application/x-bdoc": [], "application/x-bittorrent": ["torrent"], "application/x-blorb": ["blb", "blorb"], "application/x-bzip": ["bz"], "application/x-bzip2": ["bz2", "boz"], "application/x-cbr": ["cbr", "cba", "cbt", "cbz", "cb7"], "application/x-cdlink": ["vcd"], "application/x-cfs-compressed": ["cfs"], "application/x-chat": ["chat"], "application/x-chess-pgn": ["pgn"], "application/x-chrome-extension": ["crx"], "application/x-cocoa": ["cco"], "application/x-conference": ["nsc"], "application/x-cpio": ["cpio"], "application/x-csh": ["csh"], "application/x-debian-package": ["udeb"], "application/x-dgc-compressed": ["dgc"], "application/x-director": ["dir", "dcr", "dxr", "cst", "cct", "cxt", "w3d", "fgd", "swa"], "application/x-doom": ["wad"], "application/x-dtbncx+xml": ["ncx"], "application/x-dtbook+xml": ["dtb"], "application/x-dtbresource+xml": ["res"], "application/x-dvi": ["dvi"], "application/x-envoy": ["evy"], "application/x-eva": ["eva"], "application/x-font-bdf": ["bdf"], "application/x-font-ghostscript": ["gsf"], "application/x-font-linux-psf": ["psf"], "application/x-font-pcf": ["pcf"], "application/x-font-snf": ["snf"], "application/x-font-type1": ["pfa", "pfb", "pfm", "afm"], "application/x-freearc": ["arc"], "application/x-futuresplash": ["spl"], "application/x-gca-compressed": ["gca"], "application/x-glulx": ["ulx"], "application/x-gnumeric": ["gnumeric"], "application/x-gramps-xml": ["gramps"], "application/x-gtar": ["gtar"], "application/x-hdf": ["hdf"], "application/x-httpd-php": ["php"], "application/x-install-instructions": ["install"], "application/x-iso9660-image": [], "application/x-java-archive-diff": ["jardiff"], "application/x-java-jnlp-file": ["jnlp"], "application/x-latex": ["latex"], "application/x-lua-bytecode": ["luac"], "application/x-lzh-compressed": ["lzh", "lha"], "application/x-makeself": ["run"], "application/x-mie": ["mie"], "application/x-mobipocket-ebook": ["prc", "mobi"], "application/x-ms-application": ["application"], "application/x-ms-shortcut": ["lnk"], "application/x-ms-wmd": ["wmd"], "application/x-ms-wmz": ["wmz"], "application/x-ms-xbap": ["xbap"], "application/x-msaccess": ["mdb"], "application/x-msbinder": ["obd"], "application/x-mscardfile": ["crd"], "application/x-msclip": ["clp"], "application/x-msdos-program": [], "application/x-msdownload": ["com", "bat"], "application/x-msmediaview": ["mvb", "m13", "m14"], "application/x-msmetafile": ["wmf", "emf", "emz"], "application/x-msmoney": ["mny"], "application/x-mspublisher": ["pub"], "application/x-msschedule": ["scd"], "application/x-msterminal": ["trm"], "application/x-mswrite": ["wri"], "application/x-netcdf": ["nc", "cdf"], "application/x-ns-proxy-autoconfig": ["pac"], "application/x-nzb": ["nzb"], "application/x-perl": ["pl", "pm"], "application/x-pilot": [], "application/x-pkcs12": ["p12", "pfx"], "application/x-pkcs7-certificates": ["p7b", "spc"], "application/x-pkcs7-certreqresp": ["p7r"], "application/x-rar-compressed": ["rar"], "application/x-redhat-package-manager": ["rpm"], "application/x-research-info-systems": ["ris"], "application/x-sea": ["sea"], "application/x-sh": ["sh"], "application/x-shar": ["shar"], "application/x-shockwave-flash": ["swf"], "application/x-silverlight-app": ["xap"], "application/x-sql": ["sql"], "application/x-stuffit": ["sit"], "application/x-stuffitx": ["sitx"], "application/x-subrip": ["srt"], "application/x-sv4cpio": ["sv4cpio"], "application/x-sv4crc": ["sv4crc"], "application/x-t3vm-image": ["t3"], "application/x-tads": ["gam"], "application/x-tar": ["tar"], "application/x-tcl": ["tcl", "tk"], "application/x-tex": ["tex"], "application/x-tex-tfm": ["tfm"], "application/x-texinfo": ["texinfo", "texi"], "application/x-tgif": ["obj"], "application/x-ustar": ["ustar"], "application/x-virtualbox-hdd": ["hdd"], "application/x-virtualbox-ova": ["ova"], "application/x-virtualbox-ovf": ["ovf"], "application/x-virtualbox-vbox": ["vbox"], "application/x-virtualbox-vbox-extpack": ["vbox-extpack"], "application/x-virtualbox-vdi": ["vdi"], "application/x-virtualbox-vhd": ["vhd"], "application/x-virtualbox-vmdk": ["vmdk"], "application/x-wais-source": ["src"], "application/x-web-app-manifest+json": ["webapp"], "application/x-x509-ca-cert": ["der", "crt", "pem"], "application/x-xfig": ["fig"], "application/x-xliff+xml": ["xlf"], "application/x-xpinstall": ["xpi"], "application/x-xz": ["xz"], "application/x-zmachine": ["z1", "z2", "z3", "z4", "z5", "z6", "z7", "z8"], "application/xaml+xml": ["xaml"], "application/xcap-diff+xml": ["xdf"], "application/xenc+xml": ["xenc"], "application/xhtml+xml": ["xhtml", "xht"], "application/xml": ["xml", "xsl", "xsd", "rng"], "application/xml-dtd": ["dtd"], "application/xop+xml": ["xop"], "application/xproc+xml": ["xpl"], "application/xslt+xml": ["xslt"], "application/xspf+xml": ["xspf"], "application/xv+xml": ["mxml", "xhvml", "xvml", "xvm"], "application/yang": ["yang"], "application/yin+xml": ["yin"], "application/zip": ["zip"], "audio/3gpp": [], "audio/adpcm": ["adp"], "audio/basic": ["au", "snd"], "audio/midi": ["mid", "midi", "kar", "rmi"], "audio/mp3": [], "audio/mp4": ["m4a", "mp4a"], "audio/mpeg": ["mpga", "mp2", "mp2a", "mp3", "m2a", "m3a"], "audio/ogg": ["oga", "ogg", "spx"], "audio/s3m": ["s3m"], "audio/silk": ["sil"], "audio/vnd.dece.audio": ["uva", "uvva"], "audio/vnd.digital-winds": ["eol"], "audio/vnd.dra": ["dra"], "audio/vnd.dts": ["dts"], "audio/vnd.dts.hd": ["dtshd"], "audio/vnd.lucent.voice": ["lvp"], "audio/vnd.ms-playready.media.pya": ["pya"], "audio/vnd.nuera.ecelp4800": ["ecelp4800"], "audio/vnd.nuera.ecelp7470": ["ecelp7470"], "audio/vnd.nuera.ecelp9600": ["ecelp9600"], "audio/vnd.rip": ["rip"], "audio/wav": ["wav"], "audio/wave": [], "audio/webm": ["weba"], "audio/x-aac": ["aac"], "audio/x-aiff": ["aif", "aiff", "aifc"], "audio/x-caf": ["caf"], "audio/x-flac": ["flac"], "audio/x-m4a": [], "audio/x-matroska": ["mka"], "audio/x-mpegurl": ["m3u"], "audio/x-ms-wax": ["wax"], "audio/x-ms-wma": ["wma"], "audio/x-pn-realaudio": ["ram", "ra"], "audio/x-pn-realaudio-plugin": ["rmp"], "audio/x-realaudio": [], "audio/x-wav": [], "audio/xm": ["xm"], "chemical/x-cdx": ["cdx"], "chemical/x-cif": ["cif"], "chemical/x-cmdf": ["cmdf"], "chemical/x-cml": ["cml"], "chemical/x-csml": ["csml"], "chemical/x-xyz": ["xyz"], "font/collection": ["ttc"], "font/otf": ["otf"], "font/ttf": ["ttf"], "font/woff": ["woff"], "font/woff2": ["woff2"], "image/apng": ["apng"], "image/bmp": ["bmp"], "image/cgm": ["cgm"], "image/g3fax": ["g3"], "image/gif": ["gif"], "image/ief": ["ief"], "image/jp2": ["jp2", "jpg2"], "image/jpeg": ["jpeg", "jpg", "jpe"], "image/jpm": ["jpm"], "image/jpx": ["jpx", "jpf"], "image/ktx": ["ktx"], "image/png": ["png"], "image/prs.btif": ["btif"], "image/sgi": ["sgi"], "image/svg+xml": ["svg", "svgz"], "image/tiff": ["tiff", "tif"], "image/vnd.adobe.photoshop": ["psd"], "image/vnd.dece.graphic": ["uvi", "uvvi", "uvg", "uvvg"], "image/vnd.djvu": ["djvu", "djv"], "image/vnd.dvb.subtitle": [], "image/vnd.dwg": ["dwg"], "image/vnd.dxf": ["dxf"], "image/vnd.fastbidsheet": ["fbs"], "image/vnd.fpx": ["fpx"], "image/vnd.fst": ["fst"], "image/vnd.fujixerox.edmics-mmr": ["mmr"], "image/vnd.fujixerox.edmics-rlc": ["rlc"], "image/vnd.ms-modi": ["mdi"], "image/vnd.ms-photo": ["wdp"], "image/vnd.net-fpx": ["npx"], "image/vnd.wap.wbmp": ["wbmp"], "image/vnd.xiff": ["xif"], "image/webp": ["webp"], "image/x-3ds": ["3ds"], "image/x-cmu-raster": ["ras"], "image/x-cmx": ["cmx"], "image/x-freehand": ["fh", "fhc", "fh4", "fh5", "fh7"], "image/x-icon": ["ico"], "image/x-jng": ["jng"], "image/x-mrsid-image": ["sid"], "image/x-ms-bmp": [], "image/x-pcx": ["pcx"], "image/x-pict": ["pic", "pct"], "image/x-portable-anymap": ["pnm"], "image/x-portable-bitmap": ["pbm"], "image/x-portable-graymap": ["pgm"], "image/x-portable-pixmap": ["ppm"], "image/x-rgb": ["rgb"], "image/x-tga": ["tga"], "image/x-xbitmap": ["xbm"], "image/x-xpixmap": ["xpm"], "image/x-xwindowdump": ["xwd"], "message/rfc822": ["eml", "mime"], "model/gltf+json": ["gltf"], "model/gltf-binary": ["glb"], "model/iges": ["igs", "iges"], "model/mesh": ["msh", "mesh", "silo"], "model/vnd.collada+xml": ["dae"], "model/vnd.dwf": ["dwf"], "model/vnd.gdl": ["gdl"], "model/vnd.gtw": ["gtw"], "model/vnd.mts": ["mts"], "model/vnd.vtu": ["vtu"], "model/vrml": ["wrl", "vrml"], "model/x3d+binary": ["x3db", "x3dbz"], "model/x3d+vrml": ["x3dv", "x3dvz"], "model/x3d+xml": ["x3d", "x3dz"], "text/cache-manifest": ["appcache", "manifest"], "text/calendar": ["ics", "ifb"], "text/coffeescript": ["coffee", "litcoffee"], "text/css": ["css"], "text/csv": ["csv"], "text/hjson": ["hjson"], "text/html": ["html", "htm", "shtml"], "text/jade": ["jade"], "text/jsx": ["jsx"], "text/less": ["less"], "text/markdown": ["markdown", "md"], "text/mathml": ["mml"], "text/n3": ["n3"], "text/plain": ["txt", "text", "conf", "def", "list", "log", "in", "ini"], "text/prs.lines.tag": ["dsc"], "text/richtext": ["rtx"], "text/rtf": [], "text/sgml": ["sgml", "sgm"], "text/slim": ["slim", "slm"], "text/stylus": ["stylus", "styl"], "text/tab-separated-values": ["tsv"], "text/troff": ["t", "tr", "roff", "man", "me", "ms"], "text/turtle": ["ttl"], "text/uri-list": ["uri", "uris", "urls"], "text/vcard": ["vcard"], "text/vnd.curl": ["curl"], "text/vnd.curl.dcurl": ["dcurl"], "text/vnd.curl.mcurl": ["mcurl"], "text/vnd.curl.scurl": ["scurl"], "text/vnd.dvb.subtitle": ["sub"], "text/vnd.fly": ["fly"], "text/vnd.fmi.flexstor": ["flx"], "text/vnd.graphviz": ["gv"], "text/vnd.in3d.3dml": ["3dml"], "text/vnd.in3d.spot": ["spot"], "text/vnd.sun.j2me.app-descriptor": ["jad"], "text/vnd.wap.wml": ["wml"], "text/vnd.wap.wmlscript": ["wmls"], "text/vtt": ["vtt"], "text/x-asm": ["s", "asm"], "text/x-c": ["c", "cc", "cxx", "cpp", "h", "hh", "dic"], "text/x-component": ["htc"], "text/x-fortran": ["f", "for", "f77", "f90"], "text/x-handlebars-template": ["hbs"], "text/x-java-source": ["java"], "text/x-lua": ["lua"], "text/x-markdown": ["mkd"], "text/x-nfo": ["nfo"], "text/x-opml": ["opml"], "text/x-org": [], "text/x-pascal": ["p", "pas"], "text/x-processing": ["pde"], "text/x-sass": ["sass"], "text/x-scss": ["scss"], "text/x-setext": ["etx"], "text/x-sfv": ["sfv"], "text/x-suse-ymp": ["ymp"], "text/x-uuencode": ["uu"], "text/x-vcalendar": ["vcs"], "text/x-vcard": ["vcf"], "text/xml": [], "text/yaml": ["yaml", "yml"], "video/3gpp": ["3gp", "3gpp"], "video/3gpp2": ["3g2"], "video/h261": ["h261"], "video/h263": ["h263"], "video/h264": ["h264"], "video/jpeg": ["jpgv"], "video/jpm": ["jpgm"], "video/mj2": ["mj2", "mjp2"], "video/mp2t": ["ts"], "video/mp4": ["mp4", "mp4v", "mpg4"], "video/mpeg": ["mpeg", "mpg", "mpe", "m1v", "m2v"], "video/ogg": ["ogv"], "video/quicktime": ["qt", "mov"], "video/vnd.dece.hd": ["uvh", "uvvh"], "video/vnd.dece.mobile": ["uvm", "uvvm"], "video/vnd.dece.pd": ["uvp", "uvvp"], "video/vnd.dece.sd": ["uvs", "uvvs"], "video/vnd.dece.video": ["uvv", "uvvv"], "video/vnd.dvb.file": ["dvb"], "video/vnd.fvt": ["fvt"], "video/vnd.mpegurl": ["mxu", "m4u"], "video/vnd.ms-playready.media.pyv": ["pyv"], "video/vnd.uvvu.mp4": ["uvu", "uvvu"], "video/vnd.vivo": ["viv"], "video/webm": ["webm"], "video/x-f4v": ["f4v"], "video/x-fli": ["fli"], "video/x-flv": ["flv"], "video/x-m4v": ["m4v"], "video/x-matroska": ["mkv", "mk3d", "mks"], "video/x-mng": ["mng"], "video/x-ms-asf": ["asf", "asx"], "video/x-ms-vob": ["vob"], "video/x-ms-wm": ["wm"], "video/x-ms-wmv": ["wmv"], "video/x-ms-wmx": ["wmx"], "video/x-ms-wvx": ["wvx"], "video/x-msvideo": ["avi"], "video/x-sgi-movie": ["movie"], "video/x-smv": ["smv"], "x-conference/x-cooltalk": ["ice"] };
   }
 });
 
-// node_modules/send/node_modules/mime/mime.js
+// node_modules/mime/mime.js
 var require_mime = __commonJS({
-  "node_modules/send/node_modules/mime/mime.js"(exports2, module2) {
+  "node_modules/mime/mime.js"(exports2, module2) {
     var path2 = require("path");
     var fs3 = require("fs");
     function Mime() {
@@ -28641,9 +28882,9 @@ var require_extend = __commonJS({
   }
 });
 
-// node_modules/gaxios/package.json
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/package.json
 var require_package = __commonJS({
-  "node_modules/gaxios/package.json"(exports2, module2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/package.json"(exports2, module2) {
     module2.exports = {
       name: "gaxios",
       version: "8.4.0",
@@ -28759,18 +29000,18 @@ var require_package = __commonJS({
   }
 });
 
-// node_modules/gaxios/build/cjs/src/util.cjs
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/util.cjs
 var require_util = __commonJS({
-  "node_modules/gaxios/build/cjs/src/util.cjs"(exports2, module2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/util.cjs"(exports2, module2) {
     "use strict";
     var pkg = require_package();
     module2.exports = { pkg };
   }
 });
 
-// node_modules/gaxios/build/cjs/src/common.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/common.js
 var require_common = __commonJS({
-  "node_modules/gaxios/build/cjs/src/common.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/common.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -29010,9 +29251,9 @@ var require_common = __commonJS({
   }
 });
 
-// node_modules/gaxios/build/cjs/src/retry.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/retry.js
 var require_retry = __commonJS({
-  "node_modules/gaxios/build/cjs/src/retry.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/retry.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.getRetryConfig = getRetryConfig;
@@ -29116,9 +29357,9 @@ var require_retry = __commonJS({
   }
 });
 
-// node_modules/gaxios/build/cjs/src/interceptor.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/interceptor.js
 var require_interceptor = __commonJS({
-  "node_modules/gaxios/build/cjs/src/interceptor.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/interceptor.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GaxiosInterceptorManager = void 0;
@@ -34842,10 +35083,10 @@ var init_esm_min = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/errors/base.js
+// node_modules/node-fetch/src/errors/base.js
 var FetchBaseError;
 var init_base = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/errors/base.js"() {
+  "node_modules/node-fetch/src/errors/base.js"() {
     FetchBaseError = class extends Error {
       constructor(message2, type) {
         super(message2);
@@ -34862,10 +35103,10 @@ var init_base = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/errors/fetch-error.js
+// node_modules/node-fetch/src/errors/fetch-error.js
 var FetchError;
 var init_fetch_error = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/errors/fetch-error.js"() {
+  "node_modules/node-fetch/src/errors/fetch-error.js"() {
     init_base();
     FetchError = class extends FetchBaseError {
       /**
@@ -34884,10 +35125,10 @@ var init_fetch_error = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/utils/is.js
+// node_modules/node-fetch/src/utils/is.js
 var NAME, isURLSearchParameters, isBlob, isAbortSignal, isDomainOrSubdomain, isSameProtocol;
 var init_is = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/utils/is.js"() {
+  "node_modules/node-fetch/src/utils/is.js"() {
     NAME = Symbol.toStringTag;
     isURLSearchParameters = (object2) => {
       return typeof object2 === "object" && typeof object2.append === "function" && typeof object2.delete === "function" && typeof object2.get === "function" && typeof object2.getAll === "function" && typeof object2.has === "function" && typeof object2.set === "function" && typeof object2.sort === "function" && object2[NAME] === "URLSearchParams";
@@ -34990,7 +35231,7 @@ var init_from = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/utils/multipart-parser.js
+// node_modules/node-fetch/src/utils/multipart-parser.js
 var multipart_parser_exports = {};
 __export(multipart_parser_exports, {
   toFormData: () => toFormData
@@ -35084,7 +35325,7 @@ async function toFormData(Body2, ct) {
 }
 var s, S2, f3, F, LF, CR, SPACE, HYPHEN2, COLON, A, Z, lower, noop, MultipartParser;
 var init_multipart_parser = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/utils/multipart-parser.js"() {
+  "node_modules/node-fetch/src/utils/multipart-parser.js"() {
     init_from();
     init_esm_min();
     s = 0;
@@ -35352,7 +35593,7 @@ var init_multipart_parser = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/body.js
+// node_modules/node-fetch/src/body.js
 async function consumeBody(data4) {
   if (data4[INTERNALS].disturbed) {
     throw new TypeError(`body used already for: ${data4.url}`);
@@ -35399,7 +35640,7 @@ async function consumeBody(data4) {
 }
 var import_node_stream, import_node_util, import_node_buffer, pipeline, INTERNALS, Body, clone, getNonSpecFormDataBoundary, extractContentType, getTotalBytes, writeToStream;
 var init_body = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/body.js"() {
+  "node_modules/node-fetch/src/body.js"() {
     import_node_stream = __toESM(require("node:stream"), 1);
     import_node_util = require("node:util");
     import_node_buffer = require("node:buffer");
@@ -35610,7 +35851,7 @@ var init_body = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/headers.js
+// node_modules/node-fetch/src/headers.js
 function fromRawHeaders(headers = []) {
   return new Headers2(
     headers.reduce((result, value, index, array) => {
@@ -35631,7 +35872,7 @@ function fromRawHeaders(headers = []) {
 }
 var import_node_util2, import_node_http, validateHeaderName, validateHeaderValue, Headers2;
 var init_headers = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/headers.js"() {
+  "node_modules/node-fetch/src/headers.js"() {
     import_node_util2 = require("node:util");
     import_node_http = __toESM(require("node:http"), 1);
     validateHeaderName = typeof import_node_http.default.validateHeaderName === "function" ? import_node_http.default.validateHeaderName : (name) => {
@@ -35801,10 +36042,10 @@ var init_headers = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/utils/is-redirect.js
+// node_modules/node-fetch/src/utils/is-redirect.js
 var redirectStatus, isRedirect;
 var init_is_redirect = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/utils/is-redirect.js"() {
+  "node_modules/node-fetch/src/utils/is-redirect.js"() {
     redirectStatus = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
     isRedirect = (code) => {
       return redirectStatus.has(code);
@@ -35812,10 +36053,10 @@ var init_is_redirect = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/response.js
+// node_modules/node-fetch/src/response.js
 var INTERNALS2, Response;
 var init_response = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/response.js"() {
+  "node_modules/node-fetch/src/response.js"() {
     init_headers();
     init_body();
     init_is_redirect();
@@ -35938,10 +36179,10 @@ var init_response = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/utils/get-search.js
+// node_modules/node-fetch/src/utils/get-search.js
 var getSearch;
 var init_get_search = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/utils/get-search.js"() {
+  "node_modules/node-fetch/src/utils/get-search.js"() {
     getSearch = (parsedURL) => {
       if (parsedURL.search) {
         return parsedURL.search;
@@ -35953,7 +36194,7 @@ var init_get_search = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/utils/referrer.js
+// node_modules/node-fetch/src/utils/referrer.js
 function stripURLForUseAsAReferrer(url, originOnly = false) {
   if (url == null) {
     return "no-referrer";
@@ -36081,7 +36322,7 @@ function parseReferrerPolicyFromHeader(headers) {
 }
 var import_node_net, ReferrerPolicy, DEFAULT_REFERRER_POLICY;
 var init_referrer = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/utils/referrer.js"() {
+  "node_modules/node-fetch/src/utils/referrer.js"() {
     import_node_net = require("node:net");
     ReferrerPolicy = /* @__PURE__ */ new Set([
       "",
@@ -36098,10 +36339,10 @@ var init_referrer = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/request.js
+// node_modules/node-fetch/src/request.js
 var import_node_url, import_node_util3, INTERNALS3, isRequest, doBadDataWarn, Request, getNodeRequestOptions;
 var init_request = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/request.js"() {
+  "node_modules/node-fetch/src/request.js"() {
     import_node_url = require("node:url");
     import_node_util3 = require("node:util");
     init_headers();
@@ -36303,10 +36544,10 @@ var init_request = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/errors/abort-error.js
+// node_modules/node-fetch/src/errors/abort-error.js
 var AbortError;
 var init_abort_error = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/errors/abort-error.js"() {
+  "node_modules/node-fetch/src/errors/abort-error.js"() {
     init_base();
     AbortError = class extends FetchBaseError {
       constructor(message2, type = "aborted") {
@@ -36316,7 +36557,7 @@ var init_abort_error = __esm({
   }
 });
 
-// node_modules/gaxios/node_modules/node-fetch/src/index.js
+// node_modules/node-fetch/src/index.js
 var src_exports = {};
 __export(src_exports, {
   AbortError: () => AbortError,
@@ -36597,7 +36838,7 @@ function fixResponseChunkedTransferBadEnding(request, errorCallback) {
 }
 var import_node_http2, import_node_https, import_node_zlib, import_node_stream2, import_node_buffer2, supportedSchemas;
 var init_src = __esm({
-  "node_modules/gaxios/node_modules/node-fetch/src/index.js"() {
+  "node_modules/node-fetch/src/index.js"() {
     import_node_http2 = __toESM(require("node:http"), 1);
     import_node_https = __toESM(require("node:https"), 1);
     import_node_zlib = __toESM(require("node:zlib"), 1);
@@ -36619,9 +36860,9 @@ var init_src = __esm({
   }
 });
 
-// node_modules/gaxios/build/cjs/src/gaxios.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/gaxios.js
 var require_gaxios = __commonJS({
-  "node_modules/gaxios/build/cjs/src/gaxios.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/gaxios.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -37230,9 +37471,9 @@ Content-Type: ${partContentType}\r
   }
 });
 
-// node_modules/gaxios/build/cjs/src/index.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/index.js
 var require_src6 = __commonJS({
-  "node_modules/gaxios/build/cjs/src/index.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -39029,9 +39270,9 @@ var require_json_bigint = __commonJS({
   }
 });
 
-// node_modules/gcp-metadata/build/src/gcp-residency.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/gcp-residency.js
 var require_gcp_residency = __commonJS({
-  "node_modules/gcp-metadata/build/src/gcp-residency.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/gcp-residency.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GCE_LINUX_BIOS_PATHS = void 0;
@@ -39089,9 +39330,9 @@ var require_gcp_residency = __commonJS({
   }
 });
 
-// node_modules/google-logging-utils/build/src/colours.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/colours.js
 var require_colours = __commonJS({
-  "node_modules/google-logging-utils/build/src/colours.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/colours.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.Colours = void 0;
@@ -39150,9 +39391,9 @@ var require_colours = __commonJS({
   }
 });
 
-// node_modules/google-logging-utils/build/src/types.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/types.js
 var require_types2 = __commonJS({
-  "node_modules/google-logging-utils/build/src/types.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/types.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.LogSeverity = void 0;
@@ -39167,9 +39408,9 @@ var require_types2 = __commonJS({
   }
 });
 
-// node_modules/google-logging-utils/build/src/logging-utils.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/logging-utils.js
 var require_logging_utils = __commonJS({
-  "node_modules/google-logging-utils/build/src/logging-utils.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/logging-utils.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -39560,9 +39801,9 @@ var require_logging_utils = __commonJS({
   }
 });
 
-// node_modules/google-logging-utils/build/src/index.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/index.js
 var require_src7 = __commonJS({
-  "node_modules/google-logging-utils/build/src/index.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -39590,9 +39831,9 @@ var require_src7 = __commonJS({
   }
 });
 
-// node_modules/gcp-metadata/build/src/index.js
+// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/index.js
 var require_src8 = __commonJS({
-  "node_modules/gcp-metadata/build/src/index.js"(exports2) {
+  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -56354,9 +56595,9 @@ var require_timespan = __commonJS({
   }
 });
 
-// node_modules/semver/internal/constants.js
+// node_modules/jsonwebtoken/node_modules/semver/internal/constants.js
 var require_constants2 = __commonJS({
-  "node_modules/semver/internal/constants.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/internal/constants.js"(exports2, module2) {
     "use strict";
     var SEMVER_SPEC_VERSION = "2.0.0";
     var MAX_LENGTH = 256;
@@ -56414,9 +56655,9 @@ var require_constants2 = __commonJS({
   }
 });
 
-// node_modules/semver/internal/debug.js
+// node_modules/jsonwebtoken/node_modules/semver/internal/debug.js
 var require_debug5 = __commonJS({
-  "node_modules/semver/internal/debug.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/internal/debug.js"(exports2, module2) {
     "use strict";
     var debug = typeof process === "object" && process.env && process.env.NODE_DEBUG && /\bsemver\b/i.test(process.env.NODE_DEBUG) ? (...args) => console.error("SEMVER", ...args) : () => {
     };
@@ -56424,9 +56665,9 @@ var require_debug5 = __commonJS({
   }
 });
 
-// node_modules/semver/internal/re.js
+// node_modules/jsonwebtoken/node_modules/semver/internal/re.js
 var require_re = __commonJS({
-  "node_modules/semver/internal/re.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/internal/re.js"(exports2, module2) {
     "use strict";
     var {
       MAX_SAFE_COMPONENT_LENGTH,
@@ -56512,9 +56753,9 @@ var require_re = __commonJS({
   }
 });
 
-// node_modules/semver/internal/parse-options.js
+// node_modules/jsonwebtoken/node_modules/semver/internal/parse-options.js
 var require_parse_options = __commonJS({
-  "node_modules/semver/internal/parse-options.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/internal/parse-options.js"(exports2, module2) {
     "use strict";
     var looseOption = Object.freeze({ loose: true });
     var emptyOpts = Object.freeze({});
@@ -56531,9 +56772,9 @@ var require_parse_options = __commonJS({
   }
 });
 
-// node_modules/semver/internal/identifiers.js
+// node_modules/jsonwebtoken/node_modules/semver/internal/identifiers.js
 var require_identifiers = __commonJS({
-  "node_modules/semver/internal/identifiers.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/internal/identifiers.js"(exports2, module2) {
     "use strict";
     var numeric = /^[0-9]+$/;
     var compareIdentifiers = (a, b2) => {
@@ -56556,9 +56797,9 @@ var require_identifiers = __commonJS({
   }
 });
 
-// node_modules/semver/classes/semver.js
+// node_modules/jsonwebtoken/node_modules/semver/classes/semver.js
 var require_semver = __commonJS({
-  "node_modules/semver/classes/semver.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/classes/semver.js"(exports2, module2) {
     "use strict";
     var debug = require_debug5();
     var { MAX_LENGTH, MAX_SAFE_INTEGER } = require_constants2();
@@ -56848,9 +57089,9 @@ var require_semver = __commonJS({
   }
 });
 
-// node_modules/semver/functions/parse.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/parse.js
 var require_parse3 = __commonJS({
-  "node_modules/semver/functions/parse.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/parse.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var parse = (version2, options, throwErrors = false) => {
@@ -56870,9 +57111,9 @@ var require_parse3 = __commonJS({
   }
 });
 
-// node_modules/semver/functions/valid.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/valid.js
 var require_valid = __commonJS({
-  "node_modules/semver/functions/valid.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/valid.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var valid = (version2, options) => {
@@ -56883,9 +57124,9 @@ var require_valid = __commonJS({
   }
 });
 
-// node_modules/semver/functions/clean.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/clean.js
 var require_clean = __commonJS({
-  "node_modules/semver/functions/clean.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/clean.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var clean = (version2, options) => {
@@ -56896,9 +57137,9 @@ var require_clean = __commonJS({
   }
 });
 
-// node_modules/semver/functions/inc.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/inc.js
 var require_inc = __commonJS({
-  "node_modules/semver/functions/inc.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/inc.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var inc = (version2, release, options, identifier, identifierBase) => {
@@ -56920,9 +57161,9 @@ var require_inc = __commonJS({
   }
 });
 
-// node_modules/semver/functions/diff.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/diff.js
 var require_diff = __commonJS({
-  "node_modules/semver/functions/diff.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/diff.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var diff = (version1, version2) => {
@@ -56964,9 +57205,9 @@ var require_diff = __commonJS({
   }
 });
 
-// node_modules/semver/functions/major.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/major.js
 var require_major = __commonJS({
-  "node_modules/semver/functions/major.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/major.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var major = (a, loose) => new SemVer(a, loose).major;
@@ -56974,9 +57215,9 @@ var require_major = __commonJS({
   }
 });
 
-// node_modules/semver/functions/minor.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/minor.js
 var require_minor = __commonJS({
-  "node_modules/semver/functions/minor.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/minor.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var minor = (a, loose) => new SemVer(a, loose).minor;
@@ -56984,9 +57225,9 @@ var require_minor = __commonJS({
   }
 });
 
-// node_modules/semver/functions/patch.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/patch.js
 var require_patch = __commonJS({
-  "node_modules/semver/functions/patch.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/patch.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var patch = (a, loose) => new SemVer(a, loose).patch;
@@ -56994,9 +57235,9 @@ var require_patch = __commonJS({
   }
 });
 
-// node_modules/semver/functions/prerelease.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/prerelease.js
 var require_prerelease = __commonJS({
-  "node_modules/semver/functions/prerelease.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/prerelease.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var prerelease = (version2, options) => {
@@ -57007,9 +57248,9 @@ var require_prerelease = __commonJS({
   }
 });
 
-// node_modules/semver/functions/compare.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/compare.js
 var require_compare = __commonJS({
-  "node_modules/semver/functions/compare.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/compare.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var compare = (a, b2, loose) => new SemVer(a, loose).compare(new SemVer(b2, loose));
@@ -57017,9 +57258,9 @@ var require_compare = __commonJS({
   }
 });
 
-// node_modules/semver/functions/rcompare.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/rcompare.js
 var require_rcompare = __commonJS({
-  "node_modules/semver/functions/rcompare.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/rcompare.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var rcompare = (a, b2, loose) => compare(b2, a, loose);
@@ -57027,9 +57268,9 @@ var require_rcompare = __commonJS({
   }
 });
 
-// node_modules/semver/functions/compare-loose.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/compare-loose.js
 var require_compare_loose = __commonJS({
-  "node_modules/semver/functions/compare-loose.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/compare-loose.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var compareLoose = (a, b2) => compare(a, b2, true);
@@ -57037,9 +57278,9 @@ var require_compare_loose = __commonJS({
   }
 });
 
-// node_modules/semver/functions/compare-build.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/compare-build.js
 var require_compare_build = __commonJS({
-  "node_modules/semver/functions/compare-build.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/compare-build.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var compareBuild = (a, b2, loose) => {
@@ -57051,9 +57292,9 @@ var require_compare_build = __commonJS({
   }
 });
 
-// node_modules/semver/functions/sort.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/sort.js
 var require_sort = __commonJS({
-  "node_modules/semver/functions/sort.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/sort.js"(exports2, module2) {
     "use strict";
     var compareBuild = require_compare_build();
     var sort = (list, loose) => list.sort((a, b2) => compareBuild(a, b2, loose));
@@ -57061,9 +57302,9 @@ var require_sort = __commonJS({
   }
 });
 
-// node_modules/semver/functions/rsort.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/rsort.js
 var require_rsort = __commonJS({
-  "node_modules/semver/functions/rsort.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/rsort.js"(exports2, module2) {
     "use strict";
     var compareBuild = require_compare_build();
     var rsort = (list, loose) => list.sort((a, b2) => compareBuild(b2, a, loose));
@@ -57071,9 +57312,9 @@ var require_rsort = __commonJS({
   }
 });
 
-// node_modules/semver/functions/gt.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/gt.js
 var require_gt = __commonJS({
-  "node_modules/semver/functions/gt.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/gt.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var gt = (a, b2, loose) => compare(a, b2, loose) > 0;
@@ -57081,9 +57322,9 @@ var require_gt = __commonJS({
   }
 });
 
-// node_modules/semver/functions/lt.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/lt.js
 var require_lt = __commonJS({
-  "node_modules/semver/functions/lt.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/lt.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var lt = (a, b2, loose) => compare(a, b2, loose) < 0;
@@ -57091,9 +57332,9 @@ var require_lt = __commonJS({
   }
 });
 
-// node_modules/semver/functions/eq.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/eq.js
 var require_eq = __commonJS({
-  "node_modules/semver/functions/eq.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/eq.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var eq = (a, b2, loose) => compare(a, b2, loose) === 0;
@@ -57101,9 +57342,9 @@ var require_eq = __commonJS({
   }
 });
 
-// node_modules/semver/functions/neq.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/neq.js
 var require_neq = __commonJS({
-  "node_modules/semver/functions/neq.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/neq.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var neq = (a, b2, loose) => compare(a, b2, loose) !== 0;
@@ -57111,9 +57352,9 @@ var require_neq = __commonJS({
   }
 });
 
-// node_modules/semver/functions/gte.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/gte.js
 var require_gte = __commonJS({
-  "node_modules/semver/functions/gte.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/gte.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var gte = (a, b2, loose) => compare(a, b2, loose) >= 0;
@@ -57121,9 +57362,9 @@ var require_gte = __commonJS({
   }
 });
 
-// node_modules/semver/functions/lte.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/lte.js
 var require_lte = __commonJS({
-  "node_modules/semver/functions/lte.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/lte.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var lte = (a, b2, loose) => compare(a, b2, loose) <= 0;
@@ -57131,9 +57372,9 @@ var require_lte = __commonJS({
   }
 });
 
-// node_modules/semver/functions/cmp.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/cmp.js
 var require_cmp = __commonJS({
-  "node_modules/semver/functions/cmp.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/cmp.js"(exports2, module2) {
     "use strict";
     var eq = require_eq();
     var neq = require_neq();
@@ -57181,9 +57422,9 @@ var require_cmp = __commonJS({
   }
 });
 
-// node_modules/semver/functions/coerce.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/coerce.js
 var require_coerce = __commonJS({
-  "node_modules/semver/functions/coerce.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/coerce.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var parse = require_parse3();
@@ -57227,9 +57468,9 @@ var require_coerce = __commonJS({
   }
 });
 
-// node_modules/semver/functions/truncate.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/truncate.js
 var require_truncate = __commonJS({
-  "node_modules/semver/functions/truncate.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/truncate.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var constants = require_constants2();
@@ -57268,9 +57509,9 @@ var require_truncate = __commonJS({
   }
 });
 
-// node_modules/semver/internal/lrucache.js
+// node_modules/jsonwebtoken/node_modules/semver/internal/lrucache.js
 var require_lrucache = __commonJS({
-  "node_modules/semver/internal/lrucache.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/internal/lrucache.js"(exports2, module2) {
     "use strict";
     var LRUCache = class {
       constructor() {
@@ -57306,9 +57547,9 @@ var require_lrucache = __commonJS({
   }
 });
 
-// node_modules/semver/internal/trim-comparator-whitespace.js
+// node_modules/jsonwebtoken/node_modules/semver/internal/trim-comparator-whitespace.js
 var require_trim_comparator_whitespace = __commonJS({
-  "node_modules/semver/internal/trim-comparator-whitespace.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/internal/trim-comparator-whitespace.js"(exports2, module2) {
     "use strict";
     var {
       MAX_LENGTH,
@@ -57497,9 +57738,9 @@ var require_trim_comparator_whitespace = __commonJS({
   }
 });
 
-// node_modules/semver/classes/range.js
+// node_modules/jsonwebtoken/node_modules/semver/classes/range.js
 var require_range2 = __commonJS({
-  "node_modules/semver/classes/range.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/classes/range.js"(exports2, module2) {
     "use strict";
     var SPACE_CHARACTERS = /\s+/g;
     var Range = class _Range {
@@ -57882,9 +58123,9 @@ var require_range2 = __commonJS({
   }
 });
 
-// node_modules/semver/classes/comparator.js
+// node_modules/jsonwebtoken/node_modules/semver/classes/comparator.js
 var require_comparator = __commonJS({
-  "node_modules/semver/classes/comparator.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/classes/comparator.js"(exports2, module2) {
     "use strict";
     var ANY = /* @__PURE__ */ Symbol("SemVer ANY");
     var Comparator = class _Comparator {
@@ -57995,9 +58236,9 @@ var require_comparator = __commonJS({
   }
 });
 
-// node_modules/semver/functions/satisfies.js
+// node_modules/jsonwebtoken/node_modules/semver/functions/satisfies.js
 var require_satisfies = __commonJS({
-  "node_modules/semver/functions/satisfies.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/functions/satisfies.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var satisfies = (version2, range, options) => {
@@ -58012,9 +58253,9 @@ var require_satisfies = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/to-comparators.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/to-comparators.js
 var require_to_comparators = __commonJS({
-  "node_modules/semver/ranges/to-comparators.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/to-comparators.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var toComparators = (range, options) => new Range(range, options).set.map((comp) => comp.map((c) => c.value).join(" ").trim().split(" "));
@@ -58022,9 +58263,9 @@ var require_to_comparators = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/max-satisfying.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/max-satisfying.js
 var require_max_satisfying = __commonJS({
-  "node_modules/semver/ranges/max-satisfying.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/max-satisfying.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range2();
@@ -58051,9 +58292,9 @@ var require_max_satisfying = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/min-satisfying.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/min-satisfying.js
 var require_min_satisfying = __commonJS({
-  "node_modules/semver/ranges/min-satisfying.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/min-satisfying.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range2();
@@ -58080,9 +58321,9 @@ var require_min_satisfying = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/min-version.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/min-version.js
 var require_min_version = __commonJS({
-  "node_modules/semver/ranges/min-version.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/min-version.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range2();
@@ -58139,9 +58380,9 @@ var require_min_version = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/valid.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/valid.js
 var require_valid2 = __commonJS({
-  "node_modules/semver/ranges/valid.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/valid.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var validRange = (range, options) => {
@@ -58155,9 +58396,9 @@ var require_valid2 = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/outside.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/outside.js
 var require_outside = __commonJS({
-  "node_modules/semver/ranges/outside.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/outside.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Comparator = require_comparator();
@@ -58224,9 +58465,9 @@ var require_outside = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/gtr.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/gtr.js
 var require_gtr = __commonJS({
-  "node_modules/semver/ranges/gtr.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/gtr.js"(exports2, module2) {
     "use strict";
     var outside = require_outside();
     var gtr = (version2, range, options) => outside(version2, range, ">", options);
@@ -58234,9 +58475,9 @@ var require_gtr = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/ltr.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/ltr.js
 var require_ltr = __commonJS({
-  "node_modules/semver/ranges/ltr.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/ltr.js"(exports2, module2) {
     "use strict";
     var outside = require_outside();
     var ltr = (version2, range, options) => outside(version2, range, "<", options);
@@ -58244,9 +58485,9 @@ var require_ltr = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/intersects.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/intersects.js
 var require_intersects = __commonJS({
-  "node_modules/semver/ranges/intersects.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/intersects.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var intersects = (r1, r2, options) => {
@@ -58258,9 +58499,9 @@ var require_intersects = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/simplify.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/simplify.js
 var require_simplify = __commonJS({
-  "node_modules/semver/ranges/simplify.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/simplify.js"(exports2, module2) {
     "use strict";
     var satisfies = require_satisfies();
     var compare = require_compare();
@@ -58308,9 +58549,9 @@ var require_simplify = __commonJS({
   }
 });
 
-// node_modules/semver/ranges/subset.js
+// node_modules/jsonwebtoken/node_modules/semver/ranges/subset.js
 var require_subset = __commonJS({
-  "node_modules/semver/ranges/subset.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/ranges/subset.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var Comparator = require_comparator();
@@ -58470,9 +58711,9 @@ var require_subset = __commonJS({
   }
 });
 
-// node_modules/semver/index.js
+// node_modules/jsonwebtoken/node_modules/semver/index.js
 var require_semver2 = __commonJS({
-  "node_modules/semver/index.js"(exports2, module2) {
+  "node_modules/jsonwebtoken/node_modules/semver/index.js"(exports2, module2) {
     "use strict";
     var internalRe = require_re();
     var constants = require_constants2();
@@ -62587,56 +62828,56 @@ var require_request2 = __commonJS({
   }
 });
 
-// node_modules/jwks-rsa/node_modules/lru-cache/dist/commonjs/node/index.min.js
+// node_modules/lru-cache/dist/commonjs/node/index.min.js
 var require_index_min = __commonJS({
-  "node_modules/jwks-rsa/node_modules/lru-cache/dist/commonjs/node/index.min.js"(exports2) {
+  "node_modules/lru-cache/dist/commonjs/node/index.min.js"(exports2) {
     "use strict";
-    var x2 = (c, t2) => () => (t2 || c((t2 = { exports: {} }).exports, t2), t2.exports);
-    var I = x2((W) => {
+    var U = (u, t2) => () => (t2 || u((t2 = { exports: {} }).exports, t2), t2.exports);
+    var P = U((D) => {
       "use strict";
-      Object.defineProperty(W, "__esModule", { value: true });
-      W.tracing = W.metrics = void 0;
-      var U = require("node:diagnostics_channel");
-      W.metrics = (0, U.channel)("lru-cache:metrics");
-      W.tracing = (0, U.tracingChannel)("lru-cache");
+      Object.defineProperty(D, "__esModule", { value: true });
+      D.tracing = D.metrics = void 0;
+      var I = require("node:diagnostics_channel");
+      D.metrics = (0, I.channel)("lru-cache:metrics");
+      D.tracing = (0, I.tracingChannel)("lru-cache");
     });
-    var G = x2((R) => {
+    var G = U((L) => {
       "use strict";
-      Object.defineProperty(R, "__esModule", { value: true });
-      R.defaultPerf = void 0;
-      R.defaultPerf = typeof performance == "object" && performance && typeof performance.now == "function" ? performance : Date;
+      Object.defineProperty(L, "__esModule", { value: true });
+      L.defaultPerf = void 0;
+      L.defaultPerf = typeof performance == "object" && performance && typeof performance.now == "function" ? performance : Date;
     });
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.LRUCache = void 0;
-    var p = I();
-    var B = G();
-    var L = () => p.metrics.hasSubscribers || p.tracing.hasSubscribers;
-    var k = /* @__PURE__ */ new Set();
-    var P = typeof process == "object" && process ? process : {};
-    var H = (c, t2, i2, e2) => {
-      typeof P.emitWarning == "function" ? P.emitWarning(c, t2, i2, e2) : console.error(`[${i2}] ${t2}: ${c}`);
+    var b2 = P();
+    var H = G();
+    var M = () => b2.metrics.hasSubscribers || b2.tracing.hasSubscribers;
+    var V = /* @__PURE__ */ new Set();
+    var k = typeof process == "object" && process ? process : {};
+    var q = (u, t2, i2, e2) => {
+      typeof k.emitWarning == "function" ? k.emitWarning(u, t2, i2, e2) : console.error(`[${i2}] ${t2}: ${u}`);
     };
-    var N3 = (c) => !k.has(c);
-    var E = (c) => !!c && c === Math.floor(c) && c > 0 && isFinite(c);
-    var V = (c) => E(c) ? c <= Math.pow(2, 8) ? Uint8Array : c <= Math.pow(2, 16) ? Uint16Array : c <= Math.pow(2, 32) ? Uint32Array : c <= Number.MAX_SAFE_INTEGER ? D : null : null;
-    var D = class extends Array {
+    var N3 = (u) => !V.has(u);
+    var z = (u) => !!u && u === Math.floor(u) && u > 0 && isFinite(u);
+    var B = (u) => z(u) ? u <= Math.pow(2, 8) ? Uint8Array : u <= Math.pow(2, 16) ? Uint16Array : u <= Math.pow(2, 32) ? Uint32Array : u <= Number.MAX_SAFE_INTEGER ? R : null : null;
+    var R = class extends Array {
       constructor(t2) {
         super(t2), this.fill(0);
       }
     };
-    var M = class c {
+    var x2 = class u {
       heap;
       length;
-      static #o = false;
+      static #l = false;
       static create(t2) {
-        let i2 = V(t2);
+        let i2 = B(t2);
         if (!i2) return [];
-        c.#o = true;
-        let e2 = new c(t2, i2);
-        return c.#o = false, e2;
+        u.#l = true;
+        let e2 = new u(t2, i2);
+        return u.#l = false, e2;
       }
       constructor(t2, i2) {
-        if (!c.#o) throw new TypeError("instantiate Stack using Stack.create(n)");
+        if (!u.#l) throw new TypeError("instantiate Stack using Stack.create(n)");
         this.heap = new i2(t2), this.length = 0;
       }
       push(t2) {
@@ -62646,17 +62887,17 @@ var require_index_min = __commonJS({
         return this.heap[--this.length];
       }
     };
-    var j = class c {
-      #o;
-      #a;
-      #m;
+    var j = class u {
+      #l;
+      #f;
+      #p;
       #R;
-      #b;
+      #S;
       #U;
       #I;
-      #S;
+      #b;
       get perf() {
-        return this.#S;
+        return this.#b;
       }
       ttl;
       ttlResolution;
@@ -62673,6 +62914,7 @@ var require_index_min = __commonJS({
       allowStaleOnFetchAbort;
       allowStaleOnFetchRejection;
       ignoreFetchAbort;
+      staleFetchTimeout;
       backgroundFetchSize;
       #n;
       #w = 0;
@@ -62680,9 +62922,9 @@ var require_index_min = __commonJS({
       #s;
       #i;
       #t;
-      #f;
+      #c;
       #u;
-      #l;
+      #o;
       #h;
       #y;
       #r;
@@ -62691,21 +62933,21 @@ var require_index_min = __commonJS({
       #d;
       #g;
       #v;
-      #G;
-      #c;
-      #C;
+      #P;
+      #a;
+      #L;
       static unsafeExposeInternals(t2) {
-        return { starts: t2.#T, ttls: t2.#d, autopurgeTimers: t2.#g, sizes: t2.#F, keyMap: t2.#s, keyList: t2.#i, valList: t2.#t, next: t2.#f, prev: t2.#u, get head() {
-          return t2.#l;
+        return { starts: t2.#T, ttls: t2.#d, autopurgeTimers: t2.#g, sizes: t2.#F, keyMap: t2.#s, keyList: t2.#i, valList: t2.#t, next: t2.#c, prev: t2.#u, get head() {
+          return t2.#o;
         }, get tail() {
           return t2.#h;
-        }, free: t2.#y, isBackgroundFetch: (i2) => t2.#e(i2), backgroundFetch: (i2, e2, s2, n2) => t2.#k(i2, e2, s2, n2), moveToTail: (i2) => t2.#x(i2), indexes: (i2) => t2.#z(i2), rindexes: (i2) => t2.#E(i2), isStale: (i2) => t2.#p(i2) };
+        }, free: t2.#y, isBackgroundFetch: (i2) => t2.#e(i2), backgroundFetch: (i2, e2, s2, n2) => t2.#k(i2, e2, s2, n2), moveToTail: (i2) => t2.#j(i2), indexes: (i2) => t2.#A(i2), rindexes: (i2) => t2.#E(i2), isStale: (i2) => t2.#m(i2) };
       }
       get max() {
-        return this.#o;
+        return this.#l;
       }
       get maxSize() {
-        return this.#a;
+        return this.#f;
       }
       get calculatedSize() {
         return this.#_;
@@ -62720,74 +62962,76 @@ var require_index_min = __commonJS({
         return this.#I;
       }
       get dispose() {
-        return this.#m;
+        return this.#p;
       }
       get onInsert() {
         return this.#R;
       }
       get disposeAfter() {
-        return this.#b;
+        return this.#S;
       }
       constructor(t2) {
-        let { max: i2 = 0, ttl: e2, ttlResolution: s2 = 1, ttlAutopurge: n2, updateAgeOnGet: h2, updateAgeOnHas: l, allowStale: r2, dispose: o, onInsert: f4, disposeAfter: a, noDisposeOnSet: T, noUpdateTTL: u, maxSize: m2 = 0, maxEntrySize: S3 = 0, sizeCalculation: A2, fetchMethod: F2, memoMethod: z, noDeleteOnFetchRejection: d, noDeleteOnStaleGet: b2, allowStaleOnFetchRejection: g, allowStaleOnFetchAbort: _, ignoreFetchAbort: w, backgroundFetchSize: v = 1, perf: y } = t2;
-        if (v !== 0 && !E(v)) throw new TypeError("backgroundFetchSize must be a nonnegative integer");
-        if (this.backgroundFetchSize = v, y !== void 0 && typeof y?.now != "function") throw new TypeError("perf option must have a now() method if specified");
-        if (this.#S = y ?? B.defaultPerf, i2 !== 0 && !E(i2)) throw new TypeError("max option must be a nonnegative integer");
-        let O = i2 ? V(i2) : Array;
-        if (!O) throw new Error("invalid max value: " + i2);
-        if (this.#o = i2, this.#a = m2, this.maxEntrySize = S3 || this.#a, this.sizeCalculation = A2, this.sizeCalculation) {
-          if (!this.#a && !this.maxEntrySize) throw new TypeError("cannot set sizeCalculation without setting maxSize or maxEntrySize");
+        let { max: i2 = 0, ttl: e2, ttlResolution: s2 = 1, ttlAutopurge: n2, updateAgeOnGet: h2, updateAgeOnHas: l, allowStale: r2, dispose: o, onInsert: c, disposeAfter: d, noDisposeOnSet: y, noUpdateTTL: f4, maxSize: S3 = 0, maxEntrySize: _ = 0, sizeCalculation: A2, fetchMethod: v, memoMethod: E, noDeleteOnFetchRejection: O, noDeleteOnStaleGet: a, allowStaleOnFetchRejection: m2, allowStaleOnFetchAbort: p, ignoreFetchAbort: w, staleFetchTimeout: F2, backgroundFetchSize: T = 1, perf: g } = t2;
+        if (T !== 0 && !z(T)) throw new TypeError("backgroundFetchSize must be a nonnegative integer");
+        if (this.backgroundFetchSize = T, g !== void 0 && typeof g?.now != "function") throw new TypeError("perf option must have a now() method if specified");
+        if (this.#b = g ?? H.defaultPerf, i2 !== 0 && !z(i2)) throw new TypeError("max option must be a nonnegative integer");
+        let W = i2 ? B(i2) : Array;
+        if (!W) throw new Error("invalid max value: " + i2);
+        if (this.#l = i2, this.#f = S3, this.maxEntrySize = _ || this.#f, this.sizeCalculation = A2, this.sizeCalculation) {
+          if (!this.#f && !this.maxEntrySize) throw new TypeError("cannot set sizeCalculation without setting maxSize or maxEntrySize");
           if (typeof this.sizeCalculation != "function") throw new TypeError("sizeCalculation set to non-function");
         }
-        if (z !== void 0 && typeof z != "function") throw new TypeError("memoMethod must be a function if defined");
-        if (this.#I = z, F2 !== void 0 && typeof F2 != "function") throw new TypeError("fetchMethod must be a function if specified");
-        if (this.#U = F2, this.#G = !!F2, this.#s = /* @__PURE__ */ new Map(), this.#i = Array.from({ length: i2 }).fill(void 0), this.#t = Array.from({ length: i2 }).fill(void 0), this.#f = new O(i2), this.#u = new O(i2), this.#l = 0, this.#h = 0, this.#y = M.create(i2), this.#n = 0, this.#_ = 0, typeof o == "function" && (this.#m = o), typeof f4 == "function" && (this.#R = f4), typeof a == "function" ? (this.#b = a, this.#r = []) : (this.#b = void 0, this.#r = void 0), this.#v = !!this.#m, this.#C = !!this.#R, this.#c = !!this.#b, this.noDisposeOnSet = !!T, this.noUpdateTTL = !!u, this.noDeleteOnFetchRejection = !!d, this.allowStaleOnFetchRejection = !!g, this.allowStaleOnFetchAbort = !!_, this.ignoreFetchAbort = !!w, this.maxEntrySize !== 0) {
-          if (this.#a !== 0 && !E(this.#a)) throw new TypeError("maxSize must be a positive integer if specified");
-          if (!E(this.maxEntrySize)) throw new TypeError("maxEntrySize must be a positive integer if specified");
+        if (E !== void 0 && typeof E != "function") throw new TypeError("memoMethod must be a function if defined");
+        if (this.#I = E, v !== void 0 && typeof v != "function") throw new TypeError("fetchMethod must be a function if specified");
+        if (this.#U = v, this.#P = !!v, this.#s = /* @__PURE__ */ new Map(), this.#i = Array.from({ length: i2 }).fill(void 0), this.#t = Array.from({ length: i2 }).fill(void 0), this.#c = new W(i2), this.#u = new W(i2), this.#o = 0, this.#h = 0, this.#y = x2.create(i2), this.#n = 0, this.#_ = 0, typeof o == "function" && (this.#p = o), typeof c == "function" && (this.#R = c), typeof d == "function" ? (this.#S = d, this.#r = []) : (this.#S = void 0, this.#r = void 0), this.#v = !!this.#p, this.#L = !!this.#R, this.#a = !!this.#S, this.noDisposeOnSet = !!y, this.noUpdateTTL = !!f4, this.noDeleteOnFetchRejection = !!O, this.allowStaleOnFetchRejection = !!m2, this.allowStaleOnFetchAbort = !!p, this.ignoreFetchAbort = !!w, this.staleFetchTimeout = F2 || 0, this.staleFetchTimeout && !z(this.staleFetchTimeout)) throw new TypeError("staleFetchTimeout must be a positive integer if specified");
+        if (this.maxEntrySize !== 0) {
+          if (this.#f !== 0 && !z(this.#f)) throw new TypeError("maxSize must be a positive integer if specified");
+          if (!z(this.maxEntrySize)) throw new TypeError("maxEntrySize must be a positive integer if specified");
+          if (this.#f !== 0 && this.maxEntrySize > this.#f) throw new TypeError("maxEntrySize cannot be larger than maxSize");
           this.#Y();
         }
-        if (this.allowStale = !!r2, this.noDeleteOnStaleGet = !!b2, this.updateAgeOnGet = !!h2, this.updateAgeOnHas = !!l, this.ttlResolution = E(s2) || s2 === 0 ? s2 : 1, this.ttlAutopurge = !!n2, this.ttl = e2 || 0, this.ttl) {
-          if (!E(this.ttl)) throw new TypeError("ttl must be a positive integer if specified");
+        if (this.allowStale = !!r2, this.noDeleteOnStaleGet = !!a, this.updateAgeOnGet = !!h2, this.updateAgeOnHas = !!l, this.ttlResolution = z(s2) || s2 === 0 ? s2 : 1, this.ttlAutopurge = !!n2, this.ttl = e2 || 0, this.ttl) {
+          if (!z(this.ttl)) throw new TypeError("ttl must be a positive integer if specified");
           this.#V();
         }
-        if (this.#o === 0 && this.ttl === 0 && this.#a === 0) throw new TypeError("At least one of max, maxSize, or ttl is required");
-        if (!this.ttlAutopurge && !this.#o && !this.#a) {
+        if (this.#l === 0 && this.ttl === 0 && this.#f === 0) throw new TypeError("At least one of max, maxSize, or ttl is required");
+        if (!this.ttlAutopurge && !this.#l && !this.#f) {
           let C = "LRU_CACHE_UNBOUNDED";
-          N3(C) && (k.add(C), H("TTL caching without ttlAutopurge, max, or maxSize can result in unbounded memory consumption.", "UnboundedCacheWarning", C, c));
+          N3(C) && (V.add(C), q("TTL caching without ttlAutopurge, max, or maxSize can result in unbounded memory consumption.", "UnboundedCacheWarning", C, u));
         }
       }
       getRemainingTTL(t2) {
         return this.#s.has(t2) ? 1 / 0 : 0;
       }
       #V() {
-        let t2 = new D(this.#o), i2 = new D(this.#o);
+        let t2 = new R(this.#l), i2 = new R(this.#l);
         this.#d = t2, this.#T = i2;
-        let e2 = this.ttlAutopurge ? Array.from({ length: this.#o }) : void 0;
-        this.#g = e2, this.#B = (r2, o, f4 = this.#S.now()) => {
-          i2[r2] = o !== 0 ? f4 : 0, t2[r2] = o, s2(r2, o);
-        }, this.#L = (r2) => {
-          i2[r2] = t2[r2] !== 0 ? this.#S.now() : 0, s2(r2, t2[r2]);
+        let e2 = this.ttlAutopurge ? Array.from({ length: this.#l }) : void 0;
+        this.#g = e2, this.#B = (r2, o, c = this.#b.now()) => {
+          i2[r2] = o !== 0 ? c : 0, t2[r2] = o, s2(r2, o);
+        }, this.#C = (r2) => {
+          i2[r2] = t2[r2] !== 0 ? this.#b.now() : 0, s2(r2, t2[r2]);
         };
         let s2 = this.ttlAutopurge ? (r2, o) => {
           if (e2?.[r2] && (clearTimeout(e2[r2]), e2[r2] = void 0), o && o !== 0 && e2) {
-            let f4 = Math.min(o + 1, 2147483647), a = setTimeout(() => {
-              this.#p(r2) ? (this.#A(this.#i[r2], "expire"), e2[r2] = void 0) : s2(r2, l(r2) || 1);
-            }, f4);
-            a.unref && a.unref(), e2[r2] = a;
+            let c = Math.min(o + 1, 2147483647), d = setTimeout(() => {
+              this.#m(r2) ? (this.#z(this.#i[r2], "expire"), e2[r2] = void 0) : s2(r2, l(r2) || 1);
+            }, c);
+            d.unref && d.unref(), e2[r2] = d;
           }
         } : () => {
         };
         this.#O = (r2, o) => {
           if (t2[o]) {
-            let f4 = t2[o], a = i2[o];
-            if (!f4 || !a) return;
-            r2.ttl = f4, r2.start = a, r2.now = n2 || h2();
-            let T = r2.now - a;
-            r2.remainingTTL = f4 - T;
+            let c = t2[o], d = i2[o];
+            if (!c || !d) return;
+            r2.ttl = c, r2.start = d, r2.now = n2 || h2();
+            let y = r2.now - d;
+            r2.remainingTTL = c - y;
           }
         };
         let n2 = 0, h2 = () => {
-          let r2 = this.#S.now();
+          let r2 = this.#b.now();
           if (this.ttlResolution > 0) {
             n2 = r2;
             let o = setTimeout(() => n2 = 0, this.ttlResolution);
@@ -62800,40 +63044,40 @@ var require_index_min = __commonJS({
           return o === void 0 ? 0 : l(o);
         };
         let l = (r2) => {
-          let o = t2[r2], f4 = i2[r2];
-          if (!o || !f4) return 1 / 0;
-          let a = (n2 || h2()) - f4;
-          return o - a;
+          let o = t2[r2], c = i2[r2];
+          if (!o || !c) return 1 / 0;
+          let d = (n2 || h2()) - c;
+          return o - d;
         };
-        this.#p = (r2) => {
-          let o = i2[r2], f4 = t2[r2];
-          return !!f4 && !!o && (n2 || h2()) - o > f4;
+        this.#m = (r2) => {
+          let o = i2[r2], c = t2[r2];
+          return !!c && !!o && (n2 || h2()) - o > c;
         };
       }
-      #L = () => {
+      #C = () => {
       };
       #O = () => {
       };
       #B = () => {
       };
-      #p = () => false;
+      #m = () => false;
       #Y() {
-        let t2 = new D(this.#o);
+        let t2 = new R(this.#l);
         this.#_ = 0, this.#F = t2, this.#W = (i2) => {
           this.#_ -= t2[i2], t2[i2] = 0;
         }, this.#H = (i2, e2, s2, n2) => {
-          if (!E(s2)) {
+          if (!z(s2)) {
             if (this.#e(e2)) return this.backgroundFetchSize;
             if (n2) {
               if (typeof n2 != "function") throw new TypeError("sizeCalculation must be a function");
-              if (s2 = n2(e2, i2), !E(s2)) throw new TypeError("sizeCalculation return invalid (expect positive integer)");
+              if (s2 = n2(e2, i2), !z(s2)) throw new TypeError("sizeCalculation return invalid (expect positive integer)");
             } else throw new TypeError("invalid size value (must be positive integer). When maxSize or maxEntrySize is used, sizeCalculation or size must be set.");
           }
           return s2;
         }, this.#M = (i2, e2, s2) => {
-          if (t2[i2] = e2, this.#a) {
-            let n2 = this.#a - t2[i2];
-            for (; this.#_ > n2; ) this.#P(true);
+          if (t2[i2] = e2, this.#f) {
+            let n2 = this.#f - t2[i2];
+            for (; this.#_ > n2; ) this.#G(true);
           }
           this.#_ += t2[i2], s2 && (s2.entrySize = e2, s2.totalCalculatedSize = this.#_);
         };
@@ -62846,12 +63090,12 @@ var require_index_min = __commonJS({
         if (e2 || s2) throw new TypeError("cannot set size without setting maxSize or maxEntrySize on cache");
         return 0;
       };
-      *#z({ allowStale: t2 = this.allowStale, once: i2 = true } = {}) {
+      *#A({ allowStale: t2 = this.allowStale, once: i2 = true } = {}) {
         if (this.#n) {
           let e2 = this.#w, s2 = [], n2;
-          for (let h2 = this.#h; this.#N(h2); ) {
+          for (let h2 = this.#h; this.#q(h2); ) {
             let l = false;
-            if (i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2)), !l && (t2 || !this.#p(h2)) && (yield h2), h2 === this.#l) break;
+            if (i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2)), !l && (t2 || !this.#m(h2)) && (yield h2), h2 === this.#o) break;
             h2 = this.#u[h2];
           }
         }
@@ -62859,24 +63103,29 @@ var require_index_min = __commonJS({
       *#E({ allowStale: t2 = this.allowStale, once: i2 = true } = {}) {
         if (this.#n) {
           let e2 = this.#w, s2 = [], n2;
-          for (let h2 = this.#l; this.#N(h2); ) {
+          for (let h2 = this.#o; this.#q(h2); ) {
             let l = false;
-            if (i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2)), !l && (t2 || !this.#p(h2)) && (yield h2), h2 === this.#h) break;
-            h2 = this.#f[h2];
+            i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2));
+            let r2 = h2 === this.#h;
+            if (!l && (t2 || !this.#m(h2)) && (yield h2), h2 !== this.#h) h2 = this.#c[h2];
+            else {
+              if (r2 || !i2) break;
+              h2 = this.#o;
+            }
           }
         }
       }
-      #N(t2) {
+      #q(t2) {
         return t2 !== void 0 && this.#s.get(this.#i[t2]) === t2;
       }
       *entries() {
-        for (let t2 of this.#z()) this.#t[t2] !== void 0 && this.#i[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield [this.#i[t2], this.#t[t2]]);
+        for (let t2 of this.#A()) this.#t[t2] !== void 0 && this.#i[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield [this.#i[t2], this.#t[t2]]);
       }
       *rentries() {
         for (let t2 of this.#E()) this.#t[t2] !== void 0 && this.#i[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield [this.#i[t2], this.#t[t2]]);
       }
       *keys() {
-        for (let t2 of this.#z()) {
+        for (let t2 of this.#A()) {
           let i2 = this.#i[t2];
           i2 !== void 0 && !this.#e(this.#t[t2]) && (yield i2);
         }
@@ -62888,7 +63137,7 @@ var require_index_min = __commonJS({
         }
       }
       *values() {
-        for (let t2 of this.#z()) this.#t[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield this.#t[t2]);
+        for (let t2 of this.#A()) this.#t[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield this.#t[t2]);
       }
       *rvalues() {
         for (let t2 of this.#E()) this.#t[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield this.#t[t2]);
@@ -62898,13 +63147,13 @@ var require_index_min = __commonJS({
       }
       [Symbol.toStringTag] = "LRUCache";
       find(t2, i2 = {}) {
-        for (let e2 of this.#z()) {
+        for (let e2 of this.#A()) {
           let s2 = this.#t[e2], n2 = this.#e(s2) ? s2.__staleWhileFetching : s2;
-          if (n2 !== void 0 && t2(n2, this.#i[e2], this)) return this.#j(this.#i[e2], i2);
+          if (n2 !== void 0 && t2(n2, this.#i[e2], this)) return this.#x(this.#i[e2], i2);
         }
       }
       forEach(t2, i2 = this) {
-        for (let e2 of this.#z()) {
+        for (let e2 of this.#A()) {
           let s2 = this.#t[e2], n2 = this.#e(s2) ? s2.__staleWhileFetching : s2;
           n2 !== void 0 && t2.call(i2, n2, this.#i[e2], this);
         }
@@ -62917,7 +63166,7 @@ var require_index_min = __commonJS({
       }
       purgeStale() {
         let t2 = false;
-        for (let i2 of this.#E({ allowStale: true, once: false })) this.#p(i2) && (this.#A(this.#i[i2], "expire"), t2 = true);
+        for (let i2 of this.#E({ allowStale: true, once: false })) this.#m(i2) && (this.#z(this.#i[i2], "expire"), t2 = true);
         return t2;
       }
       info(t2) {
@@ -62929,7 +63178,7 @@ var require_index_min = __commonJS({
         if (this.#d && this.#T) {
           let h2 = this.#d[i2], l = this.#T[i2];
           if (h2 && l) {
-            let r2 = h2 - (this.#S.now() - l);
+            let r2 = h2 - (this.#b.now() - l);
             n2.ttl = r2, n2.start = Date.now();
           }
         }
@@ -62937,13 +63186,13 @@ var require_index_min = __commonJS({
       }
       dump() {
         let t2 = [];
-        for (let i2 of this.#z({ allowStale: true })) {
+        for (let i2 of this.#A({ allowStale: true })) {
           let e2 = this.#i[i2], s2 = this.#t[i2], n2 = this.#e(s2) ? s2.__staleWhileFetching : s2;
           if (n2 === void 0 || e2 === void 0) continue;
           let h2 = { value: n2 };
           if (this.#d && this.#T) {
             h2.ttl = this.#d[i2];
-            let l = this.#S.now() - this.#T[i2];
+            let l = this.#b.now() - this.#T[i2];
             h2.start = Math.floor(Date.now() - l);
           }
           this.#F && (h2.size = this.#F[i2]), t2.unshift([e2, h2]);
@@ -62956,96 +63205,96 @@ var require_index_min = __commonJS({
           let s2 = { ...e2 };
           if (s2.start) {
             let n2 = Date.now() - s2.start;
-            s2.start = this.#S.now() - n2;
+            s2.start = this.#b.now() - n2;
           }
           this.#D(i2, e2.value, s2);
         }
       }
       set(t2, i2, e2 = {}) {
-        let { status: s2 = p.metrics.hasSubscribers ? {} : void 0 } = e2;
+        let { status: s2 = b2.metrics.hasSubscribers ? {} : void 0 } = e2;
         s2 && (s2.op = "set", s2.key = t2, i2 !== void 0 && (s2.value = i2), s2.cache = this);
         let n2 = this.#D(t2, i2, e2, void 0, s2);
-        return s2 && p.metrics.hasSubscribers && p.metrics.publish(s2), n2;
+        return s2 && b2.metrics.hasSubscribers && b2.metrics.publish(s2), n2;
       }
       #D(t2, i2, e2, s2, n2 = e2.status) {
-        let { ttl: h2 = this.ttl, start: l, noDisposeOnSet: r2 = this.noDisposeOnSet, sizeCalculation: o = this.sizeCalculation } = e2, f4 = this.#e(i2);
+        let { ttl: h2 = this.ttl, start: l, noDisposeOnSet: r2 = this.noDisposeOnSet, sizeCalculation: o = this.sizeCalculation } = e2, c = this.#e(i2);
         if (i2 === void 0) return n2 && (n2.set = "deleted"), this.delete(t2), this;
-        let { noUpdateTTL: a = this.noUpdateTTL } = e2;
-        n2 && !f4 && (n2.value = i2);
-        let T = this.#H(t2, i2, e2.size || 0, o, n2);
-        if (this.maxEntrySize && T > this.maxEntrySize) return this.#A(t2, "set"), n2 && (n2.set = "miss", n2.maxEntrySizeExceeded = true), this;
-        let u = this.#n === 0 ? void 0 : this.#s.get(t2);
-        if (u === void 0) u = this.#n === 0 ? this.#h : this.#y.length !== 0 ? this.#y.pop() : this.#n === this.#o ? this.#P(false) : this.#n, this.#i[u] = t2, this.#t[u] = i2, this.#s.set(t2, u), this.#f[this.#h] = u, this.#u[u] = this.#h, this.#h = u, this.#n++, this.#M(u, T, n2), n2 && (n2.set = "add"), a = false, this.#C && !f4 && this.#R?.(i2, t2, "add");
+        let { noUpdateTTL: d = this.noUpdateTTL } = e2;
+        n2 && !c && (n2.value = i2);
+        let y = this.#H(t2, i2, e2.size || 0, o, n2);
+        if (this.maxEntrySize && y > this.maxEntrySize) return this.#z(t2, "set"), n2 && (n2.set = "miss", n2.maxEntrySizeExceeded = true), this;
+        let f4 = this.#n === 0 ? void 0 : this.#s.get(t2);
+        if (f4 === void 0) f4 = this.#n === 0 ? this.#h : this.#y.length !== 0 ? this.#y.pop() : this.#n === this.#l ? this.#G(false) : this.#n, this.#i[f4] = t2, this.#t[f4] = i2, this.#s.set(t2, f4), this.#c[this.#h] = f4, this.#u[f4] = this.#h, this.#h = f4, this.#n++, this.#M(f4, y, n2), n2 && (n2.set = "add"), d = false, this.#L && !c && this.#R?.(i2, t2, "add");
         else {
-          this.#x(u);
-          let m2 = this.#t[u];
-          if (i2 !== m2) {
-            if (this.#e(m2)) {
-              if (m2 !== s2 && m2.__abortController.abort(new Error("replaced")), !r2) {
-                let { __staleWhileFetching: S3 } = m2;
-                S3 !== void 0 && S3 !== i2 && (this.#v && this.#m?.(S3, t2, "set"), this.#c && this.#r?.push([S3, t2, "set"]));
+          this.#j(f4);
+          let S3 = this.#t[f4];
+          if (i2 !== S3) {
+            if (this.#e(S3)) {
+              if (S3 !== s2 && S3.__abortController.abort(new Error("replaced")), !r2) {
+                let { __staleWhileFetching: _ } = S3;
+                _ !== void 0 && _ !== i2 && (this.#v && this.#p?.(_, t2, "set"), this.#a && this.#r?.push([_, t2, "set"]));
               }
-            } else r2 || (this.#v && this.#m?.(m2, t2, "set"), this.#c && this.#r?.push([m2, t2, "set"]));
-            if (this.#W(u), this.#M(u, T, n2), this.#t[u] = i2, !f4) {
-              let S3 = m2 && this.#e(m2) ? m2.__staleWhileFetching : m2, A2 = S3 === void 0 ? "add" : i2 !== S3 ? "replace" : "update";
-              n2 && (n2.set = A2, S3 !== void 0 && (n2.oldValue = S3)), this.#C && this.onInsert?.(i2, t2, A2);
+            } else r2 || (this.#v && this.#p?.(S3, t2, "set"), this.#a && this.#r?.push([S3, t2, "set"]));
+            if (this.#W(f4), this.#M(f4, y, n2), this.#t[f4] = i2, !c) {
+              let _ = S3 && this.#e(S3) ? S3.__staleWhileFetching : S3, A2 = _ === void 0 ? "add" : i2 !== _ ? "replace" : "update";
+              n2 && (n2.set = A2, _ !== void 0 && (n2.oldValue = _)), this.#L && this.onInsert?.(i2, t2, A2);
             }
-          } else f4 || (this.#W(u), this.#M(u, T, n2), n2 && (n2.set = "update"), this.#C && this.onInsert?.(i2, t2, "update"));
+          } else c || (this.#W(f4), this.#M(f4, y, n2), n2 && (n2.set = "update"), this.#L && this.onInsert?.(i2, t2, "update"));
         }
-        if (h2 !== 0 && !this.#d && this.#V(), this.#d && (a || this.#B(u, h2, l), n2 && this.#O(n2, u)), this.#c && this.#r) {
-          let m2 = this.#r, S3;
-          for (; S3 = m2?.shift(); ) this.#b?.(...S3);
+        if (h2 !== 0 && !this.#d && this.#V(), this.#d && (d || this.#B(f4, h2, l), n2 && this.#O(n2, f4)), this.#a && this.#r) {
+          let S3 = this.#r, _;
+          for (; _ = S3?.shift(); ) this.#S?.(..._);
         }
         return this;
       }
       pop() {
         try {
           for (; this.#n; ) {
-            let t2 = this.#t[this.#l];
-            if (this.#P(true), this.#e(t2)) {
+            let t2 = this.#t[this.#o];
+            if (this.#G(true), this.#e(t2)) {
               if (t2.__staleWhileFetching !== void 0) return t2.__staleWhileFetching;
             } else if (t2 !== void 0) return t2;
           }
         } finally {
-          if (this.#c && this.#r) {
+          if (this.#a && this.#r) {
             let t2 = this.#r, i2;
-            for (; i2 = t2?.shift(); ) this.#b?.(...i2);
+            for (; i2 = t2?.shift(); ) this.#S?.(...i2);
           }
         }
       }
-      #P(t2) {
-        let i2 = this.#l;
+      #G(t2) {
+        let i2 = this.#o;
         this.#w++;
         let e2 = this.#i[i2], s2 = this.#t[i2], n2 = this.#e(s2);
         n2 && s2.__abortController.abort(new Error("evicted"));
         let h2 = n2 ? s2.__staleWhileFetching : s2;
-        return (this.#v || this.#c) && h2 !== void 0 && (this.#v && this.#m?.(h2, e2, "evict"), this.#c && this.#r?.push([h2, e2, "evict"])), this.#W(i2), this.#g?.[i2] && (clearTimeout(this.#g[i2]), this.#g[i2] = void 0), t2 && (this.#i[i2] = void 0, this.#t[i2] = void 0, this.#y.push(i2)), this.#n === 1 ? (this.#l = this.#h = 0, this.#y.length = 0) : this.#l = this.#f[i2], this.#s.delete(e2), this.#n--, i2;
+        return (this.#v || this.#a) && h2 !== void 0 && (this.#v && this.#p?.(h2, e2, "evict"), this.#a && this.#r?.push([h2, e2, "evict"])), this.#W(i2), this.#g?.[i2] && (clearTimeout(this.#g[i2]), this.#g[i2] = void 0), t2 && (this.#i[i2] = void 0, this.#t[i2] = void 0, this.#y.push(i2)), this.#n === 1 ? (this.#o = this.#h = 0, this.#y.length = 0) : this.#o = this.#c[i2], this.#s.delete(e2), this.#n--, i2;
       }
       has(t2, i2 = {}) {
-        let { status: e2 = p.metrics.hasSubscribers ? {} : void 0 } = i2;
+        let { status: e2 = b2.metrics.hasSubscribers ? {} : void 0 } = i2;
         e2 && (e2.op = "has", e2.key = t2, e2.cache = this);
         let s2 = this.#J(t2, i2, e2);
-        return p.metrics.hasSubscribers && p.metrics.publish(e2), s2;
+        return b2.metrics.hasSubscribers && b2.metrics.publish(e2), s2;
       }
       #J(t2, i2 = {}, e2 = i2.status) {
         let { updateAgeOnHas: s2 = this.updateAgeOnHas } = i2, n2 = this.#s.get(t2);
         if (n2 !== void 0) {
           let h2 = this.#t[n2];
           if (this.#e(h2) && h2.__staleWhileFetching === void 0) return false;
-          if (this.#p(n2)) e2 && (e2.has = "stale", this.#O(e2, n2));
-          else return s2 && this.#L(n2), e2 && (e2.has = "hit", this.#O(e2, n2)), true;
+          if (this.#m(n2)) e2 && (e2.has = "stale", this.#O(e2, n2));
+          else return s2 && this.#C(n2), e2 && (e2.has = "hit", this.#O(e2, n2)), true;
         } else e2 && (e2.has = "miss");
         return false;
       }
       peek(t2, i2 = {}) {
-        let { status: e2 = L() ? {} : void 0 } = i2;
+        let { status: e2 = M() ? {} : void 0 } = i2;
         e2 && (e2.op = "peek", e2.key = t2, e2.cache = this);
         let s2 = this.#K(t2, i2, e2);
-        return p.metrics.hasSubscribers && p.metrics.publish(e2), s2;
+        return b2.metrics.hasSubscribers && b2.metrics.publish(e2), s2;
       }
       #K(t2, i2, e2 = i2.status) {
         let { allowStale: s2 = this.allowStale } = i2, n2 = this.#s.get(t2);
-        if (n2 === void 0 || !s2 && this.#p(n2)) {
+        if (n2 === void 0 || !s2 && this.#m(n2)) {
           e2 && (e2.peek = n2 === void 0 ? "miss" : "stale");
           return;
         }
@@ -63055,122 +63304,130 @@ var require_index_min = __commonJS({
       #k(t2, i2, e2, s2) {
         let n2 = i2 === void 0 ? void 0 : this.#t[i2];
         if (this.#e(n2)) return n2;
-        let h2 = new AbortController(), { signal: l } = e2, r2 = () => h2.abort(l?.reason), o, f4 = () => {
+        let h2 = new AbortController(), { signal: l } = e2, r2 = () => h2.abort(l?.reason), o, c = () => {
           l?.removeEventListener("abort", r2), o && h2.signal.removeEventListener("abort", o);
         };
         l?.aborted ? h2.abort(l.reason) : l?.addEventListener("abort", r2);
-        let a = { signal: h2.signal, options: e2, context: s2 }, T = (d, b2 = false) => {
-          f4();
-          let { aborted: g } = h2.signal, _ = e2.ignoreFetchAbort && d !== void 0, w = e2.ignoreFetchAbort || !!(e2.allowStaleOnFetchAbort && d !== void 0);
-          if (e2.status && (g && !b2 ? (e2.status.fetchAborted = true, e2.status.fetchError = h2.signal.reason, _ && (e2.status.fetchAbortIgnored = true)) : e2.status.fetchResolved = true), g && !_ && !b2) return m2(h2.signal.reason, w);
-          let v = F2, y = this.#t[i2];
-          return (y === F2 || y === void 0 && _ && b2) && (d === void 0 ? v.__staleWhileFetching !== void 0 ? this.#t[i2] = v.__staleWhileFetching : this.#A(t2, "fetch") : (e2.status && (e2.status.fetchUpdated = true), this.#D(t2, d, a.options, v))), d;
-        }, u = (d) => (f4(), e2.status && (e2.status.fetchRejected = true, e2.status.fetchError = d), m2(d, false)), m2 = (d, b2) => {
-          let { aborted: g } = h2.signal, _ = g && e2.allowStaleOnFetchAbort, w = _ || e2.allowStaleOnFetchRejection, v = w || e2.noDeleteOnFetchRejection, y = F2;
-          if (this.#t[i2] === F2 && (!v || y.__staleWhileFetching === void 0 && !(b2 && _) ? this.#A(t2, "fetch") : _ || (this.#t[i2] = y.__staleWhileFetching)), w) return e2.status && y.__staleWhileFetching !== void 0 && (e2.status.returnedStale = true), y.__staleWhileFetching;
-          if (y.__returned === y) throw d;
-        }, S3 = () => {
-          if (this.#t[i2] !== F2) return;
-          let d = F2;
-          (e2.noDeleteOnFetchRejection || e2.allowStaleOnFetchRejection) && d.__staleWhileFetching !== void 0 ? this.#t[i2] = d.__staleWhileFetching : this.#A(t2, "fetch");
-        }, A2 = (d, b2) => {
-          let g = this.#U?.(t2, n2, a);
-          o = () => {
-            f4(), (!e2.ignoreFetchAbort || e2.allowStaleOnFetchAbort) && (d(void 0), e2.allowStaleOnFetchAbort && (d = (w) => T(w, true), b2 = S3));
+        let d = { signal: h2.signal, options: e2, context: s2 }, y = false, f4, S3 = (a, m2 = false) => {
+          if (!f4) return queueMicrotask(() => S3(a, m2)), a;
+          if (y && !m2) return e2.status && (e2.status.fetchTimedOut = true, e2.status.returnedStale = true), f4.__staleWhileFetching;
+          c();
+          let { aborted: p } = h2.signal, w = e2.ignoreFetchAbort && a !== void 0, F2 = e2.ignoreFetchAbort || !!(e2.allowStaleOnFetchAbort && a !== void 0);
+          if (e2.status && (p && !m2 ? (e2.status.fetchAborted = true, e2.status.fetchError = h2.signal.reason, w && (e2.status.fetchAbortIgnored = true)) : e2.status.fetchResolved = true), p && !w && !m2) return A2(h2.signal.reason, F2);
+          let T = f4, g = this.#t[i2];
+          return (g === f4 || g === void 0 && w && m2) && (a === void 0 ? T.__staleWhileFetching !== void 0 ? this.#t[i2] = T.__staleWhileFetching : this.#z(t2, "fetch") : (e2.status && (e2.status.fetchUpdated = true), this.#D(t2, a, d.options, T))), a;
+        }, _ = (a) => (c(), e2.status && (e2.status.fetchRejected = true, e2.status.fetchError = a), A2(a, false)), A2 = (a, m2) => {
+          let { aborted: p } = h2.signal, w = p && e2.allowStaleOnFetchAbort, F2 = w || e2.allowStaleOnFetchRejection, T = F2 || e2.noDeleteOnFetchRejection, g = f4;
+          if (this.#t[i2] === f4 && (!T || g.__staleWhileFetching === void 0 && !(m2 && w) ? this.#z(t2, "fetch") : w || (this.#t[i2] = g.__staleWhileFetching)), F2) return e2.status && g.__staleWhileFetching !== void 0 && (e2.status.returnedStale = true), g.__staleWhileFetching;
+          if (g.__returned === g) throw a;
+        }, v = () => {
+          if (c(), this.#t[i2] !== f4) return;
+          let a = f4;
+          (e2.noDeleteOnFetchRejection || e2.allowStaleOnFetchRejection) && a.__staleWhileFetching !== void 0 ? this.#t[i2] = a.__staleWhileFetching : this.#z(t2, "fetch");
+        }, E = (a, m2) => {
+          let p = this.#U?.(t2, n2, d), w, { staleFetchTimeout: F2 } = e2;
+          F2 && n2 !== void 0 && p instanceof Promise && (w = setTimeout(() => {
+            y = true, a(void 0), a = (g) => S3(g, true), m2 = v;
+          }, F2), w.unref && w.unref()), o = () => {
+            c(), !y && (!e2.ignoreFetchAbort || e2.allowStaleOnFetchAbort) && (clearTimeout(w), a(void 0), e2.allowStaleOnFetchAbort && (a = (g) => S3(g, true), m2 = v));
           };
-          let _ = o;
-          h2.signal.addEventListener("abort", _), h2.signal.aborted && _(), g && g instanceof Promise ? g.then((w) => d(w === void 0 ? void 0 : w), (w) => b2(w)) : d(g === void 0 ? void 0 : g);
+          let T = o;
+          h2.signal.addEventListener("abort", T), h2.signal.aborted && T(), p && p instanceof Promise ? p.then((g) => {
+            clearTimeout(w), a(g === void 0 ? void 0 : g);
+          }, (g) => {
+            clearTimeout(w), m2(g);
+          }) : a(p === void 0 ? void 0 : p);
         };
-        e2.status && (e2.status.fetchDispatched = true);
-        let F2 = new Promise(A2).then(T, u), z = Object.assign(F2, { __abortController: h2, __staleWhileFetching: n2, __returned: void 0 });
-        return i2 === void 0 ? (this.#D(t2, z, { ...a.options, status: void 0 }), i2 = this.#s.get(t2)) : this.#t[i2] = z, z;
+        e2.status && (e2.status.fetchDispatched = true), f4 = new Promise(E).then(S3, _);
+        let O = Object.assign(f4, { __abortController: h2, __staleWhileFetching: n2, __returned: void 0 });
+        return i2 === void 0 ? (this.#D(t2, O, { ...d.options, status: void 0 }), i2 = this.#s.get(t2)) : this.#t[i2] = O, O;
       }
       #e(t2) {
-        if (!this.#G) return false;
+        if (!this.#P) return false;
         let i2 = t2;
         return !!i2 && i2 instanceof Promise && Object.hasOwn(i2, "__staleWhileFetching") && i2.__abortController instanceof AbortController;
       }
       fetch(t2, i2 = {}) {
-        let e2 = p.tracing.hasSubscribers, { status: s2 = L() ? {} : void 0 } = i2;
+        let e2 = b2.tracing.hasSubscribers, { status: s2 = M() ? {} : void 0 } = i2;
         s2 && i2.context && (s2.context = i2.context);
-        let n2 = this.#q(t2, i2, s2);
-        return s2 && e2 && (s2.trace = true, p.tracing.tracePromise(() => n2, s2).catch(() => {
+        let n2 = this.#N(t2, i2, s2);
+        return s2 && e2 && (s2.trace = true, b2.tracing.tracePromise(() => n2, s2).catch(() => {
         })), n2;
       }
-      async #q(t2, i2 = {}, e2 = i2.status) {
-        let { allowStale: s2 = this.allowStale, updateAgeOnGet: n2 = this.updateAgeOnGet, noDeleteOnStaleGet: h2 = this.noDeleteOnStaleGet, ttl: l = this.ttl, noDisposeOnSet: r2 = this.noDisposeOnSet, size: o = 0, sizeCalculation: f4 = this.sizeCalculation, noUpdateTTL: a = this.noUpdateTTL, noDeleteOnFetchRejection: T = this.noDeleteOnFetchRejection, allowStaleOnFetchRejection: u = this.allowStaleOnFetchRejection, ignoreFetchAbort: m2 = this.ignoreFetchAbort, allowStaleOnFetchAbort: S3 = this.allowStaleOnFetchAbort, context: A2, forceRefresh: F2 = false, signal: z } = i2;
-        if (e2 && (e2.op = "fetch", e2.key = t2, F2 && (e2.forceRefresh = true), e2.cache = this), !this.#G) return e2 && (e2.fetch = "get"), this.#j(t2, { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, status: e2 });
-        let d = { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, ttl: l, noDisposeOnSet: r2, size: o, sizeCalculation: f4, noUpdateTTL: a, noDeleteOnFetchRejection: T, allowStaleOnFetchRejection: u, allowStaleOnFetchAbort: S3, ignoreFetchAbort: m2, status: e2, signal: z }, b2 = this.#s.get(t2);
-        if (b2 === void 0) {
+      async #N(t2, i2 = {}, e2 = i2.status) {
+        let { allowStale: s2 = this.allowStale, updateAgeOnGet: n2 = this.updateAgeOnGet, noDeleteOnStaleGet: h2 = this.noDeleteOnStaleGet, ttl: l = this.ttl, noDisposeOnSet: r2 = this.noDisposeOnSet, size: o = 0, sizeCalculation: c = this.sizeCalculation, noUpdateTTL: d = this.noUpdateTTL, noDeleteOnFetchRejection: y = this.noDeleteOnFetchRejection, allowStaleOnFetchRejection: f4 = this.allowStaleOnFetchRejection, ignoreFetchAbort: S3 = this.ignoreFetchAbort, allowStaleOnFetchAbort: _ = this.allowStaleOnFetchAbort, staleFetchTimeout: A2 = this.staleFetchTimeout, context: v, forceRefresh: E = false, signal: O } = i2;
+        if (e2 && (e2.op = "fetch", e2.key = t2, E && (e2.forceRefresh = true), e2.cache = this), !this.#P) return e2 && (e2.fetch = "get"), this.#x(t2, { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, status: e2 });
+        let a = { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, ttl: l, noDisposeOnSet: r2, size: o, sizeCalculation: c, noUpdateTTL: d, noDeleteOnFetchRejection: y, allowStaleOnFetchRejection: f4, allowStaleOnFetchAbort: _, ignoreFetchAbort: S3, staleFetchTimeout: A2, status: e2, signal: O }, m2 = this.#s.get(t2);
+        if (m2 === void 0) {
           e2 && (e2.fetch = "miss");
-          let g = this.#k(t2, b2, d, A2);
-          return g.__returned = g;
+          let p = this.#k(t2, m2, a, v);
+          return p.__returned = p;
         } else {
-          let g = this.#t[b2];
-          if (this.#e(g)) {
-            let O = s2 && g.__staleWhileFetching !== void 0;
-            return e2 && (e2.fetch = "inflight", O && (e2.returnedStale = true)), O ? g.__staleWhileFetching : g.__returned = g;
+          let p = this.#t[m2];
+          if (this.#e(p)) {
+            let W = s2 && p.__staleWhileFetching !== void 0;
+            return e2 && (e2.fetch = "inflight", W && (e2.returnedStale = true)), W ? p.__staleWhileFetching : p.__returned = p;
           }
-          let _ = this.#p(b2);
-          if (!F2 && !_) return e2 && (e2.fetch = "hit"), this.#x(b2), n2 && this.#L(b2), e2 && this.#O(e2, b2), g;
-          let w = this.#k(t2, b2, d, A2), y = w.__staleWhileFetching !== void 0 && s2;
-          return e2 && (e2.fetch = _ ? "stale" : "refresh", y && _ && (e2.returnedStale = true)), y ? w.__staleWhileFetching : w.__returned = w;
+          let w = this.#m(m2);
+          if (!E && !w) return e2 && (e2.fetch = "hit"), this.#j(m2), n2 && this.#C(m2), e2 && this.#O(e2, m2), p;
+          let F2 = this.#k(t2, m2, a, v), g = F2.__staleWhileFetching !== void 0 && s2;
+          return e2 && (e2.fetch = w ? "stale" : "refresh", g && w && (e2.returnedStale = true)), g ? F2.__staleWhileFetching : F2.__returned = F2;
         }
       }
       forceFetch(t2, i2 = {}) {
-        let e2 = p.tracing.hasSubscribers, { status: s2 = L() ? {} : void 0 } = i2;
+        let e2 = b2.tracing.hasSubscribers, { status: s2 = M() ? {} : void 0 } = i2;
         s2 && i2.context && (s2.context = i2.context);
         let n2 = this.#Q(t2, i2, s2);
-        return s2 && e2 && (s2.trace = true, p.tracing.tracePromise(() => n2, s2).catch(() => {
+        return s2 && e2 && (s2.trace = true, b2.tracing.tracePromise(() => n2, s2).catch(() => {
         })), n2;
       }
       async #Q(t2, i2 = {}, e2 = i2.status) {
-        let s2 = await this.#q(t2, i2, e2);
+        let s2 = await this.#N(t2, i2, e2);
         if (s2 === void 0) throw new Error("fetch() returned undefined");
         return s2;
       }
       memo(t2, i2 = {}) {
-        let { status: e2 = p.metrics.hasSubscribers ? {} : void 0 } = i2;
+        let { status: e2 = b2.metrics.hasSubscribers ? {} : void 0 } = i2;
         e2 && (e2.op = "memo", e2.key = t2, i2.context && (e2.context = i2.context), e2.cache = this);
         let s2 = this.#Z(t2, i2, e2);
-        return e2 && (e2.value = s2), p.metrics.hasSubscribers && p.metrics.publish(e2), s2;
+        return e2 && (e2.value = s2), b2.metrics.hasSubscribers && b2.metrics.publish(e2), s2;
       }
       #Z(t2, i2 = {}, e2 = i2.status) {
         let s2 = this.#I;
         if (!s2) throw new Error("no memoMethod provided to constructor");
         let { context: n2, status: h2 = e2, forceRefresh: l, ...r2 } = i2;
         h2 && l && (h2.forceRefresh = true);
-        let o = this.#j(t2, r2), f4 = l || o === void 0;
-        if (h2 && (h2.memo = f4 ? "miss" : "hit", f4 || (h2.value = o)), !f4) return o;
-        let a = s2(t2, o, { options: r2, context: n2 });
-        return h2 && (h2.value = a), this.#D(t2, a, r2), a;
+        let o = this.#x(t2, r2), c = l || o === void 0;
+        if (h2 && (h2.memo = c ? "miss" : "hit", c || (h2.value = o)), !c) return o;
+        let d = s2(t2, o, { options: r2, context: n2 });
+        return h2 && (h2.value = d), this.#D(t2, d, r2), d;
       }
       get(t2, i2 = {}) {
-        let { status: e2 = p.metrics.hasSubscribers ? {} : void 0 } = i2;
+        let { status: e2 = b2.metrics.hasSubscribers ? {} : void 0 } = i2;
         e2 && (e2.op = "get", e2.key = t2, e2.cache = this);
-        let s2 = this.#j(t2, i2, e2);
-        return e2 && (s2 !== void 0 && (e2.value = s2), p.metrics.hasSubscribers && p.metrics.publish(e2)), s2;
+        let s2 = this.#x(t2, i2, e2);
+        return e2 && (s2 !== void 0 && (e2.value = s2), b2.metrics.hasSubscribers && b2.metrics.publish(e2)), s2;
       }
-      #j(t2, i2 = {}, e2 = i2.status) {
+      #x(t2, i2 = {}, e2 = i2.status) {
         let { allowStale: s2 = this.allowStale, updateAgeOnGet: n2 = this.updateAgeOnGet, noDeleteOnStaleGet: h2 = this.noDeleteOnStaleGet } = i2, l = this.#s.get(t2);
         if (l === void 0) {
           e2 && (e2.get = "miss");
           return;
         }
         let r2 = this.#t[l], o = this.#e(r2);
-        return e2 && this.#O(e2, l), this.#p(l) ? o ? (e2 && (e2.get = "stale-fetching"), s2 && r2.__staleWhileFetching !== void 0 ? (e2 && (e2.returnedStale = true), r2.__staleWhileFetching) : void 0) : (h2 || this.#A(t2, "expire"), e2 && (e2.get = "stale"), s2 ? (e2 && (e2.returnedStale = true), r2) : void 0) : (e2 && (e2.get = o ? "fetching" : "hit"), this.#x(l), n2 && this.#L(l), o ? r2.__staleWhileFetching : r2);
+        return e2 && this.#O(e2, l), this.#m(l) ? o ? (e2 && (e2.get = "stale-fetching"), s2 && r2.__staleWhileFetching !== void 0 ? (e2 && (e2.returnedStale = true), r2.__staleWhileFetching) : void 0) : (h2 || this.#z(t2, "expire"), e2 && (e2.get = "stale"), s2 ? (e2 && (e2.returnedStale = true), r2) : void 0) : (e2 && (e2.get = o ? "fetching" : "hit"), this.#j(l), n2 && this.#C(l), o ? r2.__staleWhileFetching : r2);
       }
       #$(t2, i2) {
-        this.#u[i2] = t2, this.#f[t2] = i2;
+        this.#u[i2] = t2, this.#c[t2] = i2;
       }
-      #x(t2) {
-        t2 !== this.#h && (this.#w++, t2 === this.#l ? this.#l = this.#f[t2] : this.#$(this.#u[t2], this.#f[t2]), this.#$(this.#h, t2), this.#h = t2);
+      #j(t2) {
+        t2 !== this.#h && (this.#w++, t2 === this.#o ? this.#o = this.#c[t2] : this.#$(this.#u[t2], this.#c[t2]), this.#$(this.#h, t2), this.#h = t2);
       }
       delete(t2) {
-        return this.#A(t2, "delete");
+        return this.#z(t2, "delete");
       }
-      #A(t2, i2) {
-        p.metrics.hasSubscribers && p.metrics.publish({ op: "delete", delete: i2, key: t2, cache: this });
+      #z(t2, i2) {
+        b2.metrics.hasSubscribers && b2.metrics.publish({ op: "delete", delete: i2, key: t2, cache: this });
         let e2 = false;
         if (this.#n !== 0) {
           let s2 = this.#s.get(t2);
@@ -63180,20 +63437,20 @@ var require_index_min = __commonJS({
             let n2 = this.#t[s2], h2 = this.#e(n2);
             h2 && n2.__abortController.abort(new Error("deleted"));
             let l = h2 ? n2.__staleWhileFetching : n2;
-            if (l !== void 0 && (this.#v || this.#c) && (this.#v && this.#m?.(l, t2, i2), this.#c && this.#r?.push([l, t2, i2])), this.#s.delete(t2), this.#i[s2] = void 0, this.#t[s2] = void 0, s2 === this.#h) this.#h = this.#u[s2];
-            else if (s2 === this.#l) this.#l = this.#f[s2];
+            if (l !== void 0 && (this.#v || this.#a) && (this.#v && this.#p?.(l, t2, i2), this.#a && this.#r?.push([l, t2, i2])), this.#s.delete(t2), this.#i[s2] = void 0, this.#t[s2] = void 0, s2 === this.#h) this.#h = this.#u[s2];
+            else if (s2 === this.#o) this.#o = this.#c[s2];
             else {
               let r2 = this.#u[s2];
-              this.#f[r2] = this.#f[s2];
-              let o = this.#f[s2];
+              this.#c[r2] = this.#c[s2];
+              let o = this.#c[s2];
               this.#u[o] = this.#u[s2];
             }
             this.#n--, this.#y.push(s2);
           }
         }
-        if (this.#c && this.#r?.length) {
+        if (this.#a && this.#r?.length) {
           let s2 = this.#r, n2;
-          for (; n2 = s2?.shift(); ) this.#b?.(...n2);
+          for (; n2 = s2?.shift(); ) this.#S?.(...n2);
         }
         return e2;
       }
@@ -63208,7 +63465,7 @@ var require_index_min = __commonJS({
           let n2 = s2 ? e2.__staleWhileFetching : e2;
           if (n2 !== void 0) {
             let h2 = this.#i[i2];
-            this.#v && this.#m?.(n2, h2, t2), this.#c && this.#r?.push([n2, h2, t2]);
+            this.#v && this.#p?.(n2, h2, t2), this.#a && this.#r?.push([n2, h2, t2]);
           }
         }
         if (this.#s.clear(), this.#t.fill(void 0), this.#i.fill(void 0), this.#d && this.#T) {
@@ -63216,9 +63473,9 @@ var require_index_min = __commonJS({
           for (let i2 of this.#g ?? []) i2 !== void 0 && clearTimeout(i2);
           this.#g?.fill(void 0);
         }
-        if (this.#F && this.#F.fill(0), this.#l = 0, this.#h = 0, this.#y.length = 0, this.#_ = 0, this.#n = 0, this.#c && this.#r) {
+        if (this.#F && this.#F.fill(0), this.#o = 0, this.#h = 0, this.#y.length = 0, this.#_ = 0, this.#n = 0, this.#a && this.#r) {
           let i2 = this.#r, e2;
-          for (; e2 = i2?.shift(); ) this.#b?.(...e2);
+          for (; e2 = i2?.shift(); ) this.#S?.(...e2);
         }
       }
     };
@@ -63848,9 +64105,9 @@ var require_lodash8 = __commonJS({
   }
 });
 
-// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/freeze.js
+// node_modules/lru-memoizer/lib/freeze.js
 var require_freeze = __commonJS({
-  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/freeze.js"(exports2) {
+  "node_modules/lru-memoizer/lib/freeze.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.deepFreeze = void 0;
@@ -63869,9 +64126,9 @@ var require_freeze = __commonJS({
   }
 });
 
-// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/sync.js
+// node_modules/lru-memoizer/lib/sync.js
 var require_sync = __commonJS({
-  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/sync.js"(exports2) {
+  "node_modules/lru-memoizer/lib/sync.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -63955,9 +64212,9 @@ var require_sync = __commonJS({
   }
 });
 
-// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/async.js
+// node_modules/lru-memoizer/lib/async.js
 var require_async = __commonJS({
-  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/async.js"(exports2) {
+  "node_modules/lru-memoizer/lib/async.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -64066,9 +64323,9 @@ var require_async = __commonJS({
   }
 });
 
-// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/index.js
+// node_modules/lru-memoizer/lib/index.js
 var require_lib3 = __commonJS({
-  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/index.js"(exports2, module2) {
+  "node_modules/lru-memoizer/lib/index.js"(exports2, module2) {
     "use strict";
     var async_1 = require_async();
     module2.exports = async_1.asyncMemoizer;
@@ -69778,7 +70035,7 @@ computeHmac.register = function(func) {
 };
 Object.freeze(computeHmac);
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/_assert.js
+// node_modules/@noble/hashes/esm/_assert.js
 function number(n2) {
   if (!Number.isSafeInteger(n2) || n2 < 0)
     throw new Error(`Wrong positive integer: ${n2}`);
@@ -69809,7 +70066,7 @@ function output(out, instance) {
   }
 }
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/_u64.js
+// node_modules/@noble/hashes/esm/_u64.js
 var U32_MASK64 = /* @__PURE__ */ BigInt(2 ** 32 - 1);
 var _32n = /* @__PURE__ */ BigInt(32);
 function fromBig(n2, le = false) {
@@ -69831,11 +70088,11 @@ var rotlSL = (h2, l, s2) => l << s2 | h2 >>> 32 - s2;
 var rotlBH = (h2, l, s2) => l << s2 - 32 | h2 >>> 64 - s2;
 var rotlBL = (h2, l, s2) => h2 << s2 - 32 | l >>> 64 - s2;
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/cryptoNode.js
+// node_modules/@noble/hashes/esm/cryptoNode.js
 var nc = __toESM(require("node:crypto"), 1);
 var crypto2 = nc && typeof nc === "object" && "webcrypto" in nc ? nc.webcrypto : void 0;
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/utils.js
+// node_modules/@noble/hashes/esm/utils.js
 var u8a = (a) => a instanceof Uint8Array;
 var u32 = (arr) => new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
 var createView = (arr) => new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
@@ -69915,7 +70172,7 @@ function randomBytes2(bytesLength = 32) {
   throw new Error("crypto.getRandomValues must be defined");
 }
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/sha3.js
+// node_modules/@noble/hashes/esm/sha3.js
 var [SHA3_PI, SHA3_ROTL, _SHA3_IOTA] = [[], [], []];
 var _0n = /* @__PURE__ */ BigInt(0);
 var _1n = /* @__PURE__ */ BigInt(1);
@@ -70117,7 +70374,7 @@ keccak256.register = function(func) {
 };
 Object.freeze(keccak256);
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/_sha2.js
+// node_modules/@noble/hashes/esm/_sha2.js
 function setBigUint64(view, byteOffset, value, isLE2) {
   if (typeof view.setBigUint64 === "function")
     return view.setBigUint64(byteOffset, value, isLE2);
@@ -70217,7 +70474,7 @@ var SHA2 = class extends Hash {
   }
 };
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/ripemd160.js
+// node_modules/@noble/hashes/esm/ripemd160.js
 var Rho = /* @__PURE__ */ new Uint8Array([7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8]);
 var Id = /* @__PURE__ */ Uint8Array.from({ length: 16 }, (_, i2) => i2);
 var Pi = /* @__PURE__ */ Id.map((i2) => (9 * i2 + 5) % 16);
@@ -70380,7 +70637,7 @@ randomBytes3.register = function(func) {
 };
 Object.freeze(randomBytes3);
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/sha256.js
+// node_modules/@noble/hashes/esm/sha256.js
 var Chi = (a, b2, c) => a & b2 ^ ~a & c;
 var Maj = (a, b2, c) => a & b2 ^ a & c ^ b2 & c;
 var SHA256_K = /* @__PURE__ */ new Uint32Array([
@@ -70532,7 +70789,7 @@ var SHA256 = class extends SHA2 {
 };
 var sha256 = /* @__PURE__ */ wrapConstructor(() => new SHA256());
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/hmac.js
+// node_modules/@noble/hashes/esm/hmac.js
 var HMAC = class extends Hash {
   constructor(hash2, _key) {
     super();
@@ -70597,7 +70854,7 @@ var HMAC = class extends Hash {
 var hmac = (hash2, key, message2) => new HMAC(hash2, key).update(message2).digest();
 hmac.create = (hash2, key) => new HMAC(hash2, key);
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/pbkdf2.js
+// node_modules/@noble/hashes/esm/pbkdf2.js
 function pbkdf2Init(hash2, _password, _salt, _opts) {
   hash(hash2);
   const opts = checkOpts({ dkLen: 32, asyncTick: 10 }, _opts);
@@ -70642,7 +70899,7 @@ function pbkdf22(hash2, password, salt, opts) {
   return pbkdf2Output(PRF, PRFSalt, DK, prfW, u);
 }
 
-// node_modules/ethers/node_modules/@noble/hashes/esm/scrypt.js
+// node_modules/@noble/hashes/esm/scrypt.js
 var rotl2 = (a, b2) => a << b2 | a >>> 32 - b2;
 function XorAndSalsa(prev, pi, input, ii, out, oi) {
   let y00 = prev[pi++] ^ input[ii++], y01 = prev[pi++] ^ input[ii++];
@@ -70904,7 +71161,7 @@ sha512.register = function(func) {
 };
 Object.freeze(sha2562);
 
-// node_modules/ethers/node_modules/@noble/curves/esm/abstract/utils.js
+// node_modules/@noble/curves/esm/abstract/utils.js
 var utils_exports = {};
 __export(utils_exports, {
   bitGet: () => bitGet,
@@ -71119,7 +71376,7 @@ function validateObject(object2, validators, optValidators = {}) {
   return object2;
 }
 
-// node_modules/ethers/node_modules/@noble/curves/esm/abstract/modular.js
+// node_modules/@noble/curves/esm/abstract/modular.js
 var _0n3 = BigInt(0);
 var _1n3 = BigInt(1);
 var _2n3 = BigInt(2);
@@ -71385,7 +71642,7 @@ function mapHashToField(key, fieldOrder, isLE2 = false) {
   return isLE2 ? numberToBytesLE(reduced, fieldLen) : numberToBytesBE(reduced, fieldLen);
 }
 
-// node_modules/ethers/node_modules/@noble/curves/esm/abstract/curve.js
+// node_modules/@noble/curves/esm/abstract/curve.js
 var _0n4 = BigInt(0);
 var _1n4 = BigInt(1);
 function wNAF(c, bits) {
@@ -71503,7 +71760,7 @@ function validateBasic(curve) {
   });
 }
 
-// node_modules/ethers/node_modules/@noble/curves/esm/abstract/weierstrass.js
+// node_modules/@noble/curves/esm/abstract/weierstrass.js
 function validatePointOpts(curve) {
   const opts = validateBasic(curve);
   validateObject(opts, {
@@ -72295,7 +72552,7 @@ function weierstrass(curveDef) {
   };
 }
 
-// node_modules/ethers/node_modules/@noble/curves/esm/_shortw_utils.js
+// node_modules/@noble/curves/esm/_shortw_utils.js
 function getHash(hash2) {
   return {
     hash: hash2,
@@ -72308,7 +72565,7 @@ function createCurve(curveDef, defHash) {
   return Object.freeze({ ...create(defHash), create });
 }
 
-// node_modules/ethers/node_modules/@noble/curves/esm/secp256k1.js
+// node_modules/@noble/curves/esm/secp256k1.js
 var secp256k1P = BigInt("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f");
 var secp256k1N = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
 var _1n6 = BigInt(1);
@@ -92234,13 +92491,18 @@ var CANONICAL_TOKENS = {
     "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8": { symbol: "USDC.e", decimals: 6 },
     "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9": { symbol: "USDT", decimals: 6 },
     "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1": { symbol: "DAI", decimals: 18 },
-    "0x912ce59144191c1204e64559fe8253a0e49e6548": { symbol: "ARB", decimals: 18 }
+    "0x912ce59144191c1204e64559fe8253a0e49e6548": { symbol: "ARB", decimals: 18 },
+    "0xfc5a1a6eb076a2c7ad06ed22c90d7e710e35ad0a": { symbol: "GMX", decimals: 18 },
+    "0x5979d7b546e38e414f7e9822514be443a4800529": { symbol: "wstETH", decimals: 18 }
   },
   base: {
     "0x4200000000000000000000000000000000000006": { symbol: "WETH", decimals: 18 },
     "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": { symbol: "USDC", decimals: 6 },
     "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca": { symbol: "USDbC", decimals: 6 },
-    "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": { symbol: "DAI", decimals: 18 }
+    "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": { symbol: "DAI", decimals: 18 },
+    "0x940181a94a35a4569e4529a3cdfb74e38fd98631": { symbol: "AERO", decimals: 18 },
+    "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf": { symbol: "cbBTC", decimals: 8 },
+    "0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452": { symbol: "wstETH", decimals: 18 }
   },
   optimism: {
     "0x4200000000000000000000000000000000000006": { symbol: "WETH", decimals: 18 },
@@ -92249,7 +92511,8 @@ var CANONICAL_TOKENS = {
     "0x7f5c764cbc14f9669b88837ca1490cca17c31607": { symbol: "USDC.e", decimals: 6 },
     "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58": { symbol: "USDT", decimals: 6 },
     "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1": { symbol: "DAI", decimals: 18 },
-    "0x4200000000000000000000000000000000000042": { symbol: "OP", decimals: 18 }
+    "0x4200000000000000000000000000000000000042": { symbol: "OP", decimals: 18 },
+    "0x1f32b1c2345538c0c6f582fcb022739c4a194ebb": { symbol: "wstETH", decimals: 18 }
   },
   polygon: {
     "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270": { symbol: "WPOL", decimals: 18 },
@@ -93378,6 +93641,321 @@ function evaluateOpportunityEconomics(params) {
   };
 }
 
+// src/utils/optimalLoanSolver.ts
+function formatUsd(value) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(value);
+}
+function solveOptimalLoanSize({
+  spreadBps,
+  buyPoolLiquidityUsd,
+  sellPoolLiquidityUsd,
+  lenderFeeBps,
+  availableLenderLiquidityUsd,
+  gasCostUsd,
+  minLoanUsd = 500,
+  maxPoolImpactPct = 0.15
+}) {
+  const inputs = [
+    spreadBps,
+    buyPoolLiquidityUsd,
+    sellPoolLiquidityUsd,
+    lenderFeeBps,
+    availableLenderLiquidityUsd,
+    gasCostUsd,
+    minLoanUsd,
+    maxPoolImpactPct
+  ];
+  if (!inputs.every(Number.isFinite)) {
+    throw new RangeError("Loan solver inputs must be finite numbers.");
+  }
+  if (buyPoolLiquidityUsd <= 0 || sellPoolLiquidityUsd <= 0 || availableLenderLiquidityUsd < 0 || lenderFeeBps < 0 || gasCostUsd < 0 || minLoanUsd <= 0 || maxPoolImpactPct <= 0 || maxPoolImpactPct > 1) {
+    throw new RangeError("Loan solver liquidity and cost inputs are outside valid ranges.");
+  }
+  const poolLimit = Math.min(
+    buyPoolLiquidityUsd * maxPoolImpactPct,
+    sellPoolLiquidityUsd * maxPoolImpactPct
+  );
+  const maxLoanUsd = Math.min(poolLimit, availableLenderLiquidityUsd);
+  const limitingCap = poolLimit <= availableLenderLiquidityUsd ? "pool_depth" : "lender_liquidity";
+  const lenderUsed = lenderFeeBps === 0 ? "Balancer V2" : "Aave V3";
+  const emptySolution = () => ({
+    optimalLoanUsd: 0,
+    optimalLoanFormatted: formatUsd(0),
+    expectedGrossUsd: 0,
+    expectedFeesUsd: 0,
+    expectedNetUsd: 0,
+    priceImpactBps: 0,
+    lenderUsed,
+    cappedBy: "unprofitable"
+  });
+  if (maxLoanUsd < minLoanUsd) return emptySolution();
+  const impactCoefficient = 1 / (2 * buyPoolLiquidityUsd) + 1 / (2 * sellPoolLiquidityUsd);
+  const netAt = (loanUsd) => loanUsd * (spreadBps - lenderFeeBps) / 1e4 - loanUsd * loanUsd * impactCoefficient - gasCostUsd;
+  let low = minLoanUsd;
+  let high = maxLoanUsd;
+  const ratio = (Math.sqrt(5) - 1) / 2;
+  let left = high - ratio * (high - low);
+  let right = low + ratio * (high - low);
+  for (let iteration = 0; iteration < 80 && high - low > 5e-3; iteration += 1) {
+    if (netAt(left) < netAt(right)) {
+      low = left;
+      left = right;
+      right = low + ratio * (high - low);
+    } else {
+      high = right;
+      right = left;
+      left = high - ratio * (high - low);
+    }
+  }
+  const candidateLoans = [
+    minLoanUsd,
+    maxLoanUsd,
+    (low + high) / 2,
+    Math.max(minLoanUsd, (Math.floor((low + high) / 2 * 100) - 1) / 100),
+    Math.min(maxLoanUsd, (Math.ceil((low + high) / 2 * 100) + 1) / 100)
+  ];
+  const bestLoanUsd = candidateLoans.reduce(
+    (best, candidate) => netAt(candidate) > netAt(best) ? candidate : best,
+    minLoanUsd
+  );
+  const expectedNetUsd = netAt(bestLoanUsd);
+  if (expectedNetUsd <= 0) return emptySolution();
+  const roundedLoanUsd = Number(bestLoanUsd.toFixed(2));
+  const expectedGrossUsd = roundedLoanUsd * spreadBps / 1e4;
+  const impactUsd = roundedLoanUsd * roundedLoanUsd * impactCoefficient;
+  const lenderFeeUsd = roundedLoanUsd * lenderFeeBps / 1e4;
+  const expectedFeesUsd = impactUsd + lenderFeeUsd + gasCostUsd;
+  return {
+    optimalLoanUsd: roundedLoanUsd,
+    optimalLoanFormatted: formatUsd(roundedLoanUsd),
+    expectedGrossUsd: Number(expectedGrossUsd.toFixed(2)),
+    expectedFeesUsd: Number(expectedFeesUsd.toFixed(2)),
+    expectedNetUsd: Number((expectedGrossUsd - expectedFeesUsd).toFixed(2)),
+    priceImpactBps: Number((impactUsd / roundedLoanUsd * 1e4).toFixed(2)),
+    lenderUsed,
+    cappedBy: limitingCap
+  };
+}
+function selectOptimalFlashLoanProvider(params) {
+  const minLoanUsd = params.minLoanUsd ?? 500;
+  const maxPoolImpactPct = params.maxPoolImpactPct ?? 0.15;
+  const dexFeeBps = Math.max(0, Number.isFinite(params.dexFeeBps ?? 0) ? params.dexFeeBps ?? 0 : 0);
+  const netSpreadBeforeLenderBps = Math.max(0, params.spreadBps - dexFeeBps);
+  const buyPoolLiquidityUsd = Math.max(1e3, params.buyPoolLiquidityUsd);
+  const sellPoolLiquidityUsd = Math.max(1e3, params.sellPoolLiquidityUsd);
+  const aaveFeeBps = Math.max(0, params.aaveFeeBps ?? 5);
+  const uniswapV3FeeBps = Math.max(0, params.uniswapV3FeeBps ?? 5);
+  const balancerTargetSolution = solveOptimalLoanSize({
+    spreadBps: netSpreadBeforeLenderBps,
+    buyPoolLiquidityUsd,
+    sellPoolLiquidityUsd,
+    lenderFeeBps: 0,
+    availableLenderLiquidityUsd: Number.MAX_SAFE_INTEGER,
+    gasCostUsd: params.gasCostUsd,
+    minLoanUsd,
+    maxPoolImpactPct
+  });
+  const targetQStarUsd = balancerTargetSolution.optimalLoanUsd;
+  const hasVerifiedBalancerDepth = typeof params.balancerLiquidityUsd === "number" && Number.isFinite(params.balancerLiquidityUsd) && params.balancerLiquidityUsd >= 0;
+  const balancerLiq = hasVerifiedBalancerDepth ? Math.max(0, params.balancerLiquidityUsd) : null;
+  const requiredThresholdUsd = targetQStarUsd > 0 ? targetQStarUsd : minLoanUsd;
+  if (params.balancerConfigured !== false && (balancerLiq === null || balancerLiq >= requiredThresholdUsd)) {
+    return {
+      provider: "balancer_v2",
+      feeBps: 0,
+      targetQStarUsd,
+      balancerLiquidityUsd: balancerLiq,
+      fallbackUsed: false,
+      reason: balancerLiq !== null ? `Zero-fee Balancer V2 verified ($${Math.round(balancerLiq).toLocaleString()} >= Q* $${Math.round(requiredThresholdUsd).toLocaleString()}).` : "Zero-fee Balancer V2 selected as primary 0 bps lender.",
+      solution: balancerTargetSolution
+    };
+  }
+  const aaveAvailable = params.aaveConfigured !== false && (params.aaveLiquidityUsd == null || Number.isFinite(params.aaveLiquidityUsd) && params.aaveLiquidityUsd >= minLoanUsd);
+  if (aaveAvailable) {
+    const aaveSolution = solveOptimalLoanSize({
+      spreadBps: netSpreadBeforeLenderBps,
+      buyPoolLiquidityUsd,
+      sellPoolLiquidityUsd,
+      lenderFeeBps: aaveFeeBps,
+      availableLenderLiquidityUsd: params.aaveLiquidityUsd != null && Number.isFinite(params.aaveLiquidityUsd) ? Math.max(0, params.aaveLiquidityUsd) : Number.MAX_SAFE_INTEGER,
+      gasCostUsd: params.gasCostUsd,
+      minLoanUsd,
+      maxPoolImpactPct
+    });
+    if (aaveSolution.optimalLoanUsd > 0 || params.uniswapV3Configured === false) {
+      return {
+        provider: "aave_v3",
+        feeBps: aaveFeeBps,
+        targetQStarUsd,
+        balancerLiquidityUsd: balancerLiq,
+        fallbackUsed: true,
+        reason: params.balancerConfigured === false ? `Balancer V2 unconfigured on chain \u2014 fell back to Aave V3 (${aaveFeeBps} bps).` : `Balancer V2 depth ($${Math.round(balancerLiq ?? 0).toLocaleString()}) below Q* ($${Math.round(requiredThresholdUsd).toLocaleString()}) \u2014 fell back to Aave V3 (${aaveFeeBps} bps).`,
+        solution: aaveSolution
+      };
+    }
+  }
+  if (params.uniswapV3Configured !== false) {
+    const rawUniSolution = solveOptimalLoanSize({
+      spreadBps: netSpreadBeforeLenderBps,
+      buyPoolLiquidityUsd,
+      sellPoolLiquidityUsd,
+      lenderFeeBps: uniswapV3FeeBps,
+      availableLenderLiquidityUsd: params.uniswapV3LiquidityUsd != null && Number.isFinite(params.uniswapV3LiquidityUsd) ? Math.max(0, params.uniswapV3LiquidityUsd) : Number.MAX_SAFE_INTEGER,
+      gasCostUsd: params.gasCostUsd,
+      minLoanUsd,
+      maxPoolImpactPct
+    });
+    return {
+      provider: "uniswap_v3",
+      feeBps: uniswapV3FeeBps,
+      targetQStarUsd,
+      balancerLiquidityUsd: balancerLiq,
+      fallbackUsed: true,
+      reason: params.balancerConfigured === false ? `Balancer V2 unconfigured and Aave V3 unavailable \u2014 fell back to Uniswap V3 Flash (${uniswapV3FeeBps} bps).` : `Balancer V2 depth ($${Math.round(balancerLiq ?? 0).toLocaleString()}) below Q* and Aave V3 unavailable/unprofitable \u2014 fell back to Uniswap V3 Flash (${uniswapV3FeeBps} bps).`,
+      solution: {
+        ...rawUniSolution,
+        lenderUsed: "Uniswap V3"
+      }
+    };
+  }
+  const fallbackAaveSolution = solveOptimalLoanSize({
+    spreadBps: netSpreadBeforeLenderBps,
+    buyPoolLiquidityUsd,
+    sellPoolLiquidityUsd,
+    lenderFeeBps: aaveFeeBps,
+    availableLenderLiquidityUsd: params.aaveLiquidityUsd != null && Number.isFinite(params.aaveLiquidityUsd) ? Math.max(0, params.aaveLiquidityUsd) : 0,
+    gasCostUsd: params.gasCostUsd,
+    minLoanUsd,
+    maxPoolImpactPct
+  });
+  return {
+    provider: "aave_v3",
+    feeBps: aaveFeeBps,
+    targetQStarUsd,
+    balancerLiquidityUsd: balancerLiq,
+    fallbackUsed: true,
+    reason: "Balancer V2 depth below Q* \u2014 defaulted to Aave V3.",
+    solution: fallbackAaveSolution
+  };
+}
+
+// src/lib/priorityBoost.ts
+var L2_PRIORITY_BOOST_CHAIN_IDS = /* @__PURE__ */ new Set([8453, 42161]);
+function normalizePriorityBoost(raw) {
+  const num = Number(raw);
+  if (num >= 1.5) return 1.5;
+  if (num >= 1.25) return 1.25;
+  return 1;
+}
+function isL2PriorityBoostChain(chainIdNum) {
+  return L2_PRIORITY_BOOST_CHAIN_IDS.has(chainIdNum);
+}
+function buildL2ExecutionGasPlan(input) {
+  const requestedBoost = normalizePriorityBoost(input.requestedBoost);
+  const isL2PriorityChain = isL2PriorityBoostChain(input.chainIdNum);
+  const baseFeeGwei = Math.max(0, Number.isFinite(input.baseFeeGwei) ? input.baseFeeGwei : 0);
+  const suggestedPriority = Math.max(
+    0,
+    Number.isFinite(input.suggestedPriorityFeeGwei) ? input.suggestedPriorityFeeGwei : 0
+  );
+  const estimatedGasUnits = Math.max(
+    21e3,
+    Number.isFinite(input.estimatedGasUnits) ? input.estimatedGasUnits : 345e3
+  );
+  const nativePriceUsd = Math.max(
+    0,
+    Number.isFinite(input.nativePriceUsd) ? input.nativePriceUsd : 0
+  );
+  const l1DataFeeUsd = Math.max(
+    0,
+    Number.isFinite(input.l1DataFeeUsd ?? 0) ? input.l1DataFeeUsd ?? 0 : 0
+  );
+  const maxGasGwei = typeof input.maxGasGwei === "number" && Number.isFinite(input.maxGasGwei) && input.maxGasGwei > 0 ? input.maxGasGwei : null;
+  const minProfitUsd = Math.max(
+    0,
+    Number.isFinite(input.minProfitUsd ?? 0) ? input.minProfitUsd ?? 0 : 0
+  );
+  const hasProfitContext = typeof input.preGasProfitUsd === "number" && Number.isFinite(input.preGasProfitUsd);
+  const preGasProfitUsd = hasProfitContext ? input.preGasProfitUsd : 0;
+  const basePriorityFloorGwei = isL2PriorityChain ? Math.max(5e-3, suggestedPriority, baseFeeGwei * 0.1) : Math.max(0.01, suggestedPriority);
+  let desiredPriorityGwei = basePriorityFloorGwei;
+  if (isL2PriorityChain && requestedBoost > 1) {
+    desiredPriorityGwei = Math.max(
+      basePriorityFloorGwei * requestedBoost,
+      basePriorityFloorGwei + baseFeeGwei * (requestedBoost - 1) * 0.5,
+      basePriorityFloorGwei + (requestedBoost - 1) * 0.01
+    );
+  }
+  let priorityGwei = desiredPriorityGwei;
+  let boostWasCapped = false;
+  let capReason = "none";
+  const usdPerGwei = 1e-9 * estimatedGasUnits * nativePriceUsd;
+  const calcGasUsd = (prioGwei) => Number(((baseFeeGwei + prioGwei) * usdPerGwei + l1DataFeeUsd).toFixed(6));
+  if (maxGasGwei !== null) {
+    if (baseFeeGwei > maxGasGwei) {
+      priorityGwei = 0;
+      boostWasCapped = requestedBoost > 1;
+      capReason = "base_exceeds_max_gas";
+    } else {
+      const maxPriorityAllowedByMaxFee = Math.max(0, maxGasGwei - baseFeeGwei);
+      if (priorityGwei > maxPriorityAllowedByMaxFee) {
+        priorityGwei = maxPriorityAllowedByMaxFee;
+        boostWasCapped = true;
+        capReason = "max_gas_ceiling";
+      }
+    }
+  }
+  if (hasProfitContext && usdPerGwei > 0) {
+    const gasAtCurrent = calcGasUsd(priorityGwei);
+    if (preGasProfitUsd - gasAtCurrent < minProfitUsd) {
+      const baseAndL1Usd = baseFeeGwei * usdPerGwei + l1DataFeeUsd;
+      const maxAffordableGasUsd = preGasProfitUsd - minProfitUsd;
+      const maxAffordablePriorityGwei = Math.max(0, (maxAffordableGasUsd - baseAndL1Usd) / usdPerGwei);
+      if (maxAffordablePriorityGwei < priorityGwei) {
+        priorityGwei = Math.min(priorityGwei, maxAffordablePriorityGwei);
+        boostWasCapped = true;
+        if (capReason === "none") {
+          capReason = "min_profit_floor";
+        }
+      }
+    }
+  }
+  const resolvedPriorityGwei = Number(Math.max(0, priorityGwei).toFixed(6));
+  const rawMaxFeeGwei = baseFeeGwei * 1.25 + resolvedPriorityGwei;
+  const cappedMaxFeeGwei = maxGasGwei !== null && baseFeeGwei <= maxGasGwei ? Math.min(maxGasGwei, Math.max(baseFeeGwei + resolvedPriorityGwei, rawMaxFeeGwei)) : rawMaxFeeGwei;
+  const maxFeePerGasGwei = Number(cappedMaxFeeGwei.toFixed(6));
+  const totalEffectiveGasGwei = Number((baseFeeGwei + resolvedPriorityGwei).toFixed(6));
+  const gasCostUsd = Number(calcGasUsd(resolvedPriorityGwei).toFixed(4));
+  const netProfitAfterBoostUsd = Number((preGasProfitUsd - gasCostUsd).toFixed(4));
+  const withinGasCeiling = maxGasGwei === null || totalEffectiveGasGwei <= maxGasGwei + 1e-9;
+  const withinProfitFloor = !hasProfitContext || netProfitAfterBoostUsd >= minProfitUsd - 1e-6;
+  const effectiveBoostApplied = basePriorityFloorGwei > 0 ? Number(Math.min(requestedBoost, Math.max(0, resolvedPriorityGwei / basePriorityFloorGwei)).toFixed(3)) : 1;
+  return {
+    isL2PriorityChain,
+    requestedBoost,
+    effectiveBoostApplied: isL2PriorityChain ? effectiveBoostApplied : 1,
+    baseFeeGwei: Number(baseFeeGwei.toFixed(6)),
+    basePriorityFloorGwei: Number(basePriorityFloorGwei.toFixed(6)),
+    maxPriorityFeePerGasGwei: resolvedPriorityGwei,
+    maxFeePerGasGwei,
+    totalEffectiveGasGwei,
+    gasCostUsd,
+    netProfitAfterBoostUsd,
+    minProfitUsd,
+    maxGasGwei,
+    boostWasCapped,
+    capReason,
+    withinGasCeiling,
+    withinProfitFloor,
+    allowed: withinGasCeiling && withinProfitFloor
+  };
+}
+
 // src/utils/backtestCostModel.ts
 var DEFAULT_BACKTEST_COST_MODEL = {
   failedTxGasPct: 0,
@@ -93890,10 +94468,42 @@ var {
   validAddresses: envExecutorAddresses,
   warnings: envExecutorAddressWarnings
 } = auditEnvExecutorAddresses(process.env);
+var SEPOLIA_PUBLIC_RPC_URLS = [
+  "https://ethereum-sepolia-rpc.publicnode.com",
+  "https://sepolia.gateway.tenderly.co",
+  "https://rpc.sepolia.ethpandaops.io"
+];
+var configuredSepoliaRpcUrls = ["RPC_URL_SEPOLIA", "SEPOLIA_RPC_URL"].flatMap(
+  (envKey) => (process.env[envKey] ?? "").split(",").map((rawUrl) => isSafeExternalRpcUrl(rawUrl, ["https:"])).filter((url) => url !== null)
+).filter((url, idx, arr) => arr.indexOf(url) === idx);
+function resolveChainConfigForRequest(chainId, requestedChainIdNum) {
+  const base = CHAIN_CONFIGS[chainId];
+  if (chainId === "ethereum" && (requestedChainIdNum === 11155111 || base.chainIdNum === 11155111)) {
+    const rpcUrls = base.chainIdNum === 11155111 ? base.rpcUrls : [...configuredSepoliaRpcUrls, ...SEPOLIA_PUBLIC_RPC_URLS].filter(
+      (url, idx, arr) => arr.indexOf(url) === idx
+    );
+    return {
+      ...base,
+      chainIdNum: 11155111,
+      name: "Ethereum Sepolia",
+      explorerUrl: "https://sepolia.etherscan.io",
+      usdcAddress: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8",
+      aavePoolAddress: "0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951",
+      balancerVaultAddress: BALANCER_VAULT,
+      defaultAsset: {
+        symbol: "WETH",
+        address: "0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c",
+        decimals: 18
+      },
+      rpcUrls
+    };
+  }
+  return base;
+}
 var SEPOLIA_UNISWAP_V3_ROUTER = "0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E";
-function resolveConfiguredDexRouter(chainId, dexLabel) {
+function resolveConfiguredDexRouter(chainId, dexLabel, chainIdNum) {
   const normalizedDex = dexLabel.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
-  if (chainId === "ethereum" && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111 && (normalizedDex === "uniswap v3" || normalizedDex === "uniswap v3 sepolia")) {
+  if (chainId === "ethereum" && (chainIdNum === 11155111 || CHAIN_CONFIGS.ethereum.chainIdNum === 11155111) && (normalizedDex === "uniswap v3" || normalizedDex === "uniswap v3 sepolia")) {
     return {
       verified: true,
       routerAddress: SEPOLIA_UNISWAP_V3_ROUTER,
@@ -93909,8 +94519,14 @@ var TOKEN_WATCHLIST = [
   { chainId: "ethereum", symbol: "WBTC", address: "0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599" },
   { chainId: "arbitrum", symbol: "WETH", address: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1" },
   { chainId: "arbitrum", symbol: "ARB", address: "0x912CE59144191C1204E64559FE8253a0e49E6548" },
+  { chainId: "arbitrum", symbol: "GMX", address: "0xfc5A1A6EB076a2C7aD06eD22C90d7E710E35ad0a" },
+  { chainId: "arbitrum", symbol: "wstETH", address: "0x5979D7b546E38E414F7E9822514be443A4800529" },
   { chainId: "base", symbol: "WETH", address: "0x4200000000000000000000000000000000000006" },
+  { chainId: "base", symbol: "AERO", address: "0x940181a94A35A4569E4529A3CDfB74e38FD98631" },
+  { chainId: "base", symbol: "cbBTC", address: "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf" },
+  { chainId: "base", symbol: "wstETH", address: "0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452" },
   { chainId: "optimism", symbol: "OP", address: "0x4200000000000000000000000000000000000042" },
+  { chainId: "optimism", symbol: "wstETH", address: "0x1F32b1c2345538c0c6f582fCB022739c4A194Ebb" },
   { chainId: "polygon", symbol: "WMATIC", address: "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270" },
   { chainId: "bsc", symbol: "WBNB", address: "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c" },
   { chainId: "avalanche", symbol: "WAVAX", address: "0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7" }
@@ -93919,6 +94535,46 @@ var telemetryHistory = /* @__PURE__ */ new Map();
 var cachedTelemetry = null;
 var cachedNativePrices = null;
 var cachedOpportunities = null;
+var balancerVaultLiquidityCache = /* @__PURE__ */ new Map();
+async function getVerifiedBalancerVaultLiquidityUsd(params) {
+  const cfg = CHAIN_CONFIGS[params.chainId];
+  if (cfg.balancerVaultAddress === ZERO_ADDR || !ethers_exports.isAddress(params.assetAddress) || params.assetAddress === ZERO_ADDR || !Number.isFinite(params.assetPriceUsd) || params.assetPriceUsd <= 0) {
+    return null;
+  }
+  const cacheKey = `${params.chainId}:${cfg.chainIdNum}:${params.assetAddress.toLowerCase()}`;
+  const now = Date.now();
+  const cached = balancerVaultLiquidityCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < 3e4) {
+    return cached.liquidityUsd;
+  }
+  const paddedVault = cfg.balancerVaultAddress.toLowerCase().replace("0x", "").padStart(64, "0");
+  const balanceCallData = `0x70a08231${paddedVault}`;
+  let resolvedLiquidity = null;
+  for (const rpcUrl of cfg.rpcUrls.slice(0, 3)) {
+    try {
+      const [chainHex, balHex] = await Promise.race([
+        Promise.all([
+          jsonRpcCall(rpcUrl, "eth_chainId"),
+          jsonRpcCall(rpcUrl, "eth_call", [{ to: params.assetAddress, data: balanceCallData }, "latest"])
+        ]),
+        new Promise(
+          (_, reject) => setTimeout(() => reject(new Error("Balancer depth check timeout")), 1500)
+        )
+      ]);
+      const reportedChainId = Number.parseInt(chainHex, 16);
+      if (reportedChainId !== cfg.chainIdNum) continue;
+      if (!balHex || balHex === "0x") continue;
+      const tokens = Number(ethers_exports.formatUnits(BigInt(balHex), params.assetDecimals));
+      if (Number.isFinite(tokens) && tokens >= 0) {
+        resolvedLiquidity = Number((tokens * params.assetPriceUsd).toFixed(2));
+        break;
+      }
+    } catch {
+    }
+  }
+  balancerVaultLiquidityCache.set(cacheKey, { liquidityUsd: resolvedLiquidity, fetchedAt: now });
+  return resolvedLiquidity;
+}
 async function fetchWithTimeout(url, init2, timeoutMs = 3500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -94139,6 +94795,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
       grouped.set(groupKey, list);
     }
   }
+  const candidatePairs = [];
   for (const [groupKey, pools] of grouped.entries()) {
     const byDex = /* @__PURE__ */ new Map();
     for (const p of pools) {
@@ -94162,11 +94819,6 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
     if (sellPriceUsd <= buyPriceUsd) continue;
     const spreadBps = (sellPriceUsd - buyPriceUsd) / buyPriceUsd * 1e4;
     if (spreadBps < 2 || spreadBps > 450) continue;
-    const pairLabel = groupKey.split(":")[1];
-    const chainCfg = CHAIN_CONFIGS[chainKey];
-    const chainTele = telemetryMap.get(chainKey);
-    const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 2.5;
-    const safeFlashProvider = chainCfg.balancerVaultAddress !== ZERO_ADDR ? "balancer_v2" : chainCfg.aavePoolAddress !== ZERO_ADDR ? "aave_v3" : "uniswap_v3";
     if (!ethers_exports.isAddress(buyPool.baseToken?.address ?? "") || !ethers_exports.isAddress(buyPool.quoteToken?.address ?? "")) {
       continue;
     }
@@ -94175,8 +94827,52 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
     if (baseAddr === ZERO_ADDR || quoteAddr === ZERO_ADDR) {
       continue;
     }
-    const baseMeta = lookupCanonicalToken(chainKey, baseAddr);
-    const quoteMeta = lookupCanonicalToken(chainKey, quoteAddr);
+    candidatePairs.push({
+      chainKey,
+      pairLabel: groupKey.split(":")[1],
+      buyDex,
+      sellDex,
+      buyPool,
+      sellPool,
+      buyPriceUsd,
+      sellPriceUsd,
+      spreadBps,
+      baseAddr,
+      quoteAddr,
+      baseMeta: lookupCanonicalToken(chainKey, baseAddr),
+      quoteMeta: lookupCanonicalToken(chainKey, quoteAddr)
+    });
+  }
+  const balancerDepthEntries = await Promise.all(
+    candidatePairs.map(async (cand) => {
+      const liq = await getVerifiedBalancerVaultLiquidityUsd({
+        chainId: cand.chainKey,
+        assetAddress: cand.baseAddr,
+        assetDecimals: cand.baseMeta?.decimals ?? 18,
+        assetPriceUsd: cand.buyPriceUsd
+      });
+      return [`${cand.chainKey}:${cand.baseAddr.toLowerCase()}`, liq];
+    })
+  );
+  const balancerDepthByAsset = new Map(balancerDepthEntries);
+  for (const cand of candidatePairs) {
+    const { chainKey, pairLabel, buyDex, sellDex, buyPool, sellPool, buyPriceUsd, sellPriceUsd, spreadBps, baseAddr, quoteAddr, baseMeta, quoteMeta } = cand;
+    const chainCfg = CHAIN_CONFIGS[chainKey];
+    const chainTele = telemetryMap.get(chainKey);
+    const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 2.5;
+    const balancerLiquidityUsd = balancerDepthByAsset.get(`${chainKey}:${baseAddr.toLowerCase()}`) ?? null;
+    const lenderRouting = selectOptimalFlashLoanProvider({
+      spreadBps,
+      dexFeeBps: getDexFeeBps(buyDex) + getDexFeeBps(sellDex),
+      buyPoolLiquidityUsd: buyPool.liquidity?.usd ?? 5e4,
+      sellPoolLiquidityUsd: sellPool.liquidity?.usd ?? 5e4,
+      gasCostUsd: estGasUsd,
+      balancerConfigured: chainCfg.balancerVaultAddress !== ZERO_ADDR,
+      balancerLiquidityUsd,
+      aaveConfigured: chainCfg.aavePoolAddress !== ZERO_ADDR,
+      uniswapV3Configured: chainCfg.uniswapV3Factory !== ZERO_ADDR
+    });
+    const safeFlashProvider = lenderRouting.provider;
     const lenderConfigured = safeFlashProvider === "balancer_v2" ? chainCfg.balancerVaultAddress !== ZERO_ADDR : safeFlashProvider === "aave_v3" ? chainCfg.aavePoolAddress !== ZERO_ADDR : chainCfg.uniswapV3Factory !== ZERO_ADDR;
     const buyRouterInfo = resolveConfiguredDexRouter(chainKey, buyDex);
     const sellRouterInfo = resolveConfiguredDexRouter(chainKey, sellDex);
@@ -94238,7 +94934,9 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
       wsConnected: false,
       detectedAt: now,
       dataSource: "live_dex",
-      safetyNotes: economics.safetyNotes
+      balancerVerifiedLiquidityUsd: lenderRouting.balancerLiquidityUsd,
+      lenderRoutingReason: lenderRouting.reason,
+      safetyNotes: [...economics.safetyNotes, lenderRouting.reason]
     });
   }
   const isEthereumSepolia = CHAIN_CONFIGS.ethereum.chainIdNum === 11155111;
@@ -94257,8 +94955,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         buyPx: ethPx * 0.9991,
         sellPx: ethPx * 1.0002,
         buyLiq: 34e5,
-        sellLiq: 48e6,
-        provider: "aave_v3"
+        sellLiq: 48e6
       }
     ] : [
       {
@@ -94269,8 +94966,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         buyPx: ethPx * 0.9984,
         sellPx: ethPx * 1.0005,
         buyLiq: 42e5,
-        sellLiq: 185e5,
-        provider: "balancer_v2"
+        sellLiq: 185e5
       },
       {
         chainId: "base",
@@ -94280,8 +94976,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         buyPx: ethPx * 0.9988,
         sellPx: ethPx * 1.0004,
         buyLiq: 68e5,
-        sellLiq: 121e5,
-        provider: "aave_v3"
+        sellLiq: 121e5
       },
       {
         chainId: "ethereum",
@@ -94291,8 +94986,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         buyPx: ethPx * 0.9991,
         sellPx: ethPx * 1.0002,
         buyLiq: 34e5,
-        sellLiq: 48e6,
-        provider: "balancer_v2"
+        sellLiq: 48e6
       },
       {
         chainId: "polygon",
@@ -94302,11 +94996,22 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         buyPx: ethPx * 0.9982,
         sellPx: ethPx * 1.0001,
         buyLiq: 95e4,
-        sellLiq: 26e5,
-        provider: "aave_v3"
+        sellLiq: 26e5
       }
     ];
-    for (const seed of benchmarkSeeds) {
+    const seedBalancerDepths = await Promise.all(
+      benchmarkSeeds.map(async (seed) => {
+        const seedCfg = CHAIN_CONFIGS[seed.chainId];
+        return getVerifiedBalancerVaultLiquidityUsd({
+          chainId: seed.chainId,
+          assetAddress: seedCfg.defaultAsset.address,
+          assetDecimals: seedCfg.defaultAsset.decimals,
+          assetPriceUsd: seed.buyPx
+        });
+      })
+    );
+    for (let i2 = 0; i2 < benchmarkSeeds.length; i2 += 1) {
+      const seed = benchmarkSeeds[i2];
       const seedCfg = CHAIN_CONFIGS[seed.chainId];
       const chainTele = telemetryMap.get(seed.chainId) ?? arbTele ?? baseTele ?? polyTele ?? ethTele;
       const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 0.35;
@@ -94314,6 +95019,18 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
       const seedQuoteAddr = seedCfg.usdcAddress;
       const seedBaseDecimals = seedCfg.defaultAsset.decimals;
       const seedQuoteDecimals = seedCfg.usdcDecimals;
+      const seedSpreadBps = (seed.sellPx - seed.buyPx) / seed.buyPx * 1e4;
+      const seedRouting = selectOptimalFlashLoanProvider({
+        spreadBps: seedSpreadBps,
+        dexFeeBps: getDexFeeBps(seed.buyDex) + getDexFeeBps(seed.sellDex),
+        buyPoolLiquidityUsd: seed.buyLiq,
+        sellPoolLiquidityUsd: seed.sellLiq,
+        gasCostUsd: estGasUsd,
+        balancerConfigured: seedCfg.balancerVaultAddress !== ZERO_ADDR,
+        balancerLiquidityUsd: seedBalancerDepths[i2] ?? null,
+        aaveConfigured: seedCfg.aavePoolAddress !== ZERO_ADDR,
+        uniswapV3Configured: seedCfg.uniswapV3Factory !== ZERO_ADDR
+      });
       const econ = evaluateOpportunityEconomics({
         buyPriceUsd: seed.buyPx,
         sellPriceUsd: seed.sellPx,
@@ -94322,7 +95039,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         buyLiquidityUsd: seed.buyLiq,
         sellLiquidityUsd: seed.sellLiq,
         estGasUsd,
-        flashProvider: seed.provider,
+        flashProvider: seedRouting.provider,
         dataSource: "reference_feed",
         baseAddress: seedBaseAddr,
         quoteAddress: seedQuoteAddr,
@@ -94352,7 +95069,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
           sellPriceUsd: Number(seed.sellPx.toFixed(4)),
           grossSpreadBps: econ.grossSpreadBps,
           optimalBorrowUsd: econ.optimalBorrowUsd,
-          flashLoanProvider: seed.provider,
+          flashLoanProvider: seedRouting.provider,
           flashLoanFeeBps: econ.flashLoanFeeBps,
           flashLoanFeeUsd: econ.flashLoanFeeUsd,
           dexFeesUsd: econ.dexFeesUsd,
@@ -94371,7 +95088,9 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
           wsConnected: Boolean(chainTele?.wsConnected),
           detectedAt: now,
           dataSource: "reference_feed",
-          safetyNotes: econ.safetyNotes
+          balancerVerifiedLiquidityUsd: seedRouting.balancerLiquidityUsd,
+          lenderRoutingReason: seedRouting.reason,
+          safetyNotes: [...econ.safetyNotes, seedRouting.reason]
         });
       }
     }
@@ -94548,7 +95267,7 @@ async function quoteAndEncodeArbitrageLegs(params) {
     const out = await runPinnedEthCall(params.rpcUrls, to, data4, params.blockTag);
     return out.result;
   };
-  const isEthereumSepoliaProfile = params.chainId === "ethereum" && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111;
+  const isEthereumSepoliaProfile = params.chainId === "ethereum" && (params.chainIdNum === 11155111 || CHAIN_CONFIGS.ethereum.chainIdNum === 11155111);
   const onChainLeg1Quote = !isEthereumSepoliaProfile && params.sellRouter.verified && params.sellRouter.kind && params.sellRouter.routerAddress ? await quoteDexLegOnChain({
     chainId: params.chainId,
     dexName: params.sellDex,
@@ -94867,16 +95586,38 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
         ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
       }
     }
-    const maxFeePerGasWei = gasPriceWei > 0n ? gasPriceWei * 125n / 100n : ethers_exports.parseUnits(Math.max(0.02, chainTele?.totalGasGwei ?? 1).toFixed(6), "gwei");
+    const maxGasGwei = typeof body.maxGasGwei === "number" && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0 ? body.maxGasGwei : null;
+    const minProfitUsd = typeof body.minProfitUsd === "number" && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0 ? body.minProfitUsd : 0;
+    const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
+    const baselineRpcGasGwei = Number(
+      ethers_exports.formatUnits(
+        gasPriceWei > 0n ? gasPriceWei : ethers_exports.parseUnits(Math.max(0.02, chainTele?.totalGasGwei ?? 1).toFixed(6), "gwei"),
+        "gwei"
+      )
+    );
+    const preGasProfitEstimateUsd = Number(body.grossSpreadUsd ?? 0) - Number(body.dexFeeUsd ?? 0) - Number(body.flashLoanFeeUsd ?? 0) - Number(body.mevBribeUsd ?? 0) - Number(body.borrowUsd ?? 0) * Number(body.slippageBps ?? 25) / 1e4;
+    const l2GasPlan = buildL2ExecutionGasPlan({
+      chainIdNum: cfg.chainIdNum,
+      baseFeeGwei: Math.max(1e-3, chainTele?.baseFeeGwei ?? baselineRpcGasGwei),
+      suggestedPriorityFeeGwei: Math.max(
+        5e-3,
+        chainTele?.priorityFeeGwei ?? Math.min(baselineRpcGasGwei, 0.02)
+      ),
+      estimatedGasUnits: Number(estimatedGasUnits),
+      nativePriceUsd,
+      l1DataFeeUsd,
+      requestedBoost: body.priorityBoost,
+      maxGasGwei,
+      preGasProfitUsd: preGasProfitEstimateUsd,
+      minProfitUsd
+    });
+    const maxFeePerGasWei = l2GasPlan.isL2PriorityChain ? ethers_exports.parseUnits(Math.max(5e-3, l2GasPlan.maxFeePerGasGwei).toFixed(6), "gwei") : gasPriceWei > 0n ? gasPriceWei * 125n / 100n : ethers_exports.parseUnits(Math.max(0.02, chainTele?.totalGasGwei ?? 1).toFixed(6), "gwei");
     const maxFeePerGasGwei = Number(ethers_exports.formatUnits(maxFeePerGasWei, "gwei"));
     const requiredGasCostWei = estimatedGasUnits * maxFeePerGasWei;
     const signerHasEnoughGas = rpcReachable && signerBalanceWei >= requiredGasCostWei;
     const signerBalanceNative = Number(ethers_exports.formatEther(signerBalanceWei));
     const requiredGasNative = Number(ethers_exports.formatEther(requiredGasCostWei));
-    const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
-    const estimatedGasCostUsd = Number(
-      (requiredGasNative * nativePriceUsd + l1DataFeeUsd).toFixed(4)
-    );
+    const estimatedGasCostUsd = l2GasPlan.isL2PriorityChain ? l2GasPlan.gasCostUsd : Number((requiredGasNative * nativePriceUsd + l1DataFeeUsd).toFixed(4));
     const profitGate = evaluateLiveProfitGate({
       grossSpreadUsd: Number(body.grossSpreadUsd ?? 0),
       dexFeeUsd: Number(body.dexFeeUsd ?? 0),
@@ -94886,9 +95627,8 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
       borrowUsd: Number(body.borrowUsd ?? 0),
       slippageBps: Number(body.slippageBps ?? 25)
     });
-    const maxGasGwei = typeof body.maxGasGwei === "number" && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0 ? body.maxGasGwei : null;
-    const currentGasGwei = Number(ethers_exports.formatUnits(gasPriceWei > 0n ? gasPriceWei : maxFeePerGasWei, "gwei"));
-    const gasCeilingOk = maxGasGwei === null || currentGasGwei <= maxGasGwei;
+    const currentGasGwei = l2GasPlan.isL2PriorityChain ? l2GasPlan.totalEffectiveGasGwei : Number(ethers_exports.formatUnits(gasPriceWei > 0n ? gasPriceWei : maxFeePerGasWei, "gwei"));
+    const gasCeilingOk = (maxGasGwei === null || currentGasGwei <= maxGasGwei) && l2GasPlan.allowed;
     const dailyLossLimitUsd = typeof body.dailyLossLimitUsd === "number" && Number.isFinite(body.dailyLossLimitUsd) && body.dailyLossLimitUsd > 0 ? body.dailyLossLimitUsd : null;
     const todayLiveLossUsd = Math.max(0, Number(body.todayLiveLossUsd ?? 0));
     const dailyLossOk = dailyLossLimitUsd === null || todayLiveLossUsd < dailyLossLimitUsd;
@@ -94927,7 +95667,7 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
         id: "max_gas_ceiling",
         label: "Max Gas Ceiling Guard",
         passed: gasCeilingOk,
-        detail: maxGasGwei === null ? `No custom gas ceiling set (${currentGasGwei.toFixed(3)} Gwei).` : gasCeilingOk ? `Current ${currentGasGwei.toFixed(3)} Gwei <= ${maxGasGwei} Gwei limit.` : `Blocked: current gas ${currentGasGwei.toFixed(3)} Gwei exceeds max limit of ${maxGasGwei} Gwei.`
+        detail: maxGasGwei === null ? l2GasPlan.isL2PriorityChain ? `Priority Boost ${l2GasPlan.effectiveBoostApplied}x (${l2GasPlan.maxPriorityFeePerGasGwei} Gwei tip, ${currentGasGwei.toFixed(4)} Gwei effective)` : `No custom gas ceiling set (${currentGasGwei.toFixed(3)} Gwei).` : gasCeilingOk ? `Current ${currentGasGwei.toFixed(4)} Gwei <= ${maxGasGwei} Gwei limit (Boost ${l2GasPlan.effectiveBoostApplied}x).` : `Blocked: current gas ${currentGasGwei.toFixed(4)} Gwei exceeds max limit of ${maxGasGwei} Gwei or min profit floor.`
       },
       {
         id: "daily_loss_limit",
@@ -94944,8 +95684,8 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
       {
         id: "profit_gate",
         label: "Net-Profit Gate (> Gas + Slippage)",
-        passed: profitGate.passed,
-        detail: profitGate.reason
+        passed: profitGate.passed && l2GasPlan.withinProfitFloor,
+        detail: !l2GasPlan.withinProfitFloor ? `Blocked: net profit after L2 priority boost ($${l2GasPlan.netProfitAfterBoostUsd.toFixed(2)}) is below min floor ($${minProfitUsd.toFixed(2)}).` : profitGate.reason
       }
     ];
     const firstFailed = checks.find((c) => !c.passed) ?? null;
@@ -94962,6 +95702,9 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
       signerBalanceWei: signerBalanceWei.toString(),
       estimatedGasUnits: estimatedGasUnits.toString(),
       maxFeePerGasGwei,
+      maxPriorityFeeGwei: l2GasPlan.maxPriorityFeePerGasGwei,
+      effectivePriorityBoost: l2GasPlan.effectiveBoostApplied,
+      priorityBoostCapReason: l2GasPlan.capReason,
       estimatedGasCostUsd,
       expectedProfitBeforeGasUsd: profitGate.expectedProfitBeforeGasUsd,
       slippageBufferUsd: profitGate.slippageBufferUsd,
@@ -95746,7 +96489,8 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     const sellLiquidityUsd = Math.max(1e4, rawSellLiq);
     const slippageBps = Math.min(500, Math.max(0, rawSlippageBps));
     const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
-    const flashLoanProvider = body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS ? body.flashLoanProvider : "balancer_v2";
+    const requestedFlashLoanProviderRaw = body.flashLoanProvider;
+    const explicitProviderSelected = typeof requestedFlashLoanProviderRaw === "string" && requestedFlashLoanProviderRaw in FLASH_LOAN_FEES_BPS;
     const mevProtection = body.mevProtection === "flashbots_fast" || body.mevProtection === "flashbots" || body.mevProtection === "mev_blocker" || body.mevProtection === "public_mempool" ? body.mevProtection : "flashbots_fast";
     const fetchDecimalsFromRpc = async (tokenAddr) => {
       try {
@@ -95757,7 +96501,7 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
         return null;
       }
     };
-    const [baseDecResult, quoteDecResult, telemetry, nativePrices] = await Promise.all([
+    const [baseDecResult, quoteDecResult, telemetry, nativePrices, verifiedBalancerDepthUsd] = await Promise.all([
       resolveTokenDecimals({
         chainId: body.chainId,
         address: safeAsset,
@@ -95773,7 +96517,13 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
         fetchOnChainDecimals: fetchDecimalsFromRpc
       }),
       getAllChainTelemetry(false),
-      fetchNativeUsdPrices()
+      fetchNativeUsdPrices(),
+      getVerifiedBalancerVaultLiquidityUsd({
+        chainId: body.chainId,
+        assetAddress: safeAsset,
+        assetDecimals: typeof body.baseDecimals === "number" ? body.baseDecimals : 18,
+        assetPriceUsd: buyPriceUsd
+      })
     ]);
     const baseDecimals = baseDecResult.decimals;
     const quoteDecimals = quoteDecResult.decimals;
@@ -95786,20 +96536,55 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     const buyFeeBps = getDexFeeBps(buyDexName);
     const sellFeeBps = getDexFeeBps(sellDexName);
     const dexFeeUsd = borrowUsd * (buyFeeBps + sellFeeBps) / 1e4;
-    const flashLoanFeeUsd = borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider] / 1e4;
     const priceImpactFraction = borrowUsd / (2 * buyLiquidityUsd) + borrowUsd / (2 * sellLiquidityUsd);
     const priceImpactBps = Number((priceImpactFraction * 1e4).toFixed(2));
     const slippageImpactUsd = borrowUsd * priceImpactFraction;
     const estimatedGasUnits = 345e3;
     const baseGasGwei = chainTele?.baseFeeGwei ?? 10;
-    const priorityGasGwei = Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
-    const maxFeePerGasGwei = Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
     const nativePriceUsd = chainTele?.nativePriceUsd ?? 3180;
     const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
-    const gasCostUsd = Number(
+    const prelimGasUsd = Number(
+      ((baseGasGwei + (chainTele?.priorityFeeGwei ?? 0.02)) * 1e-9 * estimatedGasUnits * nativePriceUsd + l1DataFeeUsd).toFixed(4)
+    );
+    const balancerRouting = selectOptimalFlashLoanProvider({
+      spreadBps: grossSpreadBps,
+      dexFeeBps: buyFeeBps + sellFeeBps,
+      buyPoolLiquidityUsd: buyLiquidityUsd,
+      sellPoolLiquidityUsd: sellLiquidityUsd,
+      gasCostUsd: prelimGasUsd,
+      balancerConfigured: cfg.balancerVaultAddress !== ZERO_ADDR,
+      balancerLiquidityUsd: verifiedBalancerDepthUsd !== null && borrowUsd > verifiedBalancerDepthUsd ? verifiedBalancerDepthUsd : verifiedBalancerDepthUsd,
+      aaveConfigured: cfg.aavePoolAddress !== ZERO_ADDR,
+      uniswapV3Configured: cfg.uniswapV3Factory !== ZERO_ADDR
+    });
+    const flashLoanProvider = explicitProviderSelected ? requestedFlashLoanProviderRaw : balancerRouting.provider;
+    const flashLoanFeeUsd = borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider] / 1e4;
+    const requestedPriorityBoost = normalizePriorityBoost(body.priorityBoost);
+    const maxGasGwei = typeof body.maxGasGwei === "number" && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0 ? body.maxGasGwei : null;
+    const minProfitUsd = typeof body.minProfitUsd === "number" && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0 ? body.minProfitUsd : 0;
+    const mevRate = mevProtection === "flashbots_fast" ? 0.06 : mevProtection === "flashbots" ? 0.08 : mevProtection === "mev_blocker" ? 0.04 : 0;
+    const estPreGasNetForMev = Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd);
+    const baselineMevBribeUsd = Number((estPreGasNetForMev * mevRate).toFixed(2));
+    const preGasProfitUsd = grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - baselineMevBribeUsd;
+    const suggestedPriorityGwei = isL2PriorityBoostChain(cfg.chainIdNum) ? Math.max(5e-3, chainTele?.priorityFeeGwei ?? 0.01) : Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
+    const l2GasPlan = buildL2ExecutionGasPlan({
+      chainIdNum: cfg.chainIdNum,
+      baseFeeGwei: baseGasGwei,
+      suggestedPriorityFeeGwei: suggestedPriorityGwei,
+      estimatedGasUnits,
+      nativePriceUsd,
+      l1DataFeeUsd,
+      requestedBoost: requestedPriorityBoost,
+      maxGasGwei,
+      preGasProfitUsd,
+      minProfitUsd
+    });
+    const priorityGasGwei = l2GasPlan.isL2PriorityChain ? l2GasPlan.maxPriorityFeePerGasGwei : suggestedPriorityGwei;
+    const maxFeePerGasGwei = l2GasPlan.isL2PriorityChain ? l2GasPlan.maxFeePerGasGwei : Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
+    const gasCostUsd = l2GasPlan.isL2PriorityChain ? l2GasPlan.gasCostUsd : Number(
       ((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd + l1DataFeeUsd).toFixed(4)
     );
-    const mevBribeUsd = mevProtection === "flashbots_fast" ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.06).toFixed(2)) : mevProtection === "flashbots" ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.08).toFixed(2)) : mevProtection === "mev_blocker" ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.04).toFixed(2)) : 0;
+    const mevBribeUsd = mevRate > 0 ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * mevRate).toFixed(2)) : 0;
     const netProfitUsd = Number(
       (grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - gasCostUsd - mevBribeUsd).toFixed(2)
     );
@@ -95952,8 +96737,8 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       },
       {
         label: "Flash-Loan Lender Support",
-        status: lenderValid ? "pass" : "fail",
-        detail: !lenderSupportedByContract ? `${flashLoanProvider} is not supported by FlashArbitrageExecutor.sol` : lenderConfiguredOnChain ? `${flashLoanProvider} configured at ${lenderAddressOnChain.slice(0, 10)}...` : `${flashLoanProvider} is not deployed on ${cfg.name}`
+        status: !lenderValid ? "fail" : flashLoanProvider === "balancer_v2" && verifiedBalancerDepthUsd !== null && verifiedBalancerDepthUsd < borrowUsd ? "warn" : "pass",
+        detail: !lenderSupportedByContract ? `${flashLoanProvider} is not supported by FlashArbitrageExecutor.sol` : !lenderConfiguredOnChain ? `${flashLoanProvider} is not deployed on ${cfg.name}` : flashLoanProvider === "balancer_v2" && verifiedBalancerDepthUsd !== null ? verifiedBalancerDepthUsd >= borrowUsd ? `balancer_v2 (0 bps) verified: $${Math.round(verifiedBalancerDepthUsd).toLocaleString()} vault depth >= $${Math.round(borrowUsd).toLocaleString()}` : `Balancer V2 vault depth ($${Math.round(verifiedBalancerDepthUsd).toLocaleString()}) < $${Math.round(borrowUsd).toLocaleString()}; switch to Aave V3 (5 bps) or reduce borrow size` : `${flashLoanProvider} configured at ${lenderAddressOnChain.slice(0, 10)}...`
       },
       {
         label: "DEX Router Verification",
@@ -95979,7 +96764,14 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
         label: "RPC Node Health",
         status: chainTele?.rpcStatus === "healthy" ? "pass" : "warn",
         detail: `${chainTele?.rpcEndpoint ?? "RPC"} responding in ${chainTele?.rpcLatencyMs ?? 0} ms`
-      }
+      },
+      ...l2GasPlan.isL2PriorityChain || maxGasGwei !== null || minProfitUsd > 0 ? [
+        {
+          label: "L2 Priority Fee Boost & Guard",
+          status: !l2GasPlan.allowed ? "fail" : l2GasPlan.boostWasCapped ? "warn" : "pass",
+          detail: !l2GasPlan.allowed ? `Blocked (${l2GasPlan.capReason}): gas ${l2GasPlan.totalEffectiveGasGwei.toFixed(4)} Gwei / net $${netProfitUsd.toFixed(2)} violates ceiling (${maxGasGwei ?? "none"} Gwei) or min profit ($${minProfitUsd.toFixed(2)})` : l2GasPlan.boostWasCapped ? `Priority boost clamped from ${l2GasPlan.requestedBoost}x to ${l2GasPlan.effectiveBoostApplied}x (${l2GasPlan.capReason}); maxPriorityFeePerGas=${priorityGasGwei.toFixed(4)} Gwei` : `${l2GasPlan.effectiveBoostApplied}x priority boost active on ${cfg.name}: maxPriorityFeePerGas=${priorityGasGwei.toFixed(4)} Gwei, maxFeePerGas=${maxFeePerGasGwei.toFixed(4)} Gwei`
+        }
+      ] : []
     ];
     const executable = validationSummary.verifiedContractAndDeployment && checks.every((c) => c.status !== "fail");
     const result = {
@@ -96008,7 +96800,14 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       priceImpactBps,
       estimatedGasUnits,
       maxFeePerGasGwei,
-      maxPriorityFeeGwei: Number(priorityGasGwei.toFixed(4)),
+      maxPriorityFeeGwei: Number(priorityGasGwei.toFixed(6)),
+      priorityBoostRequested: requestedPriorityBoost,
+      effectivePriorityBoost: l2GasPlan.effectiveBoostApplied,
+      priorityBoostCapReason: l2GasPlan.capReason,
+      priorityBoostAllowed: l2GasPlan.allowed,
+      flashLoanProvider,
+      balancerVerifiedLiquidityUsd: verifiedBalancerDepthUsd,
+      lenderRoutingReason: balancerRouting.reason,
       blockNumber: chainTele?.blockNumber ?? 0,
       calldataHex,
       buyCalldata,
@@ -96337,11 +97136,28 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       }
     }
     const baseGasGwei = chainTele?.baseFeeGwei ?? 10;
-    const priorityGasGwei = Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
-    const maxFeePerGasGwei = Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
     const nativePriceUsd = chainTele?.nativePriceUsd ?? nativePrices[cfg.llamaNativeId] ?? 3180;
     const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
-    const gasCostUsd = Number(
+    const requestedPriorityBoost = normalizePriorityBoost(body.priorityBoost);
+    const maxGasGwei = typeof body.maxGasGwei === "number" && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0 ? body.maxGasGwei : null;
+    const minProfitUsd = typeof body.minProfitUsd === "number" && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0 ? body.minProfitUsd : 0;
+    const totalPreGasProfitUsd = totalGrossSpreadUsd - totalDexFeesUsd - totalFlashLoanFeesUsd - totalSlippageImpactUsd - totalMevBribeUsd;
+    const suggestedPriorityGwei = isL2PriorityBoostChain(cfg.chainIdNum) ? Math.max(5e-3, chainTele?.priorityFeeGwei ?? 0.01) : Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
+    const l2BatchGasPlan = buildL2ExecutionGasPlan({
+      chainIdNum: cfg.chainIdNum,
+      baseFeeGwei: baseGasGwei,
+      suggestedPriorityFeeGwei: suggestedPriorityGwei,
+      estimatedGasUnits,
+      nativePriceUsd,
+      l1DataFeeUsd,
+      requestedBoost: requestedPriorityBoost,
+      maxGasGwei,
+      preGasProfitUsd: totalPreGasProfitUsd,
+      minProfitUsd
+    });
+    const priorityGasGwei = l2BatchGasPlan.isL2PriorityChain ? l2BatchGasPlan.maxPriorityFeePerGasGwei : suggestedPriorityGwei;
+    const maxFeePerGasGwei = l2BatchGasPlan.isL2PriorityChain ? l2BatchGasPlan.maxFeePerGasGwei : Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
+    const gasCostUsd = l2BatchGasPlan.isL2PriorityChain ? l2BatchGasPlan.gasCostUsd : Number(
       ((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd + l1DataFeeUsd).toFixed(4)
     );
     const baselineGasCostUsd = Number(
@@ -96369,8 +97185,8 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       },
       {
         label: "Batch Net Profit & Gas Gate",
-        status: profitGate.passed ? "pass" : netProfitUsd > 0 ? "warn" : "fail",
-        detail: profitGate.passed ? `+$${netProfitUsd.toFixed(2)} net batch profit (saves ${gasSavingsPct}% gas vs ${body.items.length} txs)` : profitGate.reason
+        status: profitGate.passed && l2BatchGasPlan.allowed ? "pass" : netProfitUsd > 0 && l2BatchGasPlan.withinGasCeiling ? "warn" : "fail",
+        detail: !l2BatchGasPlan.allowed ? `Gas ceiling / profit floor blocked (${l2BatchGasPlan.capReason}): ${l2BatchGasPlan.totalEffectiveGasGwei.toFixed(4)} Gwei` : profitGate.passed ? `+$${netProfitUsd.toFixed(2)} net batch profit (saves ${gasSavingsPct}% gas vs ${body.items.length} txs)` : profitGate.reason
       },
       {
         label: "Multi-Call Executor Support",
@@ -96378,7 +97194,7 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
         detail: executorDetails.hasCode ? executorDetails.supportsBatchMethod ? ethCallPassed ? `Deployed executor supports executeBatchFlashArbitrage() and eth_call passed` : ethCallRevertReason ?? "Deployed executor supports executeBatchFlashArbitrage()" : `Executor at ${targetContract} lacks executeBatchFlashArbitrage() selector \u2014 redeploy updated FlashArbitrageExecutor.sol` : effectiveMode === "simulation" ? `Simulation executor ${targetContract} ready for paper multi-call dry-run` : `No deployed bytecode at ${targetContract} on ${cfg.name}`
       }
     ];
-    const executable = batchCalldataEncoded && itemSummaries.every((i2) => i2.calldataEncoded && i2.hasSwapCalldata) && executorDetails.hasCode && executorDetails.supportsBatchMethod && ethCallPassed && profitGate.passed;
+    const executable = batchCalldataEncoded && itemSummaries.every((i2) => i2.calldataEncoded && i2.hasSwapCalldata) && executorDetails.hasCode && executorDetails.supportsBatchMethod && ethCallPassed && profitGate.passed && l2BatchGasPlan.allowed;
     const result = {
       chainId,
       chainIdNum: cfg.chainIdNum,
@@ -96401,8 +97217,12 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       gasSavingsPct,
       gasSavingsUsd,
       baseGasGwei,
-      priorityGasGwei: Number(priorityGasGwei.toFixed(4)),
+      priorityGasGwei: Number(priorityGasGwei.toFixed(6)),
       maxFeePerGasGwei,
+      priorityBoostRequested: requestedPriorityBoost,
+      effectivePriorityBoost: l2BatchGasPlan.effectiveBoostApplied,
+      priorityBoostCapReason: l2BatchGasPlan.capReason,
+      priorityBoostAllowed: l2BatchGasPlan.allowed,
       nativePriceUsd,
       l1DataFeeUsd,
       gasCostUsd,
@@ -96976,7 +97796,7 @@ async function runPinnedEthCall(rpcUrls, to, data4, blockTag) {
   }
 }
 async function verifyLiveLenders(params) {
-  const cfg = CHAIN_CONFIGS[params.chainId];
+  const cfg = resolveChainConfigForRequest(params.chainId, params.chainIdNum);
   const rpcUrls = params.customRpcUrl ? [params.customRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
   const assetAddress = validateOptionalAddress(
     params.assetAddress,
@@ -97366,17 +98186,19 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: "Demo opportunities cannot be used for live execution." });
       return;
     }
-    const cfg = CHAIN_CONFIGS[body.chainId];
+    const cfg = resolveChainConfigForRequest(body.chainId, body.chainIdNum);
     if (body.chainIdNum !== void 0 && body.chainIdNum !== cfg.chainIdNum) {
       res.status(400).json({
-        error: body.chainIdNum === 11155111 ? "Sepolia fork simulation requires the server to be configured with SEPOLIA_RPC_URL." : `Requested chain ID ${body.chainIdNum} does not match configured ${cfg.name} (${cfg.chainIdNum}).`
+        error: `Requested chain ID ${body.chainIdNum} does not match configured ${cfg.name} (${cfg.chainIdNum}).`
       });
       return;
     }
     const customForkRpcUrl = validateForkRpcUrl(body.forkRpcUrl);
     const activeRpcUrls = customForkRpcUrl ? [customForkRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
-    const lender = resolveForkSimulationLender(body.lender);
-    if (!lender) {
+    const rawLenderParam = body.lender;
+    const autoSelectLender = rawLenderParam === void 0 || rawLenderParam === "auto";
+    const explicitLender = autoSelectLender ? null : resolveForkSimulationLender(rawLenderParam);
+    if (!autoSelectLender && !explicitLender) {
       res.status(400).json({ error: "Invalid or unsupported lender." });
       return;
     }
@@ -97419,6 +98241,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const [lenderReport, nativePrices] = await Promise.all([
       verifyLiveLenders({
         chainId: body.chainId,
+        chainIdNum: cfg.chainIdNum,
         assetAddress,
         assetSymbol: body.assetSymbol,
         assetDecimals: body.assetDecimals,
@@ -97427,6 +98250,30 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       }),
       fetchNativeUsdPrices()
     ]);
+    let lender;
+    if (explicitLender) {
+      lender = explicitLender;
+    } else {
+      const balItem = lenderReport.lenders.find((l) => l.provider === "balancer_v2");
+      const aaveItem = lenderReport.lenders.find((l) => l.provider === "aave_v3");
+      const uniItem = lenderReport.lenders.find((l) => l.provider === "uniswap_v3");
+      const autoRouting = selectOptimalFlashLoanProvider({
+        spreadBps: (sellPriceUsd - buyPriceUsd) / buyPriceUsd * 1e4,
+        dexFeeBps: getDexFeeBps(body.buyDex || "Uniswap V3") + getDexFeeBps(body.sellDex || "SushiSwap"),
+        buyPoolLiquidityUsd: buyLiquidityUsd,
+        sellPoolLiquidityUsd: sellLiquidityUsd,
+        gasCostUsd: 0.5,
+        balancerConfigured: balItem?.status !== "unconfigured",
+        balancerLiquidityUsd: balItem?.availableLiquidityUsd ?? null,
+        aaveConfigured: aaveItem?.status === "verified",
+        aaveFeeBps: aaveItem?.feeBps ?? 5,
+        aaveLiquidityUsd: aaveItem?.availableLiquidityUsd ?? null,
+        uniswapV3Configured: uniItem?.status === "verified",
+        uniswapV3FeeBps: uniItem?.feeBps ?? 5,
+        uniswapV3LiquidityUsd: uniItem?.availableLiquidityUsd ?? null
+      });
+      lender = autoRouting.provider;
+    }
     const lenderItem = lenderReport.lenders.find((l) => l.provider === lender);
     const blockTag = lenderReport.blockNumber > 0 ? `0x${lenderReport.blockNumber.toString(16)}` : "latest";
     const executorAddressValid = !isZeroOrBurnAddress(executorAddress);
@@ -97472,8 +98319,8 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const borrowTokens = borrowParsed.tokenAmount;
     const buyDexName = body.buyDex || "Uniswap V3";
     const sellDexName = body.sellDex || "SushiSwap";
-    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
-    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
+    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName, cfg.chainIdNum);
+    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName, cfg.chainIdNum);
     const routersValid = buyRouter.verified && sellRouter.verified;
     const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
     const sellPoolAddress = extractPoolAddress(body.sellPairAddress);
@@ -97482,6 +98329,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const effectiveMode = serverPolicy.liveExecutionEnabled && requestedMode === "live" ? "live" : "simulation";
     const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
       chainId: body.chainId,
+      chainIdNum: cfg.chainIdNum,
       rpcUrls: activeRpcUrls,
       blockTag,
       baseAddress: assetAddress,
@@ -98308,6 +99156,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         ws: {
           server: httpServer,
           ...appUrl.startsWith("https://") ? { clientPort: 443 } : {}

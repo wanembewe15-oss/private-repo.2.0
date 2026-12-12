@@ -6,10 +6,11 @@ import type {
   ChainTelemetry,
   DryRunLedgerSummary,
   MevProtectionMode,
+  PriorityBoostTier,
   RealtimeWalletBalance,
 } from '../types/arbitrage.ts';
 import type { WalletState } from '../utils/wallet.ts';
-import { solveOptimalLoanSize } from '../utils/optimalLoanSolver.ts';
+import { selectOptimalFlashLoanProvider } from '../utils/optimalLoanSolver.ts';
 import { resolveMevRoute } from '../utils/mevRouter.ts';
 import { evaluateCircuitBreakers } from '../utils/circuitBreaker.ts';
 import {
@@ -17,6 +18,19 @@ import {
   selectOpportunityFeed,
   type OpportunityFeedMode,
 } from '../lib/opportunitySource.ts';
+import {
+  L2_MIDCAP_PRIORITY_TOKENS,
+  isL2MidCapOpportunity,
+  prioritizeL2MidCapOpportunities,
+} from '../lib/opportunityFilters.ts';
+import {
+  PRIORITY_BOOST_OPTIONS,
+  normalizePriorityBoost,
+} from '../lib/priorityBoost.ts';
+import type { TradeWorkflowStepId } from '../lib/workflowPrompts.ts';
+import { TradeWorkflowPrompts } from './TradeWorkflowPrompts.tsx';
+
+export { L2_MIDCAP_PRIORITY_TOKENS, isL2MidCapOpportunity, prioritizeL2MidCapOpportunities };
 
 interface Props {
   opportunities: ArbitrageOpportunity[];
@@ -29,6 +43,8 @@ interface Props {
   onChangeExecutionMode: (mode: 'simulation' | 'live') => void;
   maxGasGwei: number | null;
   onChangeMaxGas: (value: number | null) => void;
+  priorityBoost?: PriorityBoostTier;
+  onChangePriorityBoost?: (boost: PriorityBoostTier) => void;
   dailyLossLimitUsd: number | null;
   onChangeLossLimit: (value: number | null) => void;
   lastUpdated: number | null;
@@ -46,6 +62,8 @@ interface Props {
   todayLiveLossUsd: number;
   consecutiveReverts: number;
   cooldownStartedAt: number | null;
+  onNavigateWorkflowStep?: (step: TradeWorkflowStepId) => void;
+  onOpenFullGuide?: () => void;
 }
 
 const demoRows: ArbitrageOpportunity[] = [
@@ -55,7 +73,7 @@ const demoRows: ArbitrageOpportunity[] = [
 ];
 
 export function ArbitrageFeed(props: Props) {
-  const [chainFilter, setChainFilter] = useState<'all' | 'profitable' | '20bps'>('all');
+  const [chainFilter, setChainFilter] = useState<'all' | 'l2_midcap' | 'profitable' | '20bps'>('all');
   const [feedMode, setFeedMode] = useState<OpportunityFeedMode>('live');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const [toastVisible, setToastVisible] = useState(true);
@@ -77,20 +95,25 @@ export function ArbitrageFeed(props: Props) {
   );
   const loanSolutions = useMemo(() => {
     return new Map(source.map((opportunity) => {
-      // The scanner's provider is the per-chain configured preferred lender; Fork Sim verifies live liquidity.
-      const usesBalancer = opportunity.flashLoanProvider === 'balancer_v2';
-      const solution = solveOptimalLoanSize({
+      const hasVerifiedBalDepth = typeof opportunity.balancerVerifiedLiquidityUsd === 'number';
+      const routing = selectOptimalFlashLoanProvider({
         spreadBps: opportunity.grossSpreadBps,
         buyPoolLiquidityUsd: opportunity.buyLiquidityUsd,
         sellPoolLiquidityUsd: opportunity.sellLiquidityUsd,
-        lenderFeeBps: usesBalancer ? 0 : 5,
-        availableLenderLiquidityUsd: Number.MAX_SAFE_INTEGER,
         gasCostUsd: opportunity.estGasUsd,
+        balancerConfigured:
+          opportunity.flashLoanProvider === 'balancer_v2' || hasVerifiedBalDepth,
+        balancerLiquidityUsd: hasVerifiedBalDepth
+          ? opportunity.balancerVerifiedLiquidityUsd
+          : opportunity.flashLoanProvider === 'balancer_v2'
+            ? null
+            : 0,
       });
-      return [opportunity.id, solution] as const;
+      return [opportunity.id, routing.solution] as const;
     }));
   }, [source]);
   const filtered = useMemo(() => {
+    if (chainFilter === 'l2_midcap') return prioritizeL2MidCapOpportunities(source);
     if (chainFilter === 'profitable') return source.filter((item) => item.netProfitUsd > 0);
     if (chainFilter === '20bps') return source.filter((item) => item.grossSpreadBps >= 20);
     return source;
@@ -153,13 +176,34 @@ export function ArbitrageFeed(props: Props) {
 
   return (
     <div className="font-mono text-[11px] text-slate-300 space-y-2.5">
-      <div className="h-10 flex items-center justify-between rounded-md border border-slate-800 bg-[#0F1622] px-2.5">
-        <div className="flex items-center gap-2">
+      <TradeWorkflowPrompts
+        currentStep="spot"
+        onNavigateStep={props.onNavigateWorkflowStep}
+        onOpenFullGuide={props.onOpenFullGuide}
+      />
+      <div className="min-h-10 py-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-800 bg-[#0F1622] px-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-md border border-slate-800 bg-[#090D16] p-0.5">
-            <button type="button" onClick={() => props.onChangeExecutionMode('simulation')} className={`px-2.5 py-1.5 rounded ${props.executionMode === 'simulation' ? 'bg-amber-400 text-slate-950' : 'text-slate-400'}`}>Simulation</button>
-            <button type="button" onClick={() => props.onChangeExecutionMode('live')} className={`px-2.5 py-1.5 rounded ${props.executionMode === 'live' ? 'bg-cyan-400 text-slate-950' : 'text-slate-400'}`}>Live</button>
+            <button type="button" onClick={() => props.onChangeExecutionMode('simulation')} className={`px-2.5 py-1.5 rounded cursor-pointer ${props.executionMode === 'simulation' ? 'vektor-tricolor-btn' : 'text-slate-400'}`}>Simulation</button>
+            <button type="button" onClick={() => props.onChangeExecutionMode('live')} className={`px-2.5 py-1.5 rounded cursor-pointer ${props.executionMode === 'live' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400'}`}>Live</button>
           </div>
           <label className="text-slate-400">Max gas <input aria-label="Max gas" type="number" value={props.maxGasGwei ?? ''} placeholder="40" onChange={(event) => props.onChangeMaxGas(event.target.value ? Number(event.target.value) : null)} className="ml-1 w-12 rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 text-slate-100" /> gwei</label>
+          <label className="text-slate-400">
+            L2 Priority
+            <select
+              aria-label="L2 Priority Boost"
+              title="Dynamic Priority Fee Boost for Base (8453) & Arbitrum One (42161) — strictly enforces Max Gas and Min Profit Floor"
+              value={props.priorityBoost ?? 1}
+              onChange={(event) => props.onChangePriorityBoost?.(normalizePriorityBoost(event.target.value))}
+              className="ml-1 rounded border border-amber-400/40 bg-[#090D16] px-1.5 py-1 text-amber-300 font-semibold"
+            >
+              {PRIORITY_BOOST_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="text-slate-400">Loss cap $ <input aria-label="Loss cap" type="number" value={props.dailyLossLimitUsd ?? ''} placeholder="Not set" onChange={(event) => props.onChangeLossLimit(event.target.value ? Number(event.target.value) : null)} className="ml-1 w-20 rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 text-slate-100 placeholder:text-slate-500" /></label>
         </div>
         <span className="text-slate-500">Updated {updatedSec}s ago</span>
@@ -174,7 +218,7 @@ export function ArbitrageFeed(props: Props) {
           ['Wallet balance', `$${walletUsd.toFixed(2)}`, 'LIVE', `${walletNative.toFixed(4)} ETH available`],
         ].map((card, index) => (
           <article key={card[0]} className="relative h-[76px] overflow-hidden rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
-            <div className="flex items-center justify-between"><span className="text-slate-400">{card[0]}</span><span className={`text-[9px] px-1.5 py-0.5 rounded ${card[2] === 'LIVE' ? 'bg-cyan-400/10 text-cyan-300' : 'bg-amber-400/10 text-amber-300'}`}>{card[2]}</span></div>
+            <div className="flex items-center justify-between"><span className="text-slate-400">{card[0]}</span><span className={`text-[9px] px-1.5 py-0.5 rounded ${card[2] === 'LIVE' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>{card[2]}</span></div>
             <div className="mt-1 text-[17px] leading-none font-bold text-slate-100">{card[1]}</div>
             {(index === 1 || index === 2) && (
               <svg className="absolute bottom-1 right-2 h-7 w-24" viewBox="0 0 96 28" fill="none"><polyline points={index === 1 ? '2,20 10,23 18,14 28,18 38,12 48,20 58,15 68,10 78,15 94,8' : '2,18 12,14 22,20 32,10 44,16 54,12 66,20 78,13 94,18'} stroke="#64748b" strokeWidth="1.2" /></svg>
@@ -187,27 +231,49 @@ export function ArbitrageFeed(props: Props) {
       <section className="grid grid-cols-[2fr_1fr] gap-2.5">
         <div className="min-w-0 rounded-md border border-slate-800 bg-[#0F1622]">
           <div className="h-9 flex items-center justify-between border-b border-slate-800 px-3">
-          <div className="flex items-center gap-2"><span className="font-sans font-semibold text-slate-200">{feedMode === 'demo' ? 'Demo sample opportunities' : 'Live opportunities'}</span><span className={`flex items-center gap-1 ${feedMode === 'demo' ? 'text-amber-300' : 'text-cyan-400'}`}><Activity className="h-3 w-3" />{feedMode === 'demo' ? 'DEMO SAMPLE' : props.loading ? 'Scanning' : 'Streaming'}</span></div>
-            <div className="flex items-center gap-1">
-            <button type="button" onClick={() => setFeedMode('live')} className={`rounded px-2 py-1 ${feedMode === 'live' ? 'bg-cyan-400/10 text-cyan-300' : 'text-slate-500'}`}>Live</button>
-            <button type="button" onClick={() => setFeedMode('demo')} className={`rounded px-2 py-1 ${feedMode === 'demo' ? 'bg-amber-400/10 text-amber-300' : 'text-slate-500'}`}>Demo samples</button>
-              {[['all', 'All chains'], ['profitable', 'Profitable only'], ['20bps', '> 20 bps']].map(([key, label]) => <button key={key} type="button" onClick={() => setChainFilter(key as typeof chainFilter)} className={`rounded px-2 py-1 ${chainFilter === key ? 'bg-cyan-400/10 text-cyan-300' : 'text-slate-500'}`}>{label}</button>)}
+          <div className="flex items-center gap-2"><span className="font-sans font-semibold text-slate-200">{feedMode === 'demo' ? 'Demo sample opportunities' : 'Live opportunities'}</span><span className={`flex items-center gap-1 ${feedMode === 'demo' ? 'text-amber-300' : 'text-emerald-400'}`}><Activity className="h-3 w-3" />{feedMode === 'demo' ? 'DEMO SAMPLE' : props.loading ? 'Scanning' : 'Streaming'}</span></div>
+            <div className="flex flex-wrap items-center gap-1">
+            <button type="button" onClick={() => setFeedMode('live')} className={`rounded px-2 py-1 border cursor-pointer ${feedMode === 'live' ? 'vektor-tricolor-pill text-amber-200 font-semibold' : 'border-transparent text-slate-500'}`}>Live</button>
+            <button type="button" onClick={() => setFeedMode('demo')} className={`rounded px-2 py-1 border cursor-pointer ${feedMode === 'demo' ? 'border-amber-400/50 bg-amber-400/15 text-amber-300 font-semibold' : 'border-transparent text-slate-500'}`}>Demo samples</button>
+              {[['all', 'All chains'], ['l2_midcap', 'L2 Mid-Cap Focus'], ['profitable', 'Profitable only'], ['20bps', '> 20 bps']].map(([key, label]) => <button key={key} type="button" onClick={() => setChainFilter(key as typeof chainFilter)} className={`rounded px-2 py-1 border cursor-pointer ${chainFilter === key ? 'vektor-tricolor-pill text-amber-200 font-semibold' : 'border-transparent text-slate-500'}`}>{label}</button>)}
             </div>
           </div>
           <div className="grid grid-cols-[1.55fr_1.15fr_.9fr_.55fr_.55fr_.7fr] border-b border-slate-800 px-3 py-2 text-[9px] text-slate-500">
             <span>PAIR · CHAIN</span><span>ROUTE</span><span>SPREAD</span><span>GAS</span><span>NET</span><span></span>
           </div>
           {filtered.length === 0 && <div className="px-3 py-6 text-center text-slate-500">{feedMode === 'demo' ? 'No demo samples are available.' : props.loading ? 'Scanning for live opportunities…' : 'No live opportunities are currently available.'}</div>}
-          {filtered.slice(0, 8).map((item) => (
-            <button key={item.id} type="button" onClick={() => select(item.id)} className={`grid w-full grid-cols-[1.55fr_1.15fr_.9fr_.55fr_.55fr_.7fr] items-center border-b border-slate-800/70 px-3 py-2 text-left last:border-b-0 hover:bg-slate-800/30 ${selected?.id === item.id ? 'bg-cyan-400/[0.035]' : ''}`}>
-              <span><span className="block font-bold text-slate-100">{item.pair}</span><span className="text-[9px] text-slate-500">{item.chainName} · {item.dataSource === 'demo' ? 'DEMO SAMPLE' : item.dataSource === 'live_dex' ? 'live DEX' : 'reference'}</span></span>
+          {filtered.slice(0, 8).map((item) => {
+            const isMidCap = isL2MidCapOpportunity(item);
+            const lenderBadge = item.flashLoanProvider === 'balancer_v2' ? 'BAL 0%' : item.flashLoanProvider === 'uniswap_v3' ? 'UNI 5bps' : 'AAVE 5bps';
+            return (
+            <div
+              key={item.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => select(item.id)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  select(item.id);
+                }
+              }}
+              className={`grid w-full cursor-pointer grid-cols-[1.55fr_1.15fr_.9fr_.55fr_.55fr_.7fr] items-center border-b border-slate-800/70 px-3 py-2 text-left last:border-b-0 hover:bg-slate-800/30 ${selected?.id === item.id ? 'bg-gradient-to-r from-red-500/[0.06] via-amber-400/[0.06] to-emerald-500/[0.06]' : ''}`}
+            >
+              <span>
+                <span className="flex items-center gap-1.5 font-bold text-slate-100">
+                  <span>{item.pair}</span>
+                  {isMidCap && <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[8px] font-semibold text-emerald-300">L2 MID-CAP</span>}
+                </span>
+                <span className="text-[9px] text-slate-500">{item.chainName} · {lenderBadge} · {item.dataSource === 'demo' ? 'DEMO SAMPLE' : item.dataSource === 'live_dex' ? 'live DEX' : 'reference'}</span>
+              </span>
               <span className="text-slate-400">{item.buyDex} <span className="text-slate-600">→</span> {item.sellDex}</span>
-              <span><span className="block">{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${item.netProfitUsd >= 0 ? 'bg-cyan-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
+              <span><span className="block">{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${item.netProfitUsd >= 0 ? 'bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
               <span className="text-slate-400">{item.dataSource === 'demo' ? 'DEMO · ' : ''}${item.estGasUsd.toFixed(2)}</span>
-              <span className={item.netProfitUsd >= 0 ? 'text-cyan-300' : 'text-red-400'}>{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.netProfitUsd >= 0 ? '+' : '-'}${Math.abs(item.netProfitUsd).toFixed(2)}</span>
-              <span onClick={(event) => event.stopPropagation()}><button type="button" onClick={() => simulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-cyan-400">Simulate</button></span>
-            </button>
-          ))}
+              <span className={item.netProfitUsd >= 0 ? 'text-emerald-400' : 'text-red-400'}>{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.netProfitUsd >= 0 ? '+' : '-'}${Math.abs(item.netProfitUsd).toFixed(2)}</span>
+              <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}><button type="button" onClick={() => simulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-amber-400 hover:text-amber-300 cursor-pointer">Simulate</button></span>
+            </div>
+            );
+          })}
         </div>
 
         <aside className="space-y-2.5">
@@ -215,30 +281,30 @@ export function ArbitrageFeed(props: Props) {
             <div className="h-9 flex items-center border-b border-slate-800 px-3 font-sans font-semibold text-slate-200">Route Inspector</div>
             {selected && <div className="px-3 py-2.5">
               {selected.dataSource === 'demo' && <div className="mb-2 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[9px] text-amber-300">DEMO SAMPLE — prices, liquidity, and profit are illustrative, not live quotes.</div>}
-              <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/20 text-cyan-300">1</span><div><span className="text-slate-200">Buy on {selected.buyDex}</span><span className="ml-2 text-slate-500">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}{selected.buyPriceUsd.toFixed(4)}</span></div></div>
+              <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-red-500/20 text-red-300">1</span><div><span className="text-slate-200">Buy on {selected.buyDex}</span><span className="ml-2 text-slate-500">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}{selected.buyPriceUsd.toFixed(4)}</span></div></div>
               <div className="my-1 ml-2 h-3 border-l border-slate-700" />
-              <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-cyan-400/20 text-cyan-300">2</span><div><span className="text-slate-200">Sell on {selected.sellDex}</span><span className="ml-2 text-slate-500">{selected.grossSpreadBps.toFixed(1)} bps</span></div></div>
+              <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-emerald-500/20 text-emerald-300">2</span><div><span className="text-slate-200">Sell on {selected.sellDex}</span><span className="ml-2 text-slate-500">{selected.grossSpreadBps.toFixed(1)} bps</span></div></div>
               <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2">
-                <span className="rounded border border-cyan-400/20 bg-cyan-400/[0.08] px-2 py-1 text-[9px] text-cyan-300">Q* Loan Size · {selectedLoan?.optimalLoanFormatted ?? '$0.00'}</span>
+                <span className="rounded border vektor-tricolor-pill px-2 py-1 text-[9px] text-amber-200">Q* Loan Size · {selectedLoan?.optimalLoanFormatted ?? '$0.00'} · {selectedLoan?.lenderUsed ?? 'Balancer V2'}</span>
                 <span className="text-[9px] text-slate-500">Price impact {selectedLoan?.priceImpactBps.toFixed(2) ?? '0.00'} bps</span>
               </div>
               <div className="mt-2 grid grid-cols-3">
                 <div><span className="block text-slate-500">Gross</span><span>{selected.dataSource === 'demo' ? 'DEMO · ' : ''}${selectedLoan?.expectedGrossUsd.toFixed(2) ?? '0.00'}</span></div>
                 <div><span className="block text-slate-500">Gas + fees</span><span>${selectedLoan?.expectedFeesUsd.toFixed(2) ?? '0.00'}</span></div>
-                <div><span className="block text-slate-500">Net</span><span className="text-cyan-300">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
+                <div><span className="block text-slate-500">Net</span><span className="text-emerald-400">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
               </div>
               {circuitBreakerMessage && <div role="alert" className="mt-2 rounded border border-amber-500/30 bg-amber-500/[0.08] px-2 py-1.5 text-[9px] text-amber-300">{circuitBreakerMessage}</div>}
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 {selectedMevRoute && <span title={`${selectedMevRoute.providerLabel} · ${selectedMevRoute.warning ?? selectedMevRoute.endpointUrl}`} className={`max-w-[180px] shrink truncate rounded border px-2 py-1 text-[9px] ${selectedMevRoute.protected ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-300' : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-300'}`}>
                   {selectedMevRoute.endpointUrl || selectedMevRoute.providerLabel}
                 </span>}
-                <button type="button" onClick={() => simulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="h-8 shrink-0 rounded bg-cyan-400 px-3 font-sans font-bold text-slate-950">Simulate this route</button>
+                <button type="button" onClick={() => simulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="h-8 shrink-0 rounded vektor-tricolor-btn px-3 font-sans cursor-pointer">Simulate this route</button>
               </div>
             </div>}
           </div>
           <div className="h-[118px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
-            <div className="flex items-center justify-between"><div className="grid h-10 w-10 place-items-center rounded-full border-4 border-cyan-400/70 text-xs font-bold text-slate-100"><span>{scanCountdown}</span></div><div><span className="block text-slate-300">Next scan in {scanCountdown}s</span><span className="text-[9px] text-slate-500">HTTP fallback</span></div></div>
-            <div className="mt-2 space-y-1">{latencies.map((item) => <div key={item.name} className="grid grid-cols-[62px_1fr_34px] items-center gap-1"><span className="text-slate-500">{item.name}</span><span className="h-1 rounded bg-slate-800"><span className={`block h-full rounded ${item.latency > 500 ? 'bg-red-400' : item.latency > 300 ? 'bg-amber-400' : 'bg-cyan-400'}`} style={{ width: `${Math.max(8, Math.min(100, item.latency / 8))}%` }} /></span><span className="text-right text-slate-500">{item.latency} ms</span></div>)}</div>
+            <div className="flex items-center justify-between"><div className="grid h-10 w-10 place-items-center rounded-full border-4 border-amber-400/75 text-xs font-bold text-slate-100"><span>{scanCountdown}</span></div><div><span className="block text-slate-300">Next scan in {scanCountdown}s</span><span className="text-[9px] text-slate-500">HTTP fallback</span></div></div>
+            <div className="mt-2 space-y-1">{latencies.map((item) => <div key={item.name} className="grid grid-cols-[62px_1fr_34px] items-center gap-1"><span className="text-slate-500">{item.name}</span><span className="h-1 rounded bg-slate-800"><span className={`block h-full rounded ${item.latency > 500 ? 'bg-red-400' : item.latency > 300 ? 'bg-amber-400' : 'bg-emerald-400'}`} style={{ width: `${Math.max(8, Math.min(100, item.latency / 8))}%` }} /></span><span className="text-right text-slate-500">{item.latency} ms</span></div>)}</div>
           </div>
         </aside>
       </section>
@@ -246,13 +312,13 @@ export function ArbitrageFeed(props: Props) {
       <section className="relative h-[142px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
         <div className="flex items-center justify-between"><div className="flex items-center gap-2 font-sans font-semibold text-slate-200">{feedMode === 'demo' ? 'Demo sample P&amp;L' : 'Recorded dry-run P&amp;L'} <span className="rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">{feedMode === 'demo' ? 'DEMO SAMPLE' : 'SIM'}</span></div>{feedMode === 'demo' && <span className="text-[9px] text-slate-500">Illustrative total +${samplePnlTotal.toFixed(2)}</span>}</div>
         {feedMode === 'demo' ? <div className="absolute inset-x-3 bottom-3 top-9 flex items-end justify-between gap-2">
-          {samplePnl.map((value, index) => <div key={index} className="flex h-full flex-1 flex-col items-center justify-end"><span className={`mb-1 text-[8px] ${value >= 0 ? 'text-cyan-300' : 'text-red-400'}`}>{value >= 0 ? '+' : ''}${value}</span><span className={`w-full max-w-5 ${value >= 0 ? 'bg-cyan-400' : 'bg-red-400/80'}`} style={{ height: `${Math.max(14, Math.abs(value) * 2.2)}px` }} /><span className="mt-1 text-[8px] text-slate-600">{index + 1}</span></div>)}
+          {samplePnl.map((value, index) => <div key={index} className="flex h-full flex-1 flex-col items-center justify-end"><span className={`mb-1 text-[8px] ${value >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>{value >= 0 ? '+' : ''}${value}</span><span className={`w-full max-w-5 ${value >= 0 ? 'bg-emerald-400' : 'bg-red-400/80'}`} style={{ height: `${Math.max(14, Math.abs(value) * 2.2)}px` }} /><span className="mt-1 text-[8px] text-slate-600">{index + 1}</span></div>)}
         </div> : <div className="absolute inset-x-3 bottom-3 top-9 grid place-items-center text-[10px] text-slate-500">No live realized P&amp;L series available.</div>}
       </section>
 
       {feedMode === 'demo' && toastVisible && <div className="fixed bottom-5 right-5 z-50 max-w-xs rounded-md border border-slate-700 bg-[#111A27] p-3 shadow-2xl">
         <div className="flex items-start justify-between gap-2"><div><div className="text-amber-300">DEMO SAMPLE route</div><div className="mt-1 text-[9px] text-slate-400">Illustrative WAVAX/USDC prices and profit; not a live opportunity.</div></div><button type="button" aria-label="Dismiss" onClick={() => setToastVisible(false)} className="text-slate-500"><X className="h-3.5 w-3.5" /></button></div>
-        <div className="mt-2 flex gap-2"><button type="button" onClick={() => simulate(demoRows[0], loanSolutions.get(demoRows[0].id)?.optimalLoanUsd ?? 0)} className="rounded bg-cyan-400 px-3 py-1.5 text-[9px] font-bold text-slate-950">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
+        <div className="mt-2 flex gap-2"><button type="button" onClick={() => simulate(demoRows[0], loanSolutions.get(demoRows[0].id)?.optimalLoanUsd ?? 0)} className="rounded vektor-tricolor-btn px-3 py-1.5 text-[9px] cursor-pointer">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
       </div>}
     </div>
   );

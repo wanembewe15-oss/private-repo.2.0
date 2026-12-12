@@ -161,7 +161,7 @@ function CustomPnlTooltip({
       )}
       <div className="space-y-1 pt-1 border-t border-slate-200/80 dark:border-slate-800 font-mono tabular-nums">
         <div className="flex items-center justify-between gap-4">
-          <span className="text-sky-600 dark:text-sky-400 font-sans">
+          <span className="text-amber-600 dark:text-amber-400 font-sans">
             {chartMetric === 'pnl' ? 'Dry-Run P&L:' : 'Dry-Run Balance:'}
           </span>
           <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -520,7 +520,7 @@ export function ContractExecutionHistory({
           <button
             type="button"
             onClick={() => setShowAddForm((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs rounded-md vektor-tricolor-btn transition-all cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Queue Custom Contract</span>
@@ -541,7 +541,7 @@ export function ContractExecutionHistory({
       <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Wallet className="w-4 h-4 text-sky-500" />
+            <Wallet className="w-4 h-4 text-amber-400" />
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Balance &amp; Transaction Summary Dashboard
@@ -582,7 +582,7 @@ export function ContractExecutionHistory({
                       setLedgerBusy(false);
                     }
                   }}
-                  className="px-2.5 py-1 text-xs font-semibold rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+                  className="px-2.5 py-1 text-xs rounded vektor-tricolor-btn disabled:opacity-50 cursor-pointer"
                 >
                   Save
                 </button>
@@ -633,7 +633,7 @@ export function ContractExecutionHistory({
           <div className="rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] px-3.5 py-3 space-y-1">
             <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
               <span>Dry-Run Paper Balance</span>
-              <span className="font-mono text-sky-600 dark:text-sky-400">SIM</span>
+              <span className="font-mono text-amber-600 dark:text-amber-400">SIM</span>
             </div>
             <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
               ${dryRunLedger.currentBalanceUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -767,7 +767,7 @@ export function ContractExecutionHistory({
         <section className="xl:col-span-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-sky-500" />
+              <TrendingUp className="w-4 h-4 text-amber-400" />
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Cumulative P&amp;L Growth (Dry-Run vs Real-Time Money)
@@ -783,10 +783,10 @@ export function ContractExecutionHistory({
                 <button
                   type="button"
                   onClick={() => setChartMetric('pnl')}
-                  className={`px-2 py-1 rounded font-medium cursor-pointer ${
+                  className={`px-2 py-1 rounded font-medium cursor-pointer border ${
                     chartMetric === 'pnl'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-500 dark:text-slate-400'
+                      ? 'vektor-tricolor-pill text-slate-900 dark:text-amber-200 shadow-sm'
+                      : 'border-transparent text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   Cum. P&amp;L ($)
@@ -794,10 +794,10 @@ export function ContractExecutionHistory({
                 <button
                   type="button"
                   onClick={() => setChartMetric('balance')}
-                  className={`px-2 py-1 rounded font-medium cursor-pointer ${
+                  className={`px-2 py-1 rounded font-medium cursor-pointer border ${
                     chartMetric === 'balance'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-500 dark:text-slate-400'
+                      ? 'vektor-tricolor-pill text-slate-900 dark:text-amber-200 shadow-sm'
+                      : 'border-transparent text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   Balance ($)
@@ -816,10 +816,10 @@ export function ContractExecutionHistory({
                     key={key}
                     type="button"
                     onClick={() => setChartSeriesFilter(key)}
-                    className={`px-2 py-1 rounded font-medium cursor-pointer ${
+                    className={`px-2 py-1 rounded font-medium cursor-pointer border ${
                       chartSeriesFilter === key
-                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                        : 'text-slate-500 dark:text-slate-400'
+                        ? 'vektor-tricolor-pill text-slate-900 dark:text-amber-200 shadow-sm'
+                        : 'border-transparent text-slate-500 dark:text-slate-400'
                     }`}
                   >
                     {label}
@@ -858,7 +858,7 @@ export function ContractExecutionHistory({
                     type="monotone"
                     dataKey={chartMetric === 'pnl' ? 'dryRunPnlUsd' : 'dryRunBalanceUsd'}
                     name={chartMetric === 'pnl' ? 'Dry-Run Cumulative P&L' : 'Dry-Run Account Balance'}
-                    stroke="#0ea5e9"
+                    stroke="#facc15"
                     strokeWidth={2.25}
                     dot={{ r: 3, strokeWidth: 1.5 }}
                     activeDot={{ r: 5 }}
@@ -911,10 +911,10 @@ export function ContractExecutionHistory({
                   key={scope}
                   type="button"
                   onClick={() => setHeatmapScope(scope)}
-                  className={`px-2 py-1 rounded font-medium cursor-pointer ${
+                  className={`px-2 py-1 rounded font-medium cursor-pointer border ${
                     heatmapScope === scope
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-500 dark:text-slate-400'
+                      ? 'vektor-tricolor-pill text-slate-900 dark:text-amber-200 shadow-sm'
+                      : 'border-transparent text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   {label}
@@ -987,9 +987,9 @@ export function ContractExecutionHistory({
                   }
                   className={`h-11 rounded border px-1 py-0.5 flex flex-col items-center justify-between transition-all cursor-pointer ${style} ${
                     isSelected
-                      ? 'ring-2 ring-sky-500 ring-offset-1 dark:ring-offset-[#111724]'
+                      ? 'ring-2 ring-amber-400 ring-offset-1 dark:ring-offset-[#111724]'
                       : cell.isToday
-                        ? 'ring-1 ring-sky-400/70'
+                        ? 'ring-1 ring-amber-400/70'
                         : ''
                   }`}
                 >
@@ -1031,7 +1031,7 @@ export function ContractExecutionHistory({
           </div>
 
           {selectedDateKey && (
-            <div className="rounded-md border border-sky-500/30 bg-sky-500/5 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+            <div className="rounded-md border border-amber-400/40 bg-amber-500/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
                   Selected Date: {selectedDateKey}
@@ -1045,7 +1045,7 @@ export function ContractExecutionHistory({
               <button
                 type="button"
                 onClick={() => setSelectedDateKey('')}
-                className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline shrink-0 cursor-pointer"
+                className="text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline shrink-0 cursor-pointer"
               >
                 Clear Date
               </button>
@@ -1163,7 +1163,7 @@ export function ContractExecutionHistory({
             <button
               type="button"
               onClick={handleAddCustom}
-              className="px-4 py-2 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 cursor-pointer"
+              className="px-4 py-2 text-xs rounded-md vektor-tricolor-btn cursor-pointer"
             >
               Add to Waiting Queue
             </button>
@@ -1205,10 +1205,10 @@ export function ContractExecutionHistory({
                 key={key}
                 type="button"
                 onClick={() => setFilterMode(key)}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer border ${
                   filterMode === key
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    ? 'vektor-tricolor-pill text-slate-900 dark:text-amber-200 shadow-sm'
+                    : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
                 {label}
@@ -1223,7 +1223,7 @@ export function ContractExecutionHistory({
                 aria-label="Filter transactions by date"
                 value={selectedDateKey}
                 onChange={(e) => setSelectedDateKey(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+                className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-400"
               />
               {selectedDateKey && (
                 <button
@@ -1241,7 +1241,7 @@ export function ContractExecutionHistory({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search pair, contract, tx hash, chain..."
-              className="w-full sm:w-64 px-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+              className="w-full sm:w-64 px-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-400"
             />
           </div>
         </div>
@@ -1275,7 +1275,7 @@ export function ContractExecutionHistory({
                 {/* Date Section Banner */}
                 <div className="px-4 py-2 bg-slate-50/90 dark:bg-[#0D121D] border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200">
-                    <CalendarDays className="w-3.5 h-3.5 text-sky-500" />
+                    <CalendarDays className="w-3.5 h-3.5 text-amber-400" />
                     <span>{group.dateLabel}</span>
                     <span className="font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
                       ({group.items.length} {group.items.length === 1 ? 'tx' : 'txs'})
@@ -1290,7 +1290,7 @@ export function ContractExecutionHistory({
                     <span
                       className={
                         group.dayDryRunPnlUsd >= 0
-                          ? 'text-sky-600 dark:text-sky-400'
+                          ? 'text-amber-600 dark:text-amber-400'
                           : 'text-red-600 dark:text-red-400'
                       }
                     >
@@ -1343,7 +1343,7 @@ export function ContractExecutionHistory({
                               </span>
                             )}
                             {item.status === 'dry_run' && (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-600 dark:text-sky-400">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
                                 <ShieldCheck className="w-3.5 h-3.5" />
                                 <span>Dry-Run Verified</span>
                               </span>
@@ -1361,7 +1361,7 @@ export function ContractExecutionHistory({
                                   ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
                                   : item.mode === 'queued'
                                     ? 'border-amber-500/40 bg-amber-500/10 text-amber-500'
-                                    : 'border-sky-500/40 bg-sky-500/10 text-sky-500'
+                                    : 'border-amber-400/40 bg-amber-500/10 text-amber-500'
                               }`}
                             >
                               {item.mode === 'onchain'
@@ -1488,7 +1488,7 @@ export function ContractExecutionHistory({
                                   href={item.explorerUrl}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 text-sky-600 dark:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 text-amber-600 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                                 >
                                   <span>Explorer</span>
                                   <ExternalLink className="w-3 h-3" />

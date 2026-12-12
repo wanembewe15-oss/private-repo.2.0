@@ -230,7 +230,7 @@ export function TopProfitDashboard({
           </div>
           <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center justify-between">
             <span>after gas{todayStats.todayCount > 0 ? ` · ${todayStats.todayCount} trades` : ''}</span>
-            {onInspectTrades && <span className="text-sky-500 font-medium">Trades →</span>}
+            {onInspectTrades && <span className="text-amber-500 dark:text-amber-300 font-medium">Trades →</span>}
           </div>
         </button>
 
@@ -242,14 +242,14 @@ export function TopProfitDashboard({
         >
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Win Rate</span>
-            <Award className="w-3.5 h-3.5 text-sky-500" />
+            <Award className="w-3.5 h-3.5 text-amber-400" />
           </div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {todayStats.winRatePct}%
           </div>
           <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-sky-500 to-fuchsia-500 transition-all duration-300"
+              className="h-full rounded-full bg-gradient-to-r from-red-500 via-amber-400 to-emerald-500 transition-all duration-300"
               style={{ width: `${Math.min(100, Math.max(0, todayStats.winRatePct))}%` }}
             />
           </div>
@@ -288,7 +288,7 @@ export function TopProfitDashboard({
           </div>
           <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 flex items-center justify-between">
             <span>{gasSnapshot.gasGwei.toFixed(2)} Gwei</span>
-            {onInspectChains && <span className="text-sky-500 font-sans font-medium">Chains →</span>}
+            {onInspectChains && <span className="text-amber-500 dark:text-amber-300 font-sans font-medium">Chains →</span>}
           </div>
         </button>
 
@@ -296,7 +296,7 @@ export function TopProfitDashboard({
         <div className="rounded-xl border border-slate-200/90 dark:border-slate-800/90 bg-white/90 dark:bg-[#111724]/90 backdrop-blur-sm px-3.5 py-2.5 vektor-card-interactive">
           <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
             <span>Wallet Balance</span>
-            <Wallet className="w-3.5 h-3.5 text-violet-500" />
+            <Wallet className="w-3.5 h-3.5 text-emerald-500" />
           </div>
           {wallet.connected ? (
             <>
@@ -308,7 +308,7 @@ export function TopProfitDashboard({
                   {walletSummary.nativeAmt.toFixed(3)} {walletSummary.nativeSym}
                 </span>
               </div>
-              <div className="text-[11px] font-mono text-sky-600 dark:text-sky-400 mt-0.5">
+              <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
                 {walletSummary.shortened}
               </div>
             </>
@@ -321,7 +321,7 @@ export function TopProfitDashboard({
               <button
                 type="button"
                 onClick={onConnectWallet}
-                className="mt-0.5 text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                className="mt-0.5 text-[11px] font-medium text-amber-500 dark:text-amber-300 hover:underline cursor-pointer"
               >
                 Connect wallet
               </button>
@@ -377,7 +377,7 @@ export function TopProfitDashboard({
               {rpcMetrics.latencyMs > 0 ? `${rpcMetrics.latencyMs}ms` : '—'}
             </span>
           </div>
-          <div className="text-[11px] font-mono tabular-nums text-sky-600 dark:text-sky-400 mt-0.5">
+          <div className="text-[11px] font-mono tabular-nums text-amber-500 dark:text-amber-300 mt-0.5">
             {!autoScan
               ? 'Auto-scan paused'
               : overdueSec > 5
@@ -400,7 +400,7 @@ export function TopProfitDashboard({
                   key={`${opp.id}-${idx}`}
                   type="button"
                   onClick={() => onSelectOpportunity(opp.id)}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap hover:text-sky-500 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap hover:text-amber-400 transition-colors cursor-pointer"
                 >
                   <span className="font-semibold text-slate-700 dark:text-slate-200">
                     {opp.pair}

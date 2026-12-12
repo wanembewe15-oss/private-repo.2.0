@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Play } from 'lucide-react';
+import { CheckCircle2, Download, Play } from 'lucide-react';
 import type {
   BacktestRequest,
   BacktestResult,
@@ -15,7 +15,11 @@ import { formatZambiaShortDate } from '../lib/timezone.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
 import { summarizeBottleneckStats } from '../utils/bottleneckTagger.ts';
-import { DEFAULT_BACKTEST_COST_MODEL } from '../utils/backtestCostModel.ts';
+import {
+  DEFAULT_BACKTEST_COST_MODEL,
+  getBacktestCostStatus,
+  turnAllBacktestCostsOn,
+} from '../utils/backtestCostModel.ts';
 
 interface StrategyBacktesterProps {
   initialConfig: Partial<BacktestRequest> | null;
@@ -23,6 +27,15 @@ interface StrategyBacktesterProps {
   dryRunLedger: DryRunLedgerSummary;
   isAuthenticated?: boolean;
   onRequestAuth?: () => void;
+}
+
+interface BacktestRunSnapshot {
+  id: string;
+  label: string;
+  netPnlUsd: number;
+  winRatePct: number;
+  maxDrawdownPct: number;
+  sharpeRatio: number;
 }
 
 const ALL_CHAINS: Array<{ key: ChainKey; label: string }> = [
@@ -34,6 +47,20 @@ const ALL_CHAINS: Array<{ key: ChainKey; label: string }> = [
   { key: 'bsc', label: 'BSC' },
   { key: 'avalanche', label: 'Avalanche' },
 ];
+
+const QUICK_PAIRS = ['WETH/USDC', 'ARB/USDC', 'WBTC/USDC', 'OP/USDC', 'AERO/USDC'];
+
+function buildCostModel(
+  toggles: readonly boolean[],
+  model: BacktestCostModel
+): BacktestCostModel {
+  return {
+    failedTxGasPct: toggles[0] ? model.failedTxGasPct : 0,
+    competitionRatePct: toggles[1] ? model.competitionRatePct : 0,
+    latencyDriftBps: toggles[2] ? model.latencyDriftBps : 0,
+    peakPriorityFeeMultiplier: toggles[3] ? model.peakPriorityFeeMultiplier : 1,
+  };
+}
 
 export function StrategyBacktester({
   initialConfig,
@@ -54,11 +81,18 @@ export function StrategyBacktester({
   const [flashLoanProvider, setFlashLoanProvider] = useState<FlashLoanProviderKey>('balancer_v2');
 
   const [result, setResult] = useState<BacktestResult | null>(null);
+  const [runHistory, setRunHistory] = useState<BacktestRunSnapshot[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [costNotice, setCostNotice] = useState<string | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | BacktestTradeRecord['outcome']>('all');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [costs, setCosts] = useState([true, true, true, true]);
+  const [costs, setCosts] = useState<[boolean, boolean, boolean, boolean]>([
+    false,
+    false,
+    true,
+    true,
+  ]);
   const [costModel, setCostModel] = useState<BacktestCostModel>(DEFAULT_BACKTEST_COST_MODEL);
   const [empiricalRatesApplied, setEmpiricalRatesApplied] = useState(false);
 
@@ -113,28 +147,15 @@ export function StrategyBacktester({
       : DEFAULT_BACKTEST_COST_MODEL.peakPriorityFeeMultiplier;
   }, [executions]);
 
-  const applyEmpiricalRates = () => {
-    setCostModel({
-      failedTxGasPct: empiricalFailureRate,
-      competitionRatePct: empiricalStats.frontrunRatePct,
-      latencyDriftBps: empiricalLatencyDriftBps,
-      peakPriorityFeeMultiplier: empiricalPriorityFeeMultiplier,
-    });
-    setCosts([true, true, true, true]);
-    setEmpiricalRatesApplied(true);
-  };
+  const activeCostModel = useMemo(
+    () => buildCostModel(costs, costModel),
+    [costs, costModel]
+  );
 
-  const updateCostModel = <K extends keyof BacktestCostModel>(key: K, value: number) => {
-    setCostModel((current) => ({ ...current, [key]: value }));
-    setEmpiricalRatesApplied(false);
-  };
-
-  const activeCostModel: BacktestCostModel = {
-    failedTxGasPct: costs[0] ? costModel.failedTxGasPct : 0,
-    competitionRatePct: costs[1] ? costModel.competitionRatePct : 0,
-    latencyDriftBps: costs[2] ? costModel.latencyDriftBps : 0,
-    peakPriorityFeeMultiplier: costs[3] ? costModel.peakPriorityFeeMultiplier : 1,
-  };
+  const costStatus = useMemo(
+    () => getBacktestCostStatus(costs, costModel),
+    [costs, costModel]
+  );
 
   useEffect(() => {
     if (!initialConfig) return;
@@ -148,7 +169,11 @@ export function StrategyBacktester({
     if (initialConfig.flashLoanProvider) setFlashLoanProvider(initialConfig.flashLoanProvider);
   }, [initialConfig]);
 
-  const runBacktest = async () => {
+  const runBacktest = async (
+    overrideCostModel?: BacktestCostModel,
+    overrideCosts?: readonly boolean[],
+    labelHint?: string
+  ) => {
     if (!isAuthenticated) {
       setError('Sign in with Google to run historical backtests.');
       return;
@@ -157,6 +182,10 @@ export function StrategyBacktester({
       setError('Select at least one chain before running backtest.');
       return;
     }
+    const effectiveCosts = overrideCosts ?? costs;
+    const effectiveModel = overrideCostModel ?? activeCostModel;
+    const effectiveStatus = getBacktestCostStatus(effectiveCosts, effectiveModel);
+
     setLoading(true);
     setError(null);
     try {
@@ -174,7 +203,7 @@ export function StrategyBacktester({
           gasCeilingGwei,
           executionLatencyMs,
           flashLoanProvider,
-          costModel: activeCostModel,
+          costModel: effectiveModel,
         }),
       });
       if (res.status === 401) {
@@ -183,6 +212,20 @@ export function StrategyBacktester({
       }
       const json = await readApiJson<BacktestResult>(res, '/api/backtest');
       setResult(json);
+      const runLabel =
+        labelHint ??
+        `${effectiveStatus.activeCount}/4 costs · ${pair} · ${lookbackDays}d`;
+      setRunHistory((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: runLabel,
+          netPnlUsd: json.totalNetProfitUsd,
+          winRatePct: json.winRatePct,
+          maxDrawdownPct: json.maxDrawdownPct,
+          sharpeRatio: json.sharpeRatio,
+        },
+        ...prev.slice(0, 3),
+      ]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Backtest failed');
     } finally {
@@ -198,6 +241,83 @@ export function StrategyBacktester({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated]);
+
+  const handleTurnAllCostsOn = () => {
+    const activated = turnAllBacktestCostsOn(costModel, {
+      failedTxGasPct: empiricalFailureRate,
+      competitionRatePct: empiricalStats.frontrunRatePct,
+      latencyDriftBps: empiricalLatencyDriftBps,
+      peakPriorityFeeMultiplier: empiricalPriorityFeeMultiplier,
+    });
+    setCosts(activated.costs);
+    setCostModel(activated.costModel);
+    setEmpiricalRatesApplied(false);
+    setCostNotice(
+      `All 4 real-world costs activated (Fail ${activated.costModel.failedTxGasPct}%, Bot comp ${activated.costModel.competitionRatePct}%, Drift ${activated.costModel.latencyDriftBps} bps, Priority ${activated.costModel.peakPriorityFeeMultiplier}×).`
+    );
+    void runBacktest(activated.costModel, activated.costs, `All 4 costs · ${pair} · ${lookbackDays}d`);
+  };
+
+  const handleTurnAllCostsOff = () => {
+    const offCosts: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+    const zeroModel = buildCostModel(offCosts, costModel);
+    setCosts(offCosts);
+    setEmpiricalRatesApplied(false);
+    setCostNotice('Switched to idealized zero-friction mode (all 4 costs off).');
+    void runBacktest(zeroModel, offCosts, `Idealized (0/4 costs) · ${pair}`);
+  };
+
+  const applyEmpiricalRates = () => {
+    const nextModel: BacktestCostModel = {
+      failedTxGasPct: empiricalFailureRate,
+      competitionRatePct: empiricalStats.frontrunRatePct,
+      latencyDriftBps: empiricalLatencyDriftBps,
+      peakPriorityFeeMultiplier: empiricalPriorityFeeMultiplier,
+    };
+    const nextCosts: [boolean, boolean, boolean, boolean] = [true, true, true, true];
+    setCostModel(nextModel);
+    setCosts(nextCosts);
+    setEmpiricalRatesApplied(true);
+    setCostNotice('Applied observed My Trades execution rates.');
+    void runBacktest(nextModel, nextCosts, `Empirical rates · ${pair}`);
+  };
+
+  const updateCostModel = <K extends keyof BacktestCostModel>(key: K, value: number) => {
+    setCostModel((current) => ({ ...current, [key]: value }));
+    setEmpiricalRatesApplied(false);
+    setCostNotice(null);
+  };
+
+  const toggleCostSwitch = (index: number) => {
+    const nextCosts = costs.map((value, i) => (i === index ? !value : value)) as [
+      boolean,
+      boolean,
+      boolean,
+      boolean,
+    ];
+    let nextModel = costModel;
+    if (nextCosts[index]) {
+      const filled = turnAllBacktestCostsOn(costModel);
+      const keyOrder: Array<keyof BacktestCostModel> = [
+        'failedTxGasPct',
+        'competitionRatePct',
+        'latencyDriftBps',
+        'peakPriorityFeeMultiplier',
+      ];
+      const key = keyOrder[index];
+      if (
+        (key === 'peakPriorityFeeMultiplier' && costModel[key] <= 1) ||
+        (key !== 'peakPriorityFeeMultiplier' && costModel[key] <= 0)
+      ) {
+        nextModel = { ...costModel, [key]: filled.costModel[key] };
+        setCostModel(nextModel);
+      }
+    }
+    setCosts(nextCosts);
+    setCostNotice(null);
+    const nextEffective = buildCostModel(nextCosts, nextModel);
+    void runBacktest(nextEffective, nextCosts);
+  };
 
   const toggleChain = (key: ChainKey) => {
     setChains((prev) =>
@@ -260,9 +380,9 @@ export function StrategyBacktester({
   const chartGeometry = useMemo(() => {
     if (!result || result.equityCurve.length < 2) return null;
     const w = 780;
-    const h = 230;
+    const h = 210;
     const padX = 44;
-    const padY = 20;
+    const padY = 18;
     const pts = result.equityCurve;
     const values = pts.map((p) => p.cumulativeNetUsd);
     const minV = Math.min(0, ...values);
@@ -282,10 +402,24 @@ export function StrategyBacktester({
     return { w, h, padX, padY, minV, maxV, zeroY, coords, linePath, areaPath };
   }, [result]);
 
-  const netProfit = result?.totalNetProfitUsd ?? 5463.50;
-  const winRate = result?.winRatePct ?? 79.3;
+  const tradeBars = useMemo(() => {
+    if (!result || result.trades.length === 0) return [];
+    const sample = result.trades.slice(0, 18);
+    const maxAbs = Math.max(1, ...sample.map((t) => Math.abs(t.netProfitUsd)));
+    return sample.map((t) => ({
+      id: t.id,
+      net: t.netProfitUsd,
+      pctHeight: Math.max(10, Math.round((Math.abs(t.netProfitUsd) / maxAbs) * 100)),
+      label: `${t.pair} · ${t.chainId}`,
+    }));
+  }, [result]);
+
+  const netProfit = result?.totalNetProfitUsd ?? 0;
+  const winRate = result?.winRatePct ?? 0;
   const maxDrawdown = result?.maxDrawdownPct ?? 0;
-  const gasSpent = result?.totalGasSpentUsd ?? 1.10;
+  const gasSpent = result?.totalGasSpentUsd ?? 0;
+  const sharpeRatio = result?.sharpeRatio ?? 0;
+
   const costFields: Array<{
     label: string;
     key: keyof BacktestCostModel;
@@ -301,47 +435,276 @@ export function StrategyBacktester({
   ];
   const empiricalSampleSize = empiricalStats.totalAnalyzed || dryRunLedger.dryRunCount;
   const costDescriptions = [
-    `${empiricalRatesApplied ? 'Observed' : 'Configured'} failure rate · ${costModel.failedTxGasPct.toFixed(2)}% · ${empiricalRatesApplied ? empiricalSampleSize : 'expected failed gas'}`,
-    `${empiricalRatesApplied ? 'Observed Frontrun' : 'Modeled spread compression'} · ${costModel.competitionRatePct.toFixed(2)}%`,
+    `${empiricalRatesApplied ? 'Observed' : 'Configured'} failure rate · ${costModel.failedTxGasPct.toFixed(2)}%${empiricalRatesApplied ? ` (${empiricalSampleSize})` : ''}`,
+    `${empiricalRatesApplied ? 'Observed frontrun' : 'Modeled spread compression'} · ${costModel.competitionRatePct.toFixed(2)}%`,
     `${empiricalRatesApplied ? 'Observed slippage variance' : 'Expected latency drift'} · ${costModel.latencyDriftBps.toFixed(2)} bps`,
     `${empiricalRatesApplied ? 'Observed gas/estimate' : 'Peak priority fee'} · ${costModel.peakPriorityFeeMultiplier.toFixed(2)}×`,
   ];
 
   return (
-    <>
-    <div className="font-mono text-[11px] text-slate-300">
-      <div className="mb-3 flex items-start justify-between">
-        <div><h1 className="font-sans text-lg font-semibold text-slate-100">Backtester</h1><p className="mt-0.5 text-[10px] text-slate-500">Replay 30 days of spreads and gas against your guards, with the costs realtors usually miss.</p></div>
-        <div className="flex gap-2"><button type="button" onClick={exportCsv} className="h-8 rounded border border-slate-800 bg-[#0F1622] px-3 text-slate-300">Export CSV</button><button type="button" onClick={() => void runBacktest()} disabled={loading} className="h-8 rounded bg-cyan-400 px-3 font-sans font-bold text-slate-950">{loading ? 'Running...' : 'Run backtest'}</button></div>
+    <div className="font-mono text-[11px] text-slate-300 space-y-2.5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-sans text-lg font-semibold text-slate-100">Backtester</h1>
+          <p className="mt-0.5 text-[10px] text-slate-400">
+            Replay {lookbackDays} days of spreads and gas against your guards, including failed tx gas, bot competition, drift, and priority fees.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={exportCsv}
+            disabled={!result}
+            title={result ? 'Download backtest ledger CSV' : 'Run a backtest first to export CSV'}
+            className="inline-flex h-8 items-center gap-1.5 rounded border border-slate-800 bg-[#0F1622] px-3 text-slate-200 hover:border-slate-700 hover:bg-slate-800/70 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void runBacktest()}
+            disabled={loading}
+            className="inline-flex h-8 items-center gap-1.5 rounded vektor-tricolor-btn px-3 font-sans disabled:opacity-50 cursor-pointer"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>{loading ? 'Running...' : 'Run backtest'}</span>
+          </button>
+        </div>
       </div>
-      <div className="mb-2 flex items-center justify-between rounded border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2 text-[10px] text-amber-300">
-        <span>⚠ These results are probably too good to be true<br /><span className="text-[9px] text-slate-400">Sharpe &gt; 1.5 without failed-transaction gas, bot costs and missing 4 of 4 real-world costs are switched off.</span></span>
-        <button type="button" onClick={() => setCosts([true, true, true, true])} className="rounded border border-amber-400/30 px-2 py-1.5 text-amber-300">Turn all costs on</button>
-      </div>
-      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-[240px_1fr]">
-        <aside className="rounded-md border border-slate-800 bg-[#0F1622] p-3">
-          <div className="mb-2 font-sans text-xs font-semibold text-slate-200">Strategy</div>
-          <label className="block text-[9px] text-slate-500">Zebra flash-loan arbitrage<input value={pair} onChange={(event) => setPair(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Window<select value={lookbackDays} onChange={(event) => setLookbackDays(Number(event.target.value) as 7 | 30 | 90)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value={7}>7d</option><option value={30}>30d</option><option value={90}>90d</option></select></label>
-            <label className="text-[9px] text-slate-500">Chains<div className="mt-1 rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">Arbitrum One</div></label>
+
+      {/* Real-world Cost Status Banner */}
+      {!costStatus.allActive ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/35 bg-amber-500/[0.09] px-3 py-2 text-[10px] text-amber-300">
+          <span>
+            ⚠ These results may be too good to be true
+            <br />
+            <span className="text-[9px] text-slate-300">
+              {costStatus.missingCount} of 4 real-world costs missing or zeroed ({costStatus.missingLabels.join(', ')}).
+              {result && result.sharpeRatio > 1.5 ? ` Sharpe ${result.sharpeRatio.toFixed(2)} omits full execution friction.` : ''}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={handleTurnAllCostsOn}
+            disabled={loading}
+            className="rounded border border-amber-400/50 bg-amber-400/15 px-3 py-1.5 font-sans text-[11px] font-semibold text-amber-200 hover:bg-amber-400/25 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
+          >
+            Turn all costs on
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-emerald-500/30 bg-emerald-500/[0.08] px-3 py-2 text-[10px] text-emerald-300">
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>
+              All 4 of 4 real-world execution costs active ({costModel.failedTxGasPct}% fail gas · {costModel.competitionRatePct}% bot competition · {costModel.latencyDriftBps} bps drift · {costModel.peakPriorityFeeMultiplier}× priority)
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={handleTurnAllCostsOff}
+            disabled={loading}
+            className="rounded border border-slate-700 bg-[#090D16] px-2.5 py-1 text-[10px] text-slate-300 hover:border-amber-400/50 hover:text-amber-300 cursor-pointer disabled:opacity-50"
+          >
+            Compare idealized (costs off)
+          </button>
+        </div>
+      )}
+
+      {costNotice && (
+        <div role="status" className="rounded border border-emerald-500/35 bg-emerald-500/[0.08] px-3 py-1.5 text-[10px] text-emerald-200">
+          {costNotice}
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-500/35 bg-red-500/10 px-3 py-2 text-[10px] text-red-300">
+          <span>{error}</span>
+          {!isAuthenticated && onRequestAuth && (
+            <button
+              type="button"
+              onClick={onRequestAuth}
+              className="rounded vektor-tricolor-btn px-2.5 py-1 font-sans text-[10px] cursor-pointer"
+            >
+              Sign In with Google
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-[265px_1fr]">
+        <aside className="rounded-md border border-slate-800 bg-[#0F1622] p-3 space-y-2.5">
+          <div className="font-sans text-xs font-semibold text-slate-200">Strategy</div>
+
+          <label className="block text-[9px] text-slate-400">
+            Execution strategy
+            <select
+              value={strategyType}
+              onChange={(event) => setStrategyType(event.target.value as BacktestStrategyType)}
+              className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+            >
+              <option value="cross_dex_spatial">Cross-DEX Spatial Arbitrage</option>
+              <option value="triangular_cycle">Triangular Multi-Hop Cycle</option>
+              <option value="stablecoin_depeg">Stablecoin Peg Mean-Reversion</option>
+              <option value="liquidation_backrun">Oracle / Liquidation Backrun</option>
+            </select>
+          </label>
+
+          <div>
+            <label className="block text-[9px] text-slate-400">
+              Target pair
+              <input
+                value={pair}
+                onChange={(event) => setPair(event.target.value.toUpperCase())}
+                className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+              />
+            </label>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {QUICK_PAIRS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setPair(preset)}
+                  className={`rounded border px-1.5 py-0.5 text-[8px] cursor-pointer ${
+                    pair === preset
+                      ? 'vektor-tricolor-pill text-amber-200 font-semibold'
+                      : 'border-slate-800 bg-[#090D16] text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Max borrow<input type="number" value={maxBorrowUsd} onChange={(event) => setMaxBorrowUsd(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
-            <label className="text-[9px] text-slate-500">Net profit guard<input type="number" value={minNetProfitUsd} onChange={(event) => setMinNetProfitUsd(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
-            <label className="text-[9px] text-slate-500">Max slippage<input type="number" value={maxSlippageBps} onChange={(event) => setMaxSlippageBps(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
-            <label className="text-[9px] text-slate-500">Gas ceiling<input type="number" value={gasCeilingGwei} onChange={(event) => setGasCeilingGwei(Number(event.target.value))} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300" /></label>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-[9px] text-slate-400">
+              Window
+              <select
+                value={lookbackDays}
+                onChange={(event) => setLookbackDays(Number(event.target.value) as 7 | 30 | 90)}
+                className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+              >
+                <option value={7}>7d</option>
+                <option value={30}>30d</option>
+                <option value={90}>90d</option>
+              </select>
+            </label>
+            <label className="text-[9px] text-slate-400">
+              Flash-loan vault
+              <select
+                value={flashLoanProvider}
+                onChange={(event) => setFlashLoanProvider(event.target.value as FlashLoanProviderKey)}
+                className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+              >
+                <option value="balancer_v2">Balancer V2 (0%)</option>
+                <option value="aave_v3">Aave V3 (0.05%)</option>
+                <option value="uniswap_v3">Uniswap V3 (0.05%)</option>
+              </select>
+            </label>
           </div>
-          <div className="mt-3 border-t border-slate-800 pt-2">
+
+          <div>
+            <span className="block text-[9px] text-slate-400">Active chains ({chains.length})</span>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {ALL_CHAINS.map((c) => {
+                const active = chains.includes(c.key);
+                return (
+                  <button
+                    key={c.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleChain(c.key)}
+                    className={`rounded border px-2 py-1 text-[9px] cursor-pointer transition-colors ${
+                      active
+                        ? 'vektor-tricolor-pill text-amber-200 font-semibold'
+                        : 'border-slate-800 bg-[#090D16] text-slate-500 hover:text-slate-300'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-[9px] text-slate-400">
+              Max borrow ($)
+              <input
+                type="number"
+                min={1000}
+                step={5000}
+                value={maxBorrowUsd}
+                onChange={(event) => setMaxBorrowUsd(Math.max(1000, Number(event.target.value) || 1000))}
+                className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+              />
+            </label>
+            <label className="text-[9px] text-slate-400">
+              Net profit guard ($)
+              <input
+                type="number"
+                min={0}
+                value={minNetProfitUsd}
+                onChange={(event) => setMinNetProfitUsd(Math.max(0, Number(event.target.value) || 0))}
+                className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+              />
+            </label>
+            <label className="text-[9px] text-slate-400">
+              Max slippage (bps)
+              <input
+                type="number"
+                min={1}
+                value={maxSlippageBps}
+                onChange={(event) => setMaxSlippageBps(Math.max(1, Number(event.target.value) || 1))}
+                className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+              />
+            </label>
+            <label className="text-[9px] text-slate-400">
+              Gas ceiling (gwei)
+              <input
+                type="number"
+                min={0.01}
+                step={1}
+                value={gasCeilingGwei}
+                onChange={(event) => setGasCeilingGwei(Math.max(0.01, Number(event.target.value) || 0.01))}
+                className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+              />
+            </label>
+          </div>
+
+          <label className="block text-[9px] text-slate-400">
+            Bot execution latency (ms)
+            <input
+              type="number"
+              min={15}
+              max={3000}
+              step={10}
+              value={executionLatencyMs}
+              onChange={(event) => setExecutionLatencyMs(Math.max(15, Number(event.target.value) || 15))}
+              className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
+            />
+          </label>
+
+          <div className="border-t border-slate-800 pt-2.5">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-sans text-xs font-semibold text-slate-200">
               <span>Cost model</span>
-              <div className="flex items-center gap-2">
-                <span className="text-[9px] text-slate-500">{costs.filter(Boolean).length} costs on</span>
-                <button type="button" onClick={applyEmpiricalRates} className="rounded border border-cyan-400/30 px-2 py-1 text-[9px] font-medium text-cyan-300 hover:bg-cyan-400/10">Use empirical My Trades rates</button>
+              <div className="flex items-center gap-1.5">
+                <span className={`text-[9px] ${costStatus.allActive ? 'text-emerald-400' : 'text-amber-300'}`}>
+                  {costStatus.activeCount}/4 active
+                </span>
+                <button
+                  type="button"
+                  onClick={applyEmpiricalRates}
+                  className="rounded border border-amber-400/40 px-2 py-1 text-[9px] font-medium text-amber-300 hover:bg-amber-400/10 cursor-pointer"
+                >
+                  Use empirical rates
+                </button>
               </div>
             </div>
             {costFields.map((field, index) => (
-              <div key={field.key} className="mb-2 flex items-start justify-between gap-2">
+              <div key={field.key} className="mb-2.5 flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <label className="block text-[10px] text-slate-300">{field.label}</label>
                   <div className="mt-1 flex items-center gap-1">
@@ -361,515 +724,292 @@ export function StrategyBacktester({
                     />
                     <span className="text-[8px] text-slate-500">{field.unit}</span>
                   </div>
-                  <span className="text-[8px] text-slate-600">{costDescriptions[index]}</span>
+                  <span className="text-[8px] text-slate-500">{costDescriptions[index]}</span>
                 </div>
                 <button
                   type="button"
                   aria-label={`${field.label} ${costs[index] ? 'on' : 'off'}`}
                   aria-pressed={costs[index]}
-                  onClick={() => setCosts((current) => current.map((value, i) => i === index ? !value : value))}
-                  className={`mt-0.5 h-4 w-8 rounded-full p-0.5 ${costs[index] ? 'bg-cyan-400' : 'bg-slate-700'}`}
+                  onClick={() => toggleCostSwitch(index)}
+                  className={`mt-0.5 h-4 w-8 shrink-0 rounded-full p-0.5 cursor-pointer transition-colors ${
+                    costs[index] ? 'bg-gradient-to-r from-red-500 via-amber-400 to-emerald-500' : 'bg-slate-700'
+                  }`}
                 >
-                  <span className={`block h-3 w-3 rounded-full bg-white transition ${costs[index] ? 'translate-x-4' : ''}`} />
+                  <span
+                    className={`block h-3 w-3 rounded-full bg-white transition ${
+                      costs[index] ? 'translate-x-4' : ''
+                    }`}
+                  />
                 </button>
               </div>
             ))}
           </div>
         </aside>
-        <section className="space-y-2.5">
+
+        <section className="space-y-2.5 min-w-0">
           <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
             {[
-              ['Net profit', `+$${netProfit.toLocaleString(undefined, { maximumFractionDigits: 2 })}`, '+$4.50 on $10,000'],
-              ['Win rate', `${winRate.toFixed(1)}%`, '127 / 160 trades'],
-              ['Sharpe ratio', `${result?.sharpeRatio?.toFixed(2) ?? '16.01'}`, 'Unrealistic above 4'],
-              ['Max drawdown', `${maxDrawdown.toFixed(2)}%`, 'No losing streak ≤ 48'],
-              ['Gas spent', `$${gasSpent.toFixed(2)}`, '0.09% of capital'],
-            ].map(([label, value, detail]) => <article key={label} className="h-[70px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2"><div className="text-[9px] text-slate-500">{label}</div><div className="mt-1 text-base text-slate-100">{value}</div><div className="mt-1 text-[8px] text-slate-600">{detail}</div></article>)}
+              [
+                'Net profit',
+                result ? `${netProfit >= 0 ? '+' : '-'}$${Math.abs(netProfit).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : '—',
+                result ? `${result.filledTrades} filled trades` : 'Awaiting run',
+              ],
+              [
+                'Win rate',
+                result ? `${winRate.toFixed(1)}%` : '—',
+                result ? `${result.filledTrades} / ${result.trades.length} executed` : 'No replay yet',
+              ],
+              [
+                'Sharpe ratio',
+                result ? sharpeRatio.toFixed(2) : '—',
+                !costStatus.allActive && sharpeRatio > 1.5
+                  ? 'Missing real-world costs'
+                  : costStatus.allActive
+                    ? 'Includes all 4 cost models'
+                    : 'Risk-adjusted return',
+              ],
+              [
+                'Max drawdown',
+                result ? `${maxDrawdown.toFixed(2)}%` : '—',
+                result ? `${result.missedByLatency} missed by latency` : 'Peak-to-trough',
+              ],
+              [
+                'Gas spent',
+                result ? `$${gasSpent.toFixed(2)}` : '—',
+                result ? `${result.skippedByGas} skipped by gas guard` : 'Cumulative tx cost',
+              ],
+            ].map(([label, value, detail]) => (
+              <article key={label} className="h-[74px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
+                <div className="text-[9px] text-slate-500">{label}</div>
+                <div className="mt-1 text-base font-semibold text-slate-100">{value}</div>
+                <div className="mt-1 text-[8px] text-slate-500 truncate">{detail}</div>
+              </article>
+            ))}
           </div>
-          <div className="h-[190px] rounded-md border border-slate-800 bg-[#0F1622] p-3">
-            <div className="flex justify-between"><span className="font-sans text-xs font-semibold text-slate-200">Equity curve</span><span className="text-[9px] text-slate-500">Starting 10,000 · 30 days</span></div>
-            <svg viewBox="0 0 700 130" className="mt-3 h-[145px] w-full" preserveAspectRatio="none"><defs><linearGradient id="equity" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#22d3ee" stopOpacity=".25"/><stop offset="1" stopColor="#22d3ee" stopOpacity="0"/></linearGradient></defs><path d="M0,120 C90,115 120,108 180,108 C240,100 280,92 330,88 C390,78 430,72 480,60 C540,52 590,28 700,18 L700,130 L0,130 Z" fill="url(#equity)"/><path d="M0,120 C90,115 120,108 180,108 C240,100 280,92 330,88 C390,78 430,72 480,60 C540,52 590,28 700,18" fill="none" stroke="#22d3ee" strokeWidth="2"/></svg>
+
+          <div className="rounded-md border border-slate-800 bg-[#0F1622] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-sans text-xs font-semibold text-slate-200">Equity curve</span>
+                {result && (
+                  <span className="ml-2 text-[9px] text-slate-500">
+                    {result.filledTrades} filled · {result.missedByLatency} missed latency · {result.skippedByGas} filtered · {result.dataSource === 'historical_market' ? 'Historical market series' : 'Calibrated volatility replay'}
+                  </span>
+                )}
+              </div>
+              <span className="text-[9px] text-amber-300">
+                {hoverIdx !== null && chartGeometry?.coords[hoverIdx]
+                  ? `${chartGeometry.coords[hoverIdx].data.label} · Net $${chartGeometry.coords[hoverIdx].data.cumulativeNetUsd.toFixed(2)} · Gas $${chartGeometry.coords[hoverIdx].data.cumulativeGasUsd.toFixed(2)}`
+                  : `${lookbackDays}d · ${pair}`}
+              </span>
+            </div>
+            {chartGeometry ? (
+              <svg
+                viewBox={`0 0 ${chartGeometry.w} ${chartGeometry.h}`}
+                className="mt-2 h-[175px] w-full select-none"
+                onMouseLeave={() => setHoverIdx(null)}
+              >
+                <defs>
+                  <linearGradient id="vektorBacktestEquity" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#10b981" stopOpacity="0.3" />
+                    <stop offset="50%" stopColor="#facc15" stopOpacity="0.14" />
+                    <stop offset="100%" stopColor="#ef4444" stopOpacity="0" />
+                  </linearGradient>
+                  <linearGradient id="vektorBacktestLine" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0%" stopColor="#ef4444" />
+                    <stop offset="50%" stopColor="#facc15" />
+                    <stop offset="100%" stopColor="#10b981" />
+                  </linearGradient>
+                </defs>
+                <line
+                  x1={chartGeometry.padX}
+                  x2={chartGeometry.w - 16}
+                  y1={chartGeometry.zeroY}
+                  y2={chartGeometry.zeroY}
+                  stroke="#334155"
+                  strokeDasharray="3 3"
+                />
+                <text x={4} y={chartGeometry.padY + 6} className="fill-slate-400 text-[10px]">
+                  ${Math.round(chartGeometry.maxV)}
+                </text>
+                <text x={4} y={chartGeometry.h - chartGeometry.padY} className="fill-slate-400 text-[10px]">
+                  ${Math.round(chartGeometry.minV)}
+                </text>
+                <path d={chartGeometry.areaPath} fill="url(#vektorBacktestEquity)" />
+                <path d={chartGeometry.linePath} fill="none" stroke="url(#vektorBacktestLine)" strokeWidth="2.2" strokeLinejoin="round" />
+                {chartGeometry.coords.map((c, idx) => (
+                  <circle
+                    key={`${c.data.timestamp}-${idx}`}
+                    cx={c.x}
+                    cy={c.y}
+                    r={hoverIdx === idx ? 4.5 : 2.5}
+                    className={hoverIdx === idx ? 'fill-amber-300 opacity-100' : 'fill-emerald-400 opacity-25 hover:opacity-100'}
+                    onMouseEnter={() => setHoverIdx(idx)}
+                  />
+                ))}
+              </svg>
+            ) : (
+              <div className="mt-3 grid h-[155px] place-items-center text-[10px] text-slate-500">
+                {loading ? 'Running historical simulation...' : 'Click "Run backtest" or "Turn all costs on" to plot the cumulative net equity curve.'}
+              </div>
+            )}
           </div>
+
           <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
-            <div className="h-[150px] rounded-md border border-slate-800 bg-[#0F1622] p-3"><div className="font-sans text-xs font-semibold text-slate-200">Net profit per trade</div><div className="mt-4 flex h-[105px] items-end gap-1">{[-8,-5,-3,4,12,26,18,12,8,4,-2,-6].map((value,index) => <span key={index} className={`flex-1 ${value >= 0 ? 'bg-cyan-400/80' : 'bg-red-400/80'}`} style={{height:`${Math.max(8,Math.abs(value)*3)}px`}} />)}</div></div>
-            <div className="h-[150px] rounded-md border border-slate-800 bg-[#0F1622] p-3"><div className="mb-2 font-sans text-xs font-semibold text-slate-200">Compare runs</div><div className="grid grid-cols-[1.4fr_.5fr_.5fr_.5fr] border-b border-slate-800 py-1 text-[8px] text-slate-500"><span>RUN</span><span>NET P&L</span><span>WIN %</span><span>MAX DD</span></div>{[['Idealized (no costs)','+$5,463.30','79.3%','0.00%'],['All costs · 30 bps','+$3,211.40','41.7%','6.4%'],['All costs · 45 bps','+$1,612.10','46.2%','5.18%']].map((row) => <div key={row[0]} className="grid grid-cols-[1.4fr_.5fr_.5fr_.5fr] border-b border-slate-800/60 py-2 text-[9px]"><span className="text-slate-400">{row[0]}</span><span className="text-cyan-300">{row[1]}</span><span>{row[2]}</span><span className="text-red-300">{row[3]}</span></div>)}</div>
+            <div className="min-h-[155px] rounded-md border border-slate-800 bg-[#0F1622] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-sans text-xs font-semibold text-slate-200">Net profit per trade</span>
+                <span className="text-[9px] text-slate-500">Latest {tradeBars.length} simulated trades</span>
+              </div>
+              {tradeBars.length > 0 ? (
+                <div className="mt-4 flex h-[100px] items-end gap-1">
+                  {tradeBars.map((bar) => (
+                    <span
+                      key={bar.id}
+                      title={`${bar.label}: ${bar.net >= 0 ? '+' : '-'}$${Math.abs(bar.net).toFixed(2)}`}
+                      className={`flex-1 rounded-t ${bar.net >= 0 ? 'bg-emerald-400/80' : 'bg-red-400/80'}`}
+                      style={{ height: `${bar.pctHeight}%` }}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="mt-8 text-center text-[10px] text-slate-500">Run backtest to inspect per-trade distribution.</div>
+              )}
+            </div>
+
+            <div className="min-h-[155px] rounded-md border border-slate-800 bg-[#0F1622] p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-sans text-xs font-semibold text-slate-200">Compare runs</span>
+                <span className="text-[9px] text-slate-500">Recent session runs</span>
+              </div>
+              <div className="grid grid-cols-[1.5fr_.55fr_.45fr_.5fr] border-b border-slate-800 py-1 text-[8px] text-slate-500">
+                <span>RUN</span>
+                <span>NET P&amp;L</span>
+                <span>WIN %</span>
+                <span>MAX DD</span>
+              </div>
+              {runHistory.length > 0 ? (
+                runHistory.map((row) => (
+                  <div
+                    key={row.id}
+                    className="grid grid-cols-[1.5fr_.55fr_.45fr_.5fr] border-b border-slate-800/60 py-2 text-[9px]"
+                  >
+                    <span className="truncate pr-2 text-slate-300" title={row.label}>{row.label}</span>
+                    <span className={row.netPnlUsd >= 0 ? 'text-emerald-300' : 'text-red-300'}>
+                      {row.netPnlUsd >= 0 ? '+' : '-'}${Math.abs(row.netPnlUsd).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </span>
+                    <span>{row.winRatePct.toFixed(1)}%</span>
+                    <span className="text-amber-300">{row.maxDrawdownPct.toFixed(2)}%</span>
+                  </div>
+                ))
+              ) : (
+                <div className="py-6 text-center text-[10px] text-slate-500">
+                  Run once with costs off and once with "Turn all costs on" to compare.
+                </div>
+              )}
+            </div>
           </div>
+
+          {result && (
+            <div className="rounded-md border border-slate-800 bg-[#0F1622] overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2.5">
+                <span className="font-sans text-xs font-semibold text-slate-200">
+                  Simulated Trade Execution Log ({filteredTrades.length})
+                </span>
+                <div className="flex flex-wrap items-center gap-1 rounded border border-slate-800 bg-[#090D16] p-0.5">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['filled', 'Filled'],
+                      ['reverted_slippage', 'Reverted'],
+                      ['missed_latency', 'Missed Latency'],
+                      ['skipped_gas', 'Skipped Gas'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setOutcomeFilter(key)}
+                      className={`rounded px-2 py-1 text-[9px] cursor-pointer ${
+                        outcomeFilter === key
+                          ? 'vektor-tricolor-pill border text-amber-200 font-semibold'
+                          : 'text-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="max-h-72 overflow-auto">
+                <table className="w-full border-collapse text-left">
+                  <thead className="sticky top-0 bg-[#0F1622] text-[9px] text-slate-500">
+                    <tr className="border-b border-slate-800">
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2">Chain / Route</th>
+                      <th className="px-3 py-2 text-right">Spread</th>
+                      <th className="px-3 py-2 text-right">Gas</th>
+                      <th className="px-3 py-2 text-right">Net PnL</th>
+                      <th className="px-3 py-2">Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 text-[10px]">
+                    {filteredTrades.slice(0, 60).map((t) => (
+                      <tr key={t.id} className="hover:bg-slate-800/30">
+                        <td className="px-3 py-2 text-slate-400 whitespace-nowrap">
+                          {formatZambiaShortDate(t.timestamp)}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span className="capitalize text-slate-200">{t.chainId}</span>
+                          <span className="mx-1 text-slate-600">·</span>
+                          <span className="text-slate-400">{t.route}</span>
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-300">
+                          {t.grossSpreadBps.toFixed(1)} bps
+                        </td>
+                        <td className="px-3 py-2 text-right text-slate-400">
+                          ${t.gasUsd.toFixed(2)}
+                        </td>
+                        <td
+                          className={`px-3 py-2 text-right font-semibold ${
+                            t.netProfitUsd > 0
+                              ? 'text-emerald-400'
+                              : t.netProfitUsd < 0
+                                ? 'text-red-400'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {t.netProfitUsd > 0 ? '+' : t.netProfitUsd < 0 ? '-' : ''}$
+                          {Math.abs(t.netProfitUsd).toFixed(2)}
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span
+                            className={
+                              t.outcome === 'filled'
+                                ? 'text-emerald-400'
+                                : t.outcome === 'reverted_slippage'
+                                  ? 'text-red-400'
+                                  : 'text-amber-300'
+                            }
+                          >
+                            {t.outcome === 'filled'
+                              ? 'Filled'
+                              : t.outcome === 'reverted_slippage'
+                                ? 'Reverted'
+                                : t.outcome === 'missed_latency'
+                                  ? 'Missed Latency'
+                                  : 'Skipped Gas'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </div>
-    {false && (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            Flash-Loan Strategy Backtester
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Replay historical volatility and gas regimes against your latency, slippage, and minimum net profit guards.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={exportCsv}
-            disabled={!result}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={runBacktest}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Play className="w-3.5 h-3.5" />
-            <span>{loading ? 'Running Replay...' : 'Run Backtest'}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Parameter Form + Results Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left Configuration Column */}
-        <div className="lg:col-span-4 bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Strategy Configuration
-          </h3>
-
-          <div>
-            <label htmlFor="bt-strategy" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Execution Strategy
-            </label>
-            <select
-              id="bt-strategy"
-              value={strategyType}
-              onChange={(e) => setStrategyType(e.target.value as BacktestStrategyType)}
-              className="w-full px-3 py-2 text-xs rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-            >
-              <option value="cross_dex_spatial">Cross-DEX Spatial Arbitrage</option>
-              <option value="triangular_cycle">Triangular Multi-Hop Cycle</option>
-              <option value="stablecoin_depeg">Stablecoin Peg Mean-Reversion</option>
-              <option value="liquidation_backrun">Oracle / Liquidation Backrun</option>
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="bt-pair" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Target Pair
-              </label>
-              <select
-                id="bt-pair"
-                value={pair}
-                onChange={(e) => setPair(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              >
-                <option value="WETH/USDC">WETH/USDC</option>
-                <option value="WBTC/USDC">WBTC/USDC</option>
-                <option value="ARB/USDC">ARB/USDC</option>
-                <option value="OP/USDC">OP/USDC</option>
-                <option value="POL/USDC">POL/USDC</option>
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="bt-lookback" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Lookback Window
-              </label>
-              <select
-                id="bt-lookback"
-                value={lookbackDays}
-                onChange={(e) => setLookbackDays(Number(e.target.value) as 7 | 30 | 90)}
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              >
-                <option value={7}>7 Days</option>
-                <option value={30}>30 Days</option>
-                <option value={90}>90 Days</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <span className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">
-              Active Networks
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {ALL_CHAINS.map((c) => {
-                const active = chains.includes(c.key);
-                return (
-                  <button
-                    key={c.key}
-                    type="button"
-                    onClick={() => toggleChain(c.key)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-sky-600 text-white border-sky-600'
-                        : 'bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="bt-borrow" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Max Flash Borrow ($)
-              </label>
-              <input
-                id="bt-borrow"
-                type="number"
-                min={1000}
-                max={2000000}
-                step={5000}
-                value={maxBorrowUsd}
-                onChange={(e) => setMaxBorrowUsd(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="bt-minprofit" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Min Net Profit ($)
-              </label>
-              <input
-                id="bt-minprofit"
-                type="number"
-                min={0}
-                max={10000}
-                value={minNetProfitUsd}
-                onChange={(e) => setMinNetProfitUsd(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="bt-slippage" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Max Slippage (bps)
-              </label>
-              <input
-                id="bt-slippage"
-                type="number"
-                min={2}
-                max={300}
-                value={maxSlippageBps}
-                onChange={(e) => setMaxSlippageBps(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="bt-gas" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Gas Ceiling (Gwei)
-              </label>
-              <input
-                id="bt-gas"
-                type="number"
-                min={0.01}
-                step={1}
-                value={gasCeilingGwei}
-                onChange={(e) => setGasCeilingGwei(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="bt-latency" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Bot Latency (ms)
-              </label>
-              <input
-                id="bt-latency"
-                type="number"
-                min={15}
-                max={3000}
-                step={10}
-                value={executionLatencyMs}
-                onChange={(e) => setExecutionLatencyMs(Number(e.target.value))}
-                className="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="bt-flash" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-                Flash-Loan Vault
-              </label>
-              <select
-                id="bt-flash"
-                value={flashLoanProvider}
-                onChange={(e) => setFlashLoanProvider(e.target.value as FlashLoanProviderKey)}
-                className="w-full px-2.5 py-2 text-xs rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-              >
-                <option value="balancer_v2">Balancer V2 (0%)</option>
-                <option value="aave_v3">Aave V3 (0.05%)</option>
-                <option value="uniswap_v3">Uniswap V3 (0.05%)</option>
-              </select>
-            </div>
-          </div>
-
-          {error && (
-            <div className="p-2.5 rounded-md border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-400 flex items-center justify-between gap-2">
-              <span>{error}</span>
-              {!isAuthenticated && onRequestAuth && (
-                <button
-                  type="button"
-                  onClick={onRequestAuth}
-                  className="px-2.5 py-1 rounded bg-sky-600 text-white text-[11px] font-semibold hover:bg-sky-500 shrink-0 cursor-pointer"
-                >
-                  Sign In
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Right Analytics & Equity Curve */}
-        <div className="lg:col-span-8 space-y-5">
-          {result && (
-            <>
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg grid grid-cols-2 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
-                <div className="px-4 py-3.5">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Net PnL</div>
-                  <div
-                    className={`mt-1 text-lg font-semibold font-mono tabular-nums ${
-                      result.totalNetProfitUsd >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-red-600 dark:text-red-400'
-                    }`}
-                  >
-                    {result.totalNetProfitUsd >= 0 ? '+' : '-'}$
-                    {Math.abs(result.totalNetProfitUsd).toLocaleString()}
-                  </div>
-                </div>
-                <div className="px-4 py-3.5">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Win Rate</div>
-                  <div className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                    {result.winRatePct.toFixed(1)}%
-                  </div>
-                </div>
-                <div className="px-4 py-3.5">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Sharpe Ratio</div>
-                  <div className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                    {result.sharpeRatio.toFixed(2)}
-                  </div>
-                </div>
-                <div className="px-4 py-3.5">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Max Drawdown</div>
-                  <div className="mt-1 text-lg font-semibold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                    {result.maxDrawdownPct.toFixed(2)}%
-                  </div>
-                </div>
-                <div className="px-4 py-3.5 col-span-2 sm:col-span-1">
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Gas Spent</div>
-                  <div className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                    ${result.totalGasSpentUsd.toFixed(2)}
-                  </div>
-                </div>
-              </div>
-
-              {/* Equity Curve */}
-              <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div>
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      Cumulative Net Equity Curve
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {result.filledTrades} filled · {result.missedByLatency} missed by latency · {result.skippedByGas} filtered by gas/margin ·{' '}
-                      {result.dataSource === 'historical_market' ? 'Historical market series' : 'Calibrated volatility replay'}
-                    </p>
-                  </div>
-                  {hoverIdx !== null && chartGeometry?.coords[hoverIdx] && (
-                    <div className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      {chartGeometry.coords[hoverIdx].data.label} · Net: $
-                      {chartGeometry.coords[hoverIdx].data.cumulativeNetUsd.toFixed(2)} · Gas: $
-                      {chartGeometry.coords[hoverIdx].data.cumulativeGasUsd.toFixed(2)}
-                    </div>
-                  )}
-                </div>
-
-                {chartGeometry && (
-                  <div className="w-full overflow-x-auto">
-                    <svg
-                      viewBox={`0 0 ${chartGeometry.w} ${chartGeometry.h}`}
-                      className="w-full h-56 select-none"
-                      onMouseLeave={() => setHoverIdx(null)}
-                    >
-                      <defs>
-                        <linearGradient id="vektorEquityFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#0284c7" stopOpacity="0.24" />
-                          <stop offset="100%" stopColor="#0284c7" stopOpacity="0.0" />
-                        </linearGradient>
-                      </defs>
-
-                      <line
-                        x1={chartGeometry.padX}
-                        x2={chartGeometry.w - 16}
-                        y1={chartGeometry.zeroY}
-                        y2={chartGeometry.zeroY}
-                        stroke="currentColor"
-                        strokeDasharray="3 3"
-                        className="text-slate-300 dark:text-slate-700"
-                      />
-
-                      <text
-                        x={4}
-                        y={chartGeometry.padY + 6}
-                        className="fill-slate-400 text-[10px] font-mono tabular-nums"
-                      >
-                        ${Math.round(chartGeometry.maxV)}
-                      </text>
-                      <text
-                        x={4}
-                        y={chartGeometry.h - chartGeometry.padY}
-                        className="fill-slate-400 text-[10px] font-mono tabular-nums"
-                      >
-                        ${Math.round(chartGeometry.minV)}
-                      </text>
-
-                      <path d={chartGeometry.areaPath} fill="url(#vektorEquityFill)" />
-                      <path
-                        d={chartGeometry.linePath}
-                        fill="none"
-                        stroke="#0ea5e9"
-                        strokeWidth="2"
-                        strokeLinejoin="round"
-                      />
-
-                      {chartGeometry.coords.map((c, idx) => (
-                        <circle
-                          key={`${c.data.timestamp}-${idx}`}
-                          cx={c.x}
-                          cy={c.y}
-                          r={hoverIdx === idx ? 4.5 : 2}
-                          className={`transition-opacity ${
-                            hoverIdx === idx
-                              ? 'fill-sky-400 opacity-100'
-                              : 'fill-sky-500 opacity-0 hover:opacity-100'
-                          }`}
-                          onMouseEnter={() => setHoverIdx(idx)}
-                        />
-                      ))}
-                    </svg>
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Trade-by-Trade Ledger */}
-      {result && (
-        <div className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Simulated Trade Execution Log
-            </h3>
-
-            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0B0F17] rounded-md">
-              {(
-                [
-                  ['all', 'All'],
-                  ['filled', 'Filled'],
-                  ['reverted_slippage', 'Reverted'],
-                  ['missed_latency', 'Missed Latency'],
-                  ['skipped_gas', 'Skipped Gas'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setOutcomeFilter(key)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                    outcomeFilter === key
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="overflow-x-auto max-h-80 overflow-y-auto">
-            <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 bg-white dark:bg-[#111724] z-10">
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-4">Date</th>
-                  <th className="py-2.5 px-3">Chain / Route</th>
-                  <th className="py-2.5 px-3 text-right">Spread</th>
-                  <th className="py-2.5 px-3 text-right">Gas</th>
-                  <th className="py-2.5 px-3 text-right">Net PnL</th>
-                  <th className="py-2.5 px-4">Outcome</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-                {filteredTrades.slice(0, 60).map((t) => (
-                  <tr key={t.id} className="h-10 hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-2 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      {formatZambiaShortDate(t.timestamp)}
-                    </td>
-                    <td className="py-2 px-3 whitespace-nowrap">
-                      <span className="font-medium text-slate-900 dark:text-slate-100 capitalize">
-                        {t.chainId}
-                      </span>
-                      <span className="text-slate-400 mx-1.5">·</span>
-                      <span className="text-slate-600 dark:text-slate-300">{t.route}</span>
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      {t.grossSpreadBps.toFixed(1)} bps
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      ${t.gasUsd.toFixed(2)}
-                    </td>
-                    <td
-                      className={`py-2 px-3 text-right font-mono tabular-nums font-semibold ${
-                        t.netProfitUsd > 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : t.netProfitUsd < 0
-                            ? 'text-red-600 dark:text-red-400'
-                            : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {t.netProfitUsd > 0 ? '+' : t.netProfitUsd < 0 ? '-' : ''}$
-                      {Math.abs(t.netProfitUsd).toFixed(2)}
-                    </td>
-                    <td className="py-2 px-4 whitespace-nowrap">
-                      <span
-                        className={`font-medium ${
-                          t.outcome === 'filled'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : t.outcome === 'reverted_slippage'
-                              ? 'text-red-600 dark:text-red-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        {t.outcome === 'filled'
-                          ? 'Filled'
-                          : t.outcome === 'reverted_slippage'
-                            ? 'Reverted (Slippage)'
-                            : t.outcome === 'missed_latency'
-                              ? 'Missed (Latency)'
-                              : 'Skipped (Gas / Threshold)'}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </div>
-    )}
-    </>
   );
 }

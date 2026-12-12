@@ -48,6 +48,8 @@ import {
   classifyExecutionBottleneck,
   type ExecutionBottleneck,
 } from '../utils/bottleneckTagger.ts';
+import type { TradeWorkflowStepId } from '../lib/workflowPrompts.ts';
+import { TradeWorkflowPrompts } from './TradeWorkflowPrompts.tsx';
 
 interface MyTradesTabProps {
   executions: ContractExecutionRecord[];
@@ -81,6 +83,8 @@ interface MyTradesTabProps {
   todayLiveLossUsd?: number;
   consecutiveReverts: number;
   cooldownStartedAt: number | null;
+  onNavigateWorkflowStep?: (step: TradeWorkflowStepId) => void;
+  onOpenFullGuide?: () => void;
 }
 
 type TradeStatusFilter = 'all' | 'success' | 'failed' | 'pending';
@@ -93,7 +97,7 @@ function bottleneckBadgeClass(tag: Exclude<ExecutionBottleneck, 'None'>): string
     case 'Slippage':
       return 'border-amber-500/35 bg-amber-500/10 text-amber-400';
     case 'Gas spike':
-      return 'border-purple-500/35 bg-purple-500/10 text-purple-400';
+      return 'border-red-500/35 bg-red-500/10 text-red-400';
   }
 }
 
@@ -145,6 +149,8 @@ export function MyTradesTab({
   todayLiveLossUsd = 0,
   consecutiveReverts,
   cooldownStartedAt,
+  onNavigateWorkflowStep,
+  onOpenFullGuide,
 }: MyTradesTabProps) {
   const [viewMode, setViewMode] = useState<'today' | 'full_ledger'>('today');
   const [statusFilter, setStatusFilter] = useState<TradeStatusFilter>('all');
@@ -153,8 +159,8 @@ export function MyTradesTab({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
   const [clearing, setClearing] = useState<boolean>(false);
-  const [tradeMode, setTradeMode] = useState<'simulated' | 'live'>('simulated');
-  const [period, setPeriod] = useState<'first' | '24h' | '7d' | 'all'>('first');
+  const [tradeMode, setTradeMode] = useState<'all' | 'simulated' | 'live'>('all');
+  const [period, setPeriod] = useState<'first' | '24h' | '7d' | 'all'>('all');
 
   const evaluateLiveCircuitBreakers = useCallback((chainId: ChainKey): CircuitBreakerEvaluation => {
     const chain = chains.find((candidate) => candidate.chainId === chainId);
@@ -178,10 +184,31 @@ export function MyTradesTab({
     maxGasGwei,
   ]);
 
+  const scopedExecutions = useMemo(() => {
+    const now = Date.now();
+    const minTs =
+      period === '24h'
+        ? now - 24 * 60 * 60 * 1000
+        : period === '7d'
+          ? now - 7 * 24 * 60 * 60 * 1000
+          : 0;
+    return executions.filter((item) => {
+      const modeMatch =
+        tradeMode === 'all'
+          ? true
+          : tradeMode === 'live'
+            ? item.mode === 'onchain'
+            : item.mode !== 'onchain';
+      const ts = item.executedAt ?? item.createdAt;
+      const periodMatch = minTs === 0 || ts >= minTs;
+      return modeMatch && periodMatch;
+    });
+  }, [executions, tradeMode, period]);
+
   const todayKey = toLocalDateKey(Date.now());
 
   const todayStats = useMemo(() => {
-    const todayItems = executions
+    const todayItems = scopedExecutions
       .filter((item) => {
         const ts = item.executedAt ?? item.createdAt;
         return toLocalDateKey(ts) === todayKey;
@@ -209,10 +236,10 @@ export function MyTradesTab({
       totalPnlTodayUsd: Number(totalPnlTodayUsd.toFixed(2)),
       successRatePct,
     };
-  }, [executions, todayKey]);
+  }, [scopedExecutions, todayKey]);
 
   const allTimeStats = useMemo(() => {
-    const settled = executions.filter((item) => item.status !== 'waiting');
+    const settled = scopedExecutions.filter((item) => item.status !== 'waiting');
     const pnl = settled.reduce((sum, item) => sum + getExecutionNetPnlUsd(item), 0);
     const wins = settled.filter((item) => getExecutionNetPnlUsd(item) > 0).length;
     const gas = settled.reduce((sum, item) => sum + getExecutionGasCostUsd(item), 0);
@@ -223,7 +250,7 @@ export function MyTradesTab({
       gas,
       count: settled.length,
     };
-  }, [executions]);
+  }, [scopedExecutions]);
 
   const chartData = useMemo<TodayChartPoint[]>(() => {
     const settled = todayStats.todayItems.filter((i) => i.status !== 'waiting');
@@ -259,7 +286,7 @@ export function MyTradesTab({
   }, [todayStats.todayItems]);
 
   const filteredTrades = useMemo(() => {
-    return executions
+    return scopedExecutions
       .filter((item) => {
         const statusMatches =
           statusFilter === 'all' || getNormalizedStatus(item) === statusFilter;
@@ -269,7 +296,7 @@ export function MyTradesTab({
         return statusMatches && bottleneckMatches;
       })
       .sort((a, b) => (b.executedAt ?? b.createdAt) - (a.executedAt ?? a.createdAt));
-  }, [executions, statusFilter, bottleneckFilter]);
+  }, [scopedExecutions, statusFilter, bottleneckFilter]);
 
   const handleCopy = async (id: string, value: string) => {
     try {
@@ -297,6 +324,11 @@ export function MyTradesTab({
   if (viewMode === 'full_ledger') {
     return (
       <div className="space-y-4">
+        <TradeWorkflowPrompts
+          currentStep="execute"
+          onNavigateStep={onNavigateWorkflowStep}
+          onOpenFullGuide={onOpenFullGuide}
+        />
         <div className="flex items-center justify-between gap-3">
           <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800">
             <button
@@ -349,18 +381,42 @@ export function MyTradesTab({
 
   return (
     <div className="space-y-5">
+      <TradeWorkflowPrompts
+        currentStep="execute"
+        onNavigateStep={onNavigateWorkflowStep}
+        onOpenFullGuide={onOpenFullGuide}
+      />
       {/* Header + View Switcher + Clear History */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-lg font-semibold text-slate-100">My Trades</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-lg font-semibold text-slate-100">My Trades</h1>
+          <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-[#111724] border border-slate-200 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setViewMode('today')}
+              className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm cursor-pointer"
+            >
+              Summary
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('full_ledger')}
+              className="px-2.5 py-1 text-[11px] font-medium rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+            >
+              Full Ledger &amp; Heatmap
+            </button>
+          </div>
+        </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-md border border-slate-800 bg-[#0F1622] p-0.5 font-mono">
-            <button type="button" onClick={() => setTradeMode('simulated')} className={`px-2.5 py-1 text-[10px] rounded ${tradeMode === 'simulated' ? 'bg-amber-400 text-slate-950' : 'text-slate-400'}`}>Simulated</button>
-            <button type="button" onClick={() => setTradeMode('live')} className={`px-2.5 py-1 text-[10px] rounded ${tradeMode === 'live' ? 'bg-cyan-400 text-slate-950' : 'text-slate-400'}`}>Live</button>
+            <button type="button" onClick={() => setTradeMode('all')} className={`px-2 py-1 text-[10px] rounded cursor-pointer ${tradeMode === 'all' ? 'vektor-tricolor-pill border text-amber-200 font-semibold' : 'text-slate-400'}`}>All</button>
+            <button type="button" onClick={() => setTradeMode('simulated')} className={`px-2.5 py-1 text-[10px] rounded cursor-pointer ${tradeMode === 'simulated' ? 'bg-amber-400 text-slate-950 font-bold' : 'text-slate-400'}`}>Simulated</button>
+            <button type="button" onClick={() => setTradeMode('live')} className={`px-2.5 py-1 text-[10px] rounded cursor-pointer ${tradeMode === 'live' ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-400'}`}>Live</button>
           </div>
           <div className="inline-flex rounded-md border border-slate-800 bg-[#0F1622] p-0.5 font-mono">
-            {([['first', 'Since first trade'], ['24h', '24h'], ['7d', '7d'], ['all', 'All']] as const).map(([key, label]) => (
-              <button key={key} type="button" onClick={() => setPeriod(key)} className={`px-2 py-1 text-[10px] rounded ${period === key ? 'bg-slate-700 text-slate-100' : 'text-slate-500'}`}>{label}</button>
+            {([['24h', '24h'], ['7d', '7d'], ['all', 'All']] as const).map(([key, label]) => (
+              <button key={key} type="button" onClick={() => setPeriod(key)} className={`px-2 py-1 text-[10px] rounded cursor-pointer ${period === key ? 'vektor-tricolor-pill border text-amber-200 font-semibold' : 'text-slate-500'}`}>{label}</button>
             ))}
           </div>
           {executions.length > 0 && (
@@ -411,7 +467,7 @@ export function MyTradesTab({
           return (
             <article key={String(card[0])} className="h-[82px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
               <div className="flex justify-between text-[10px] text-slate-400"><span>{card[0]}</span><span className="text-[9px] text-slate-600">{tradeMode === 'live' ? 'LIVE' : 'SIM'}</span></div>
-              <div className={`mt-2 text-lg font-bold tabular-nums ${pnlCard ? (positive ? 'text-cyan-300' : 'text-red-400') : 'text-slate-100'}`}>
+              <div className={`mt-2 text-lg font-bold tabular-nums ${pnlCard ? (positive ? 'text-emerald-300' : 'text-red-400') : 'text-slate-100'}`}>
                 {pnlCard ? `${positive ? '+' : '-'}$${Math.abs(value).toFixed(2)}` : `${value}%`}
               </div>
               <div className="mt-1 text-[9px] text-slate-500">{card[2]}</div>
@@ -508,21 +564,21 @@ export function MyTradesTab({
             {executions.slice(0, 14).map((item, index) => {
               const gas = getExecutionGasCostUsd(item);
               const height = Math.max(8, Math.min(78, gas * 12));
-              return <span key={item.id} title={`$${gas.toFixed(2)} gas`} className="flex-1 rounded-t bg-cyan-400/80" style={{ height }} />;
+              return <span key={item.id} title={`$${gas.toFixed(2)} gas`} className="flex-1 rounded-t bg-gradient-to-t from-red-400 via-amber-400 to-emerald-400 opacity-85" style={{ height }} />;
             })}
           </div>
         </div>
         <div className="h-[148px] rounded-md border border-slate-800 bg-[#0F1622] p-3">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
             <span>Win rate · rolling 10 trades</span>
-            <span className="font-mono text-cyan-300">{allTimeStats.winRate}%</span>
+            <span className="font-mono text-emerald-300">{allTimeStats.winRate}%</span>
           </div>
           <div className="mt-8 h-3 overflow-hidden rounded-full bg-slate-800">
-            <div className="h-full rounded-full bg-cyan-400" style={{ width: `${allTimeStats.winRate}%` }} />
+            <div className="h-full rounded-full bg-gradient-to-r from-red-500 via-amber-400 to-emerald-400" style={{ width: `${allTimeStats.winRate}%` }} />
           </div>
           <div className="mt-3 grid grid-cols-10 gap-1">
             {executions.slice(-10).map((item) => (
-              <span key={item.id} className={`h-7 rounded-sm ${getExecutionNetPnlUsd(item) >= 0 ? 'bg-cyan-400/70' : 'bg-red-400/70'}`} />
+              <span key={item.id} className={`h-7 rounded-sm ${getExecutionNetPnlUsd(item) >= 0 ? 'bg-emerald-400/75' : 'bg-red-400/75'}`} />
             ))}
           </div>
         </div>
@@ -532,7 +588,7 @@ export function MyTradesTab({
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <History className="w-4 h-4 text-sky-500" />
+            <History className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Trade History ({filteredTrades.length})
             </h2>
@@ -554,7 +610,7 @@ export function MyTradesTab({
                   onClick={() => setStatusFilter(key)}
                   className={`px-2.5 py-1 text-[10px] font-medium rounded-md transition-colors cursor-pointer ${
                     statusFilter === key
-                      ? 'bg-sky-600 text-white shadow-sm'
+                      ? 'vektor-tricolor-btn shadow-sm'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
@@ -593,7 +649,7 @@ export function MyTradesTab({
         {/* 4. EMPTY STATE */}
         {executions.length === 0 ? (
           <div className="px-6 py-16 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center mx-auto text-sky-500">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-400">
               <BarChart3 className="w-6 h-6" />
             </div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -605,7 +661,7 @@ export function MyTradesTab({
             <button
               type="button"
               onClick={onGoToFeed}
-              className="mt-2 inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-xl bg-gradient-to-r from-sky-600 to-violet-600 hover:from-sky-500 hover:to-violet-500 text-white shadow-md cursor-pointer"
+              className="mt-2 inline-flex items-center gap-1.5 px-4 py-2.5 text-xs rounded-xl vektor-tricolor-btn shadow-md cursor-pointer"
             >
               <span>Go to Arbitrage Feed</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -619,7 +675,7 @@ export function MyTradesTab({
             <button
               type="button"
               onClick={() => setStatusFilter('all')}
-              className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+              className="text-xs font-medium text-amber-500 dark:text-amber-300 hover:underline cursor-pointer"
             >
               Show all trades
             </button>
@@ -661,7 +717,7 @@ export function MyTradesTab({
                           onClick={() => setExpandedId(isExpanded ? null : item.id)}
                           className={`cursor-pointer transition-colors ${
                             isExpanded
-                              ? 'bg-sky-50/70 dark:bg-sky-950/20'
+                              ? 'bg-amber-50/70 dark:bg-amber-950/20'
                               : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                           }`}
                         >
@@ -679,7 +735,7 @@ export function MyTradesTab({
                                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
                                     : item.mode === 'queued'
                                       ? 'border-amber-500/40 bg-amber-500/10 text-amber-500'
-                                      : 'border-sky-500/40 bg-sky-500/10 text-sky-500'
+                                      : 'border-red-500/35 bg-amber-400/10 text-amber-400'
                                 }`}
                               >
                                 {item.mode === 'onchain'
@@ -742,12 +798,12 @@ export function MyTradesTab({
                               <div className="rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
                                 <div className="mb-2 flex items-center justify-between text-[10px] text-slate-500">
                                   <span>Execution trace</span>
-                                  <button type="button" onClick={() => onGoToFeed()} className="text-cyan-400 hover:underline">Replay in Fork Sim →</button>
+                                  <button type="button" onClick={() => onGoToFeed()} className="text-amber-300 hover:underline cursor-pointer">Replay in Fork Sim →</button>
                                 </div>
                                 <div className="grid grid-cols-6 gap-2 font-mono">
                                   {['Flash loan', 'Swap leg 1', 'Swap leg 2', 'Repay', 'Profit check', 'Transfer'].map((step, index) => (
                                     <div key={step} className="flex items-center gap-1.5">
-                                      <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full text-[9px] ${normStatus === 'failed' && index === 5 ? 'bg-red-400/20 text-red-300' : 'bg-cyan-400/15 text-cyan-300'}`}>{index + 1}</span>
+                                      <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full text-[9px] ${normStatus === 'failed' && index === 5 ? 'bg-red-400/20 text-red-300' : 'bg-emerald-400/15 text-emerald-300'}`}>{index + 1}</span>
                                       <span className="text-slate-300">{step}</span>
                                     </div>
                                   ))}
@@ -777,7 +833,7 @@ export function MyTradesTab({
                                       href={item.explorerUrl}
                                       target="_blank"
                                       rel="noreferrer"
-                                      className="inline-flex items-center gap-1 font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                                      className="inline-flex items-center gap-1 font-medium text-amber-500 dark:text-amber-300 hover:underline"
                                     >
                                       <span>Explorer</span>
                                       <ExternalLink className="w-3 h-3" />
@@ -801,7 +857,7 @@ export function MyTradesTab({
                                   <button
                                     type="button"
                                     onClick={() => void handleCopy(item.id, item.txHash!)}
-                                    className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 hover:underline shrink-0 cursor-pointer"
+                                    className="inline-flex items-center gap-1 text-amber-500 dark:text-amber-300 hover:underline shrink-0 cursor-pointer"
                                   >
                                     {copiedId === item.id ? (
                                       <Check className="w-3 h-3" />
@@ -897,7 +953,7 @@ export function MyTradesTab({
                       <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2 text-xs">
                         <p className="text-slate-600 dark:text-slate-300">{item.detail}</p>
                         <div className="rounded-md border border-slate-800 bg-[#0F1622] p-2">
-                          <button type="button" onClick={(event) => { event.stopPropagation(); onGoToFeed(); }} className="mb-2 text-cyan-400">Replay in Fork Sim →</button>
+                          <button type="button" onClick={(event) => { event.stopPropagation(); onGoToFeed(); }} className="mb-2 text-amber-300 cursor-pointer">Replay in Fork Sim →</button>
                           <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
                             {['Flash loan', 'Swap leg 1', 'Swap leg 2', 'Repay', 'Profit check', 'Transfer'].map((step, index) => (
                               <span key={step} className="text-slate-300">{index + 1}. {step}</span>
@@ -913,7 +969,7 @@ export function MyTradesTab({
                                 e.stopPropagation();
                                 void handleCopy(item.id, item.txHash!);
                               }}
-                              className="text-sky-500 font-sans font-medium shrink-0"
+                              className="text-amber-400 font-sans font-medium shrink-0 cursor-pointer"
                             >
                               {copiedId === item.id ? 'Copied' : 'Copy'}
                             </button>
@@ -925,7 +981,7 @@ export function MyTradesTab({
                             target="_blank"
                             rel="noreferrer"
                             onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 text-sky-500 font-medium"
+                            className="inline-flex items-center gap-1 text-amber-400 font-medium"
                           >
                             <span>View on Explorer</span>
                             <ExternalLink className="w-3 h-3" />

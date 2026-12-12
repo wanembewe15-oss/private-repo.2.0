@@ -28,6 +28,7 @@ import type {
   FlashLoanProviderKey,
   LivePreflightReport,
   MevProtectionMode,
+  PriorityBoostTier,
   SimulationResult,
 } from '../types/arbitrage.ts';
 import {
@@ -48,6 +49,22 @@ import {
   buildSimulationQuoteKey,
   buildUserSimulationParamKey,
 } from '../lib/executionReadiness.ts';
+import {
+  PRIORITY_BOOST_OPTIONS,
+  isL2PriorityBoostChain,
+  normalizePriorityBoost,
+} from '../lib/priorityBoost.ts';
+import {
+  CONFIRMATION_REQUIRED_SLIPPAGE_BPS,
+  DEFAULT_SLIPPAGE_BPS,
+  MAX_SLIPPAGE_BPS,
+  MIN_SLIPPAGE_BPS,
+  SLIPPAGE_PRESETS,
+  bpsToPercentString,
+  clampSlippageBps,
+  evaluateSlippageToleranceRisk,
+  percentToBps,
+} from '../lib/slippage.ts';
 import { executionService } from '../lib/ExecutionService.ts';
 
 interface PreTradeSimulatorProps {
@@ -68,6 +85,10 @@ interface PreTradeSimulatorProps {
   customPrivateRpcUrl?: string;
   onChangeCustomPrivateRpcUrl?: (url: string) => void;
   mevProtectionDefault?: MevProtectionMode;
+  priorityBoostDefault?: PriorityBoostTier;
+  onChangePriorityBoost?: (boost: PriorityBoostTier) => void;
+  slippageBpsDefault?: number;
+  onChangeSlippageBpsDefault?: (bps: number) => void;
   emergencyPaused?: boolean;
   maxGasGwei?: number | null;
   dailyLossLimitUsd?: number | null;
@@ -94,6 +115,10 @@ export function PreTradeSimulator({
   customPrivateRpcUrl = '',
   onChangeCustomPrivateRpcUrl,
   mevProtectionDefault = 'flashbots_fast',
+  priorityBoostDefault = 1,
+  onChangePriorityBoost,
+  slippageBpsDefault = DEFAULT_SLIPPAGE_BPS,
+  onChangeSlippageBpsDefault,
   emergencyPaused = false,
   maxGasGwei = null,
   dailyLossLimitUsd = null,
@@ -103,14 +128,26 @@ export function PreTradeSimulator({
   authReady = true,
   onRequestAuth,
 }: PreTradeSimulatorProps) {
+  const initialSlippageBps = clampSlippageBps(slippageBpsDefault, DEFAULT_SLIPPAGE_BPS);
   const [borrowUsd, setBorrowUsd] = useState<number>(opportunity.optimalBorrowUsd);
   const [flashLoanProvider, setFlashLoanProvider] = useState<FlashLoanProviderKey>(
     opportunity.flashLoanProvider
   );
-  const [slippageBps, setSlippageBps] = useState<number>(50); // Default 0.5%
+  const [slippageBps, setSlippageBps] = useState<number>(initialSlippageBps);
+  const [slippagePctDraft, setSlippagePctDraft] = useState<string>(
+    bpsToPercentString(initialSlippageBps)
+  );
+  const [customSlippageOpen, setCustomSlippageOpen] = useState<boolean>(
+    !SLIPPAGE_PRESETS.some((p) => p.bps === initialSlippageBps)
+  );
+  const [highSlippageConfirmed, setHighSlippageConfirmed] = useState<boolean>(false);
   const [mevProtection, setMevProtection] = useState<MevProtectionMode>(
     opportunity.chainId === 'ethereum' ? mevProtectionDefault : 'mev_blocker'
   );
+  const [priorityBoost, setPriorityBoost] = useState<PriorityBoostTier>(() =>
+    normalizePriorityBoost(priorityBoostDefault)
+  );
+  const [minProfitUsd, setMinProfitUsd] = useState<number>(0);
   const [gasMultiplier, setGasMultiplier] = useState<number>(1.15);
   const [manualBuyCalldata, setManualBuyCalldata] = useState<string>('');
   const [manualSellCalldata, setManualSellCalldata] = useState<string>('');
@@ -193,9 +230,30 @@ export function PreTradeSimulator({
     setReceipt(null);
     setFlashbotsTxStatus(null);
     setFlashbotsRpcNote(null);
+    setHighSlippageConfirmed(false);
     setAutoArmSniper(false);
     armedTriggeredRef.current = false;
   }, [opportunity.id, mevProtectionDefault]);
+
+  useEffect(() => {
+    setPriorityBoost(normalizePriorityBoost(priorityBoostDefault));
+  }, [priorityBoostDefault]);
+
+  const applySlippageBps = useCallback(
+    (nextBps: number, keepCustomOpen = false) => {
+      const safe = clampSlippageBps(nextBps, DEFAULT_SLIPPAGE_BPS);
+      setSlippageBps(safe);
+      setSlippagePctDraft(bpsToPercentString(safe));
+      if (!keepCustomOpen && SLIPPAGE_PRESETS.some((p) => p.bps === safe)) {
+        setCustomSlippageOpen(false);
+      }
+      if (safe <= CONFIRMATION_REQUIRED_SLIPPAGE_BPS) {
+        setHighSlippageConfirmed(false);
+      }
+      onChangeSlippageBpsDefault?.(safe);
+    },
+    [onChangeSlippageBpsDefault]
+  );
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -221,6 +279,8 @@ export function PreTradeSimulator({
         slippageBps,
         mevProtection,
         gasMultiplier,
+        priorityBoost,
+        maxGasGwei,
         executorAddress,
         executionMode,
         liveExecutionEnabled,
@@ -237,6 +297,8 @@ export function PreTradeSimulator({
       slippageBps,
       mevProtection,
       gasMultiplier,
+      priorityBoost,
+      maxGasGwei,
       executorAddress,
       executionMode,
       liveExecutionEnabled,
@@ -254,6 +316,8 @@ export function PreTradeSimulator({
         slippageBps,
         mevProtection,
         gasMultiplier,
+        priorityBoost,
+        maxGasGwei,
         executorAddress,
         executionMode,
         liveExecutionEnabled,
@@ -279,6 +343,7 @@ export function PreTradeSimulator({
         borrowUsd: simulation?.borrowUsd ?? borrowUsd,
         slippageBps,
         maxGasGwei,
+        priorityBoost,
         dailyLossLimitUsd,
         todayLiveLossUsd,
         emergencyPaused,
@@ -295,6 +360,7 @@ export function PreTradeSimulator({
       borrowUsd,
       slippageBps,
       maxGasGwei,
+      priorityBoost,
       dailyLossLimitUsd,
       todayLiveLossUsd,
       emergencyPaused,
@@ -436,6 +502,9 @@ export function PreTradeSimulator({
             slippageBps,
             mevProtection,
             gasMultiplier,
+            priorityBoost,
+            maxGasGwei,
+            minProfitUsd,
             executorAddress,
             executionMode: executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
             ...(manualBuyCalldata.trim() ? { buyCalldata: manualBuyCalldata.trim() } : {}),
@@ -479,6 +548,9 @@ export function PreTradeSimulator({
       slippageBps,
       mevProtection,
       gasMultiplier,
+      priorityBoost,
+      maxGasGwei,
+      minProfitUsd,
       executorAddress,
       executionMode,
       liveExecutionEnabled,
@@ -565,8 +637,11 @@ export function PreTradeSimulator({
           dexFeeUsd: simulation.dexFeeUsd,
           flashLoanFeeUsd: simulation.flashLoanFeeUsd,
           slippageBps,
+          mevProtection,
           mevBribeUsd: simulation.mevBribeUsd,
           maxGasGwei,
+          priorityBoost,
+          minProfitUsd,
           dailyLossLimitUsd,
           todayLiveLossUsd,
           emergencyPaused,
@@ -600,10 +675,13 @@ export function PreTradeSimulator({
   }, [
     effectiveLiveMode,
     simulation,
-    isAuthenticated,
-    wallet.address,
+    borrowUsd,
+    flashLoanProvider,
     slippageBps,
+    mevProtection,
     maxGasGwei,
+    priorityBoost,
+    minProfitUsd,
     dailyLossLimitUsd,
     todayLiveLossUsd,
     emergencyPaused,
@@ -720,7 +798,44 @@ export function PreTradeSimulator({
     currentSimUserKey,
   ]);
 
-  const canBroadcastLive = readiness.canBroadcastLive;
+  const netProfitUsd = simulation?.netProfitUsd ?? opportunity.netProfitUsd;
+  const slippageRisk = useMemo(
+    () =>
+      evaluateSlippageToleranceRisk({
+        slippageBps,
+        priceImpactBps: simulation?.priceImpactBps ?? 0,
+        grossSpreadBps: simulation?.grossSpreadBps ?? opportunity.grossSpreadBps,
+        borrowUsd,
+        netProfitUsd,
+        slippageImpactUsd: simulation?.slippageImpactUsd ?? 0,
+        mevProtection,
+        chainId: opportunity.chainId,
+      }),
+    [
+      slippageBps,
+      simulation?.priceImpactBps,
+      simulation?.grossSpreadBps,
+      simulation?.slippageImpactUsd,
+      opportunity.grossSpreadBps,
+      opportunity.chainId,
+      borrowUsd,
+      netProfitUsd,
+      mevProtection,
+    ]
+  );
+
+  const highSlippageGateBlocked =
+    readiness.effectiveLiveMode && slippageRisk.requiresExplicitConfirm && !highSlippageConfirmed;
+
+  const liveBlockersWithSlippage = useMemo(() => {
+    if (!highSlippageGateBlocked) return liveBlockers;
+    return [
+      ...liveBlockers,
+      `Confirm elevated max slippage (${bpsToPercentString(slippageBps)}%) to protect against sandwich front-running before live broadcast.`,
+    ];
+  }, [liveBlockers, highSlippageGateBlocked, slippageBps]);
+
+  const canBroadcastLive = readiness.canBroadcastLive && !highSlippageGateBlocked;
 
   const handleCopyText = async (text: string, which: 'calldata' | 'txhash') => {
     try {
@@ -746,7 +861,7 @@ export function PreTradeSimulator({
 
     // Strict isolation: Live Mode NEVER silently falls back to paper_dry_run
     if (!dryRunOnly) {
-      if (liveBlockers.length > 0 || !preflight?.ready) {
+      if (liveBlockersWithSlippage.length > 0 || !preflight?.ready) {
         setReceipt({
           mode: 'onchain',
           txHash: '',
@@ -754,7 +869,7 @@ export function PreTradeSimulator({
           blockNumber: preflight?.blockNumber ?? liveBlockHeight ?? null,
           status: 'failed',
           detail:
-            liveBlockers[0] ||
+            liveBlockersWithSlippage[0] ||
             'Live Mode blocked by pre-flight safety gates. Resolve failing checks before broadcasting.',
           timestamp: Date.now(),
         });
@@ -794,6 +909,8 @@ export function PreTradeSimulator({
         maxQuoteAgeMs: 15_000,
         emergencyPaused,
         maxGasGwei,
+        priorityBoost,
+        minProfitUsd,
         dailyLossLimitUsd,
         todayLiveLossUsd,
         grossSpreadUsd: simulation.grossSpreadUsd,
@@ -978,7 +1095,6 @@ export function PreTradeSimulator({
   };
 
   // Live values falling back to opportunity before first /api/simulate completes
-  const netProfitUsd = simulation?.netProfitUsd ?? opportunity.netProfitUsd;
   const expectedGrossUsd =
     simulation?.grossSpreadUsd ?? (opportunity.optimalBorrowUsd * opportunity.grossSpreadBps) / 10_000;
   const estGasCostUsd = simulation?.gasCostUsd ?? opportunity.estGasUsd;
@@ -1138,7 +1254,7 @@ export function PreTradeSimulator({
                     netProfitUsd > 1
                       ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                       : netProfitUsd >= 0
-                        ? 'border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                        ? 'border-amber-400/40 bg-amber-500/10 text-amber-600 dark:text-amber-300'
                         : 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
                   }`}
                 >
@@ -1176,7 +1292,7 @@ export function PreTradeSimulator({
             <div className="space-y-2">
               {/* Step 1 */}
               <div className="flex items-center gap-2.5 text-xs">
-                <span className="w-5 h-5 rounded-full bg-violet-500/15 border border-violet-500/40 text-violet-600 dark:text-violet-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                <span className="w-5 h-5 rounded-full bg-red-500/15 border border-red-500/40 text-red-600 dark:text-red-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
                   1
                 </span>
                 <span className="text-slate-600 dark:text-slate-300 font-medium">
@@ -1191,7 +1307,7 @@ export function PreTradeSimulator({
 
               {/* Step 2 */}
               <div className="flex items-center gap-2.5 text-xs">
-                <span className="w-5 h-5 rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-600 dark:text-sky-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                <span className="w-5 h-5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-600 dark:text-amber-300 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
                   2
                 </span>
                 <DexIcon dexName={opportunity.buyDex} size="xs" />
@@ -1206,7 +1322,7 @@ export function PreTradeSimulator({
 
               {/* Step 3 */}
               <div className="flex items-center gap-2.5 text-xs">
-                <span className="w-5 h-5 rounded-full bg-sky-500/15 border border-sky-500/40 text-sky-600 dark:text-sky-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                <span className="w-5 h-5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-600 dark:text-amber-300 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
                   3
                 </span>
                 <DexIcon dexName={opportunity.sellDex} size="xs" />
@@ -1250,7 +1366,7 @@ export function PreTradeSimulator({
                 step={1000}
                 value={borrowUsd}
                 onChange={(e) => setBorrowUsd(Number(e.target.value))}
-                className="w-full accent-sky-500 cursor-pointer h-1.5"
+                className="w-full accent-amber-400 cursor-pointer h-1.5"
               />
 
               <div className="flex items-center justify-between gap-2 pt-1">
@@ -1267,24 +1383,233 @@ export function PreTradeSimulator({
                 </span>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Slippage</span>
-                <div className="inline-flex items-center gap-1">
-                  {[25, 50, 100].map((bps) => (
-                    <button
-                      key={bps}
-                      type="button"
-                      onClick={() => setSlippageBps(bps)}
-                      className={`px-1.5 py-0.5 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
-                        slippageBps === bps
-                          ? 'bg-sky-600 text-white border-sky-500'
-                          : 'bg-white dark:bg-[#0B0F17] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+              <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-600 dark:text-slate-300 font-medium">
+                    Max Slippage Tolerance
+                  </span>
+                  <div className="inline-flex items-center gap-1.5 font-mono tabular-nums text-[11px]">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {bpsToPercentString(slippageBps)}%
+                    </span>
+                    <span className="text-slate-400">({slippageBps} bps)</span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] rounded border ${
+                        slippageRisk.frontRunRisk === 'critical' ||
+                        slippageRisk.volatilityRevertRisk === 'high'
+                          ? 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+                          : slippageRisk.warnings.length > 0
+                            ? 'border-amber-400/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                       }`}
                     >
-                      {(bps / 100).toFixed(bps === 25 ? 2 : 1)}%
-                    </button>
-                  ))}
+                      {slippageRisk.badgeLabel}
+                    </span>
+                  </div>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-1">
+                  {SLIPPAGE_PRESETS.map((preset) => {
+                    const active = !customSlippageOpen && slippageBps === preset.bps;
+                    return (
+                      <button
+                        key={preset.bps}
+                        type="button"
+                        title={preset.description}
+                        onClick={() => applySlippageBps(preset.bps, false)}
+                        className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded border cursor-pointer transition-colors ${
+                          active
+                            ? 'vektor-tricolor-btn border-amber-400'
+                            : 'bg-white dark:bg-[#0B0F17] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-400/60'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setCustomSlippageOpen((v) => !v)}
+                    className={`px-2 py-1 text-[11px] font-medium rounded border cursor-pointer transition-colors ${
+                      customSlippageOpen || !SLIPPAGE_PRESETS.some((p) => p.bps === slippageBps)
+                        ? 'border-amber-400/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        : 'bg-white dark:bg-[#0B0F17] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Custom
+                  </button>
+                </div>
+
+                {(customSlippageOpen || !SLIPPAGE_PRESETS.some((p) => p.bps === slippageBps)) && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F17] px-2.5 py-1.5">
+                    <label
+                      htmlFor="sim-slippage-pct-custom"
+                      className="text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap"
+                    >
+                      Custom (%)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="sim-slippage-pct-custom"
+                        aria-label="Custom Max Slippage Percent"
+                        type="number"
+                        min={0.01}
+                        max={5}
+                        step={0.05}
+                        value={slippagePctDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setSlippagePctDraft(raw);
+                          const num = Number(raw);
+                          if (raw.trim() !== '' && Number.isFinite(num) && num >= 0.01) {
+                            const nextBps = percentToBps(num, slippageBps);
+                            setSlippageBps(nextBps);
+                            if (nextBps <= CONFIRMATION_REQUIRED_SLIPPAGE_BPS) {
+                              setHighSlippageConfirmed(false);
+                            }
+                            onChangeSlippageBpsDefault?.(nextBps);
+                          }
+                        }}
+                        onBlur={() => applySlippageBps(percentToBps(slippagePctDraft, slippageBps), true)}
+                        className="w-20 px-2 py-0.5 text-right text-[11px] font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111724] text-slate-900 dark:text-slate-100"
+                      />
+                      <span className="text-[10px] font-mono text-slate-400 whitespace-nowrap">
+                        % · {MIN_SLIPPAGE_BPS}–{MAX_SLIPPAGE_BPS} bps
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Max Slippage Buffer · Worst-Case Net</span>
+                  <span className="font-mono tabular-nums">
+                    <span className="text-amber-600 dark:text-amber-400">
+                      -${slippageRisk.slippageBufferUsd.toFixed(2)}
+                    </span>
+                    {' · '}
+                    <span
+                      className={
+                        (slippageRisk.worstCaseNetProfitUsd ?? netProfitUsd) >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-red-500 font-semibold'
+                      }
+                    >
+                      {(slippageRisk.worstCaseNetProfitUsd ?? netProfitUsd) >= 0 ? '+' : '-'}$
+                      {Math.abs(slippageRisk.worstCaseNetProfitUsd ?? netProfitUsd).toFixed(2)}
+                    </span>
+                  </span>
+                </div>
+
+                {simulation?.quoteData && (
+                  <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2">
+                    <span>Protected Min Out</span>
+                    <span className="truncate">
+                      Leg 1 {Number(simulation.quoteData.minQuoteOut).toFixed(4)} {opportunity.quoteSymbol}
+                      {' · '}
+                      Leg 2 {Number(simulation.quoteData.minBaseBack).toFixed(4)} {opportunity.baseSymbol}
+                    </span>
+                  </div>
+                )}
+
+                {slippageRisk.warnings.length > 0 && (
+                  <div
+                    role="alert"
+                    className={`rounded-lg border px-2.5 py-2 text-[11px] space-y-1.5 ${
+                      slippageRisk.warnings.some((w) => w.severity === 'critical')
+                        ? 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                        : 'border-amber-400/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    <div className="flex items-start gap-1.5 leading-snug">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{slippageRisk.warnings[0].message}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {mevProtection === 'public_mempool' && slippageRisk.frontRunRisk !== 'low' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMevProtection(
+                              opportunity.chainId === 'ethereum' ? 'flashbots_fast' : 'mev_blocker'
+                            )
+                          }
+                          className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold text-[10px] cursor-pointer"
+                        >
+                          Switch to Private MEV RPC
+                        </button>
+                      )}
+                      {slippageBps !== slippageRisk.recommendedBps && (
+                        <button
+                          type="button"
+                          onClick={() => applySlippageBps(slippageRisk.recommendedBps, false)}
+                          className="px-2 py-0.5 rounded border border-amber-400/40 bg-amber-500/15 text-amber-800 dark:text-amber-200 font-semibold text-[10px] cursor-pointer"
+                        >
+                          Apply Safe {bpsToPercentString(slippageRisk.recommendedBps)}% ({slippageRisk.recommendedBps} bps)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {readiness.effectiveLiveMode && slippageRisk.requiresExplicitConfirm && (
+                  <label className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-2 text-[11px] text-red-700 dark:text-red-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={highSlippageConfirmed}
+                      onChange={(e) => setHighSlippageConfirmed(e.target.checked)}
+                      className="mt-0.5 accent-red-500 cursor-pointer"
+                    />
+                    <span>
+                      Confirm elevated slippage tolerance ({bpsToPercentString(slippageBps)}%) for live on-chain routing.
+                    </span>
+                  </label>
+                )}
+              </div>
+
+              {isL2PriorityBoostChain(opportunity.chainIdNum) && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    L2 Priority Boost
+                    {simulation?.priorityBoostCapReason && simulation.priorityBoostCapReason !== 'none' ? (
+                      <span className="ml-1 text-[10px] text-amber-500 font-mono">
+                        ({simulation.priorityBoostCapReason === 'min_profit_floor' ? 'profit-capped' : 'gas-capped'})
+                      </span>
+                    ) : null}
+                  </span>
+                  <div className="inline-flex items-center gap-1">
+                    {PRIORITY_BOOST_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          setPriorityBoost(opt.value);
+                          onChangePriorityBoost?.(opt.value);
+                        }}
+                        title={opt.label}
+                        className={`px-1.5 py-0.5 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
+                          priorityBoost === opt.value
+                            ? 'bg-emerald-600 text-white border-emerald-500'
+                            : 'bg-white dark:bg-[#0B0F17] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Min Profit Floor ($)</span>
+                <input
+                  aria-label="Min Profit Floor USD"
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  value={minProfitUsd}
+                  onChange={(e) => setMinProfitUsd(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-20 px-2 py-0.5 text-right text-[11px] font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100"
+                />
               </div>
             </div>
 
@@ -1311,7 +1636,7 @@ export function PreTradeSimulator({
                 Live Status
               </span>
               {readiness.trackerStage === 'executing' || readiness.trackerStage === 'simulating' ? (
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
                   <Loader2 className="w-3 h-3 animate-spin" />
                   <span>{execBusy ? 'Executing...' : 'Simulating...'}</span>
                 </span>
@@ -1360,7 +1685,7 @@ export function PreTradeSimulator({
                         : isDone
                           ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                           : isSpinning
-                            ? 'border-sky-500/50 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                            ? 'border-amber-400/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
                             : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B0F17] text-slate-500 dark:text-slate-400'
                     }`}
                   >
@@ -1388,7 +1713,7 @@ export function PreTradeSimulator({
                   <button
                     type="button"
                     onClick={onRequestAuth}
-                    className="px-2.5 py-1 rounded bg-sky-600 text-white text-[11px] font-semibold hover:bg-sky-500 shrink-0 cursor-pointer"
+                    className="px-2.5 py-1 rounded vektor-tricolor-btn text-[11px] shrink-0 cursor-pointer"
                   >
                     Sign In
                   </button>
@@ -1409,7 +1734,7 @@ export function PreTradeSimulator({
               >
                 <div className="flex items-center justify-between gap-2 font-semibold">
                   <span className="inline-flex items-center gap-1.5">
-                    {liveBlockers.length > 0 ? (
+                    {liveBlockersWithSlippage.length > 0 ? (
                       <AlertOctagon className="w-3.5 h-3.5 text-red-500 shrink-0" />
                     ) : preflightLoading ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -1417,7 +1742,7 @@ export function PreTradeSimulator({
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     )}
                     <span>
-                      {liveBlockers.length > 0
+                      {liveBlockersWithSlippage.length > 0
                         ? 'Live Mode Blocked — Safety Gate Failed'
                         : preflightLoading
                           ? 'Running Live On-Chain Pre-Flight Checks...'
@@ -1433,9 +1758,9 @@ export function PreTradeSimulator({
                   )}
                 </div>
 
-                {liveBlockers.length > 0 && (
+                {liveBlockersWithSlippage.length > 0 && (
                   <ul className="space-y-1 text-[11px] list-disc list-inside">
-                    {liveBlockers.slice(0, 4).map((reason, idx) => (
+                    {liveBlockersWithSlippage.slice(0, 4).map((reason, idx) => (
                       <li key={idx}>{reason}</li>
                     ))}
                   </ul>
@@ -1493,7 +1818,7 @@ export function PreTradeSimulator({
                     type="checkbox"
                     checked={autoRevalidate}
                     onChange={(e) => setAutoRevalidate(e.target.checked)}
-                    className="rounded border-slate-300 dark:border-slate-700 accent-sky-500"
+                    className="rounded border-slate-300 dark:border-slate-700 accent-amber-400"
                   />
                   <span>Auto-revalidate fresh block (8s)</span>
                 </label>
@@ -1566,7 +1891,7 @@ export function PreTradeSimulator({
                         type="button"
                         disabled={addingFlashbotsRpc || !wallet.hasInjectedProvider}
                         onClick={() => void handleAddFlashbotsWalletRpc()}
-                        className="text-sky-600 dark:text-sky-400 font-medium hover:underline disabled:opacity-50 shrink-0 cursor-pointer"
+                        className="text-amber-600 dark:text-amber-400 font-medium hover:underline disabled:opacity-50 shrink-0 cursor-pointer"
                       >
                         {addingFlashbotsRpc ? 'Adding...' : 'Add RPC to Wallet'}
                       </button>
@@ -1632,7 +1957,7 @@ export function PreTradeSimulator({
                   ? 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
                   : receipt.mode === 'onchain'
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                    : 'border-amber-400/40 bg-amber-500/10 text-amber-800 dark:text-amber-300'
               }`}
             >
               <div className="flex items-center justify-between gap-2 font-semibold">
@@ -1655,7 +1980,7 @@ export function PreTradeSimulator({
                     className={`px-1.5 py-0.5 text-[10px] font-mono rounded border ${
                       receipt.mode === 'onchain'
                         ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
-                        : 'border-sky-500/40 bg-sky-500/15 text-sky-400'
+                        : 'border-amber-400/40 bg-amber-500/15 text-amber-400'
                     }`}
                   >
                     {receipt.mode === 'onchain' ? 'LIVE ON-CHAIN' : 'SIM DRY-RUN'}
@@ -1802,10 +2127,14 @@ export function PreTradeSimulator({
                     <input
                       id="sim-slippage-bps"
                       type="number"
-                      min={1}
-                      max={500}
+                      min={MIN_SLIPPAGE_BPS}
+                      max={MAX_SLIPPAGE_BPS}
                       value={slippageBps}
-                      onChange={(e) => setSlippageBps(Math.max(1, Number(e.target.value)))}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw.trim() === '') return;
+                        applySlippageBps(Number(raw), true);
+                      }}
                       className="w-full px-2 py-1.5 text-xs font-mono rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                     />
                   </div>
@@ -1845,7 +2174,7 @@ export function PreTradeSimulator({
                       <button
                         type="button"
                         onClick={() => setShowLegCalldata((v) => !v)}
-                        className="font-sans text-sky-600 dark:text-sky-400 hover:underline pt-1 cursor-pointer"
+                        className="font-sans text-amber-600 dark:text-amber-400 hover:underline pt-1 cursor-pointer"
                       >
                         {showLegCalldata ? 'Hide manual leg calldata' : 'Override leg calldata'}
                       </button>
@@ -1899,7 +2228,7 @@ export function PreTradeSimulator({
                           <button
                             type="button"
                             onClick={onOpenExecutorSetup}
-                            className="text-sky-600 dark:text-sky-400 font-medium hover:underline shrink-0 cursor-pointer"
+                            className="text-amber-600 dark:text-amber-400 font-medium hover:underline shrink-0 cursor-pointer"
                           >
                             Setup Executor
                           </button>
@@ -1911,7 +2240,7 @@ export function PreTradeSimulator({
                       <button
                         type="button"
                         onClick={() => void handleCopyText(simulation.calldataHex, 'calldata')}
-                        className="inline-flex items-center gap-1 text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
                       >
                         {copiedCalldata ? (
                           <Check className="w-3 h-3" />
@@ -1953,7 +2282,7 @@ export function PreTradeSimulator({
                   onClick={() => onChangeExecutionMode('simulation')}
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
                     executionMode === 'simulation' || !liveExecutionEnabled
-                      ? 'bg-sky-600 text-white'
+                      ? 'vektor-tricolor-btn'
                       : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
@@ -1992,9 +2321,9 @@ export function PreTradeSimulator({
               className="flex-1 min-h-[44px] px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
             >
               {simLoading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
               ) : (
-                <FlaskConical className="w-3.5 h-3.5 text-sky-500" />
+                <FlaskConical className="w-3.5 h-3.5 text-amber-400" />
               )}
               <span>{simLoading ? 'Refreshing...' : 'Re-Simulate'}</span>
             </button>
@@ -2005,15 +2334,15 @@ export function PreTradeSimulator({
                 type="button"
                 disabled={!canBroadcastLive}
                 title={
-                  liveBlockers.length > 0
-                    ? liveBlockers[0]
+                  liveBlockersWithSlippage.length > 0
+                    ? liveBlockersWithSlippage[0]
                     : readiness.disabledReason ?? 'Sign and broadcast real on-chain transaction'
                 }
                 onClick={() => void handleRunTransaction(false)}
-                className={`flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl text-white shadow-lg transition-all whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
+                className={`flex-[1.5] min-h-[44px] px-4 py-2 text-xs rounded-xl transition-all whitespace-nowrap inline-flex items-center justify-center gap-1.5 ${
                   canBroadcastLive
-                    ? 'bg-gradient-to-r from-emerald-600 via-teal-600 to-sky-600 hover:from-emerald-500 hover:via-teal-500 hover:to-sky-500 shadow-emerald-600/25 cursor-pointer'
-                    : 'bg-slate-700/80 text-slate-300 opacity-70 cursor-not-allowed'
+                    ? 'vektor-tricolor-btn cursor-pointer'
+                    : 'bg-slate-700/80 text-slate-300 font-bold opacity-70 cursor-not-allowed'
                 }`}
               >
                 {execBusy ? (
@@ -2049,7 +2378,7 @@ export function PreTradeSimulator({
                 disabled={!readiness.canExecuteDryRun || opportunity.dataSource === 'demo'}
                 title={readiness.disabledReason ?? 'Execute simulated paper dry-run'}
                 onClick={() => void handleRunTransaction(true)}
-                className="flex-[1.5] min-h-[44px] px-4 py-2 text-xs font-bold rounded-xl bg-gradient-to-r from-sky-600 via-indigo-600 to-violet-600 hover:from-sky-500 hover:via-indigo-500 hover:to-violet-500 text-white shadow-lg shadow-indigo-600/25 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
+                className="flex-[1.5] min-h-[44px] px-4 py-2 text-xs rounded-xl vektor-tricolor-btn disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
               >
                 {execBusy ? (
                   <>
@@ -2076,7 +2405,7 @@ export function PreTradeSimulator({
               type="button"
               disabled={!simulation || execBusy || opportunity.dataSource === 'demo'}
               onClick={handleQueueContract}
-              className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline disabled:opacity-50 cursor-pointer"
+              className="text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline disabled:opacity-50 cursor-pointer"
             >
               {queuedFeedback ? 'Added to Queue' : 'Save to Queue'}
             </button>

@@ -7,8 +7,16 @@
 }
 
 @layer base {
+  :root {
+    accent-color: #facc15;
+  }
+
   html {
     font-family: var(--font-sans);
+  }
+
+  *:focus-visible {
+    outline-color: rgba(250, 204, 21, 0.75);
   }
 
   .tabular-nums {
@@ -74,40 +82,86 @@
   scrollbar-width: none;
 }
 
-/* GenZ cyber-aurora canvas + precision grid + interactive card polish */
+@keyframes vektor-aurora-drift {
+  0%, 100% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+  }
+  33% {
+    transform: translate3d(2%, -1.5%, 0) scale(1.03);
+  }
+  66% {
+    transform: translate3d(-1.5%, 1.5%, 0) scale(1.015);
+  }
+}
+
+/* Lively Red / Green / Yellow aurora canvas + precision grid + interactive card polish */
 .vektor-aurora-bg {
   position: absolute;
-  inset: -12%;
+  inset: -14%;
   background:
-    radial-gradient(48% 42% at 14% 12%, rgba(56, 189, 248, 0.22), transparent 72%),
-    radial-gradient(44% 38% at 86% 10%, rgba(168, 85, 247, 0.18), transparent 70%),
-    radial-gradient(42% 38% at 54% 88%, rgba(16, 185, 129, 0.14), transparent 74%),
-    linear-gradient(180deg, #f5f7ff 0%, #f8fafc 48%, #f1f5f9 100%);
-  filter: saturate(1.12);
+    radial-gradient(46% 42% at 12% 14%, rgba(239, 68, 68, 0.20), transparent 68%),
+    radial-gradient(44% 40% at 50% 8%, rgba(250, 204, 21, 0.22), transparent 66%),
+    radial-gradient(46% 42% at 88% 18%, rgba(16, 185, 129, 0.22), transparent 68%),
+    radial-gradient(42% 38% at 22% 86%, rgba(245, 158, 11, 0.14), transparent 72%),
+    radial-gradient(46% 40% at 80% 84%, rgba(34, 197, 94, 0.16), transparent 74%),
+    linear-gradient(180deg, #f8fafc 0%, #f1f5f9 55%, #eef2f7 100%);
+  filter: saturate(1.18);
+  animation: vektor-aurora-drift 22s ease-in-out infinite;
 }
 
 .dark .vektor-aurora-bg {
   background:
-    radial-gradient(50% 42% at 15% 10%, rgba(34, 211, 238, 0.16), transparent 72%),
-    radial-gradient(44% 38% at 85% 14%, rgba(168, 85, 247, 0.18), transparent 70%),
-    radial-gradient(40% 34% at 52% 92%, rgba(52, 211, 153, 0.11), transparent 75%),
-    linear-gradient(180deg, #060810 0%, #090d16 55%, #070a12 100%);
+    radial-gradient(46% 40% at 10% 12%, rgba(239, 68, 68, 0.24), transparent 66%),
+    radial-gradient(42% 36% at 52% 6%, rgba(250, 204, 21, 0.18), transparent 64%),
+    radial-gradient(46% 42% at 90% 14%, rgba(16, 185, 129, 0.24), transparent 68%),
+    radial-gradient(38% 34% at 18% 86%, rgba(220, 38, 38, 0.14), transparent 72%),
+    radial-gradient(42% 38% at 54% 90%, rgba(234, 179, 8, 0.13), transparent 72%),
+    radial-gradient(44% 38% at 86% 86%, rgba(34, 197, 94, 0.17), transparent 74%),
+    linear-gradient(180deg, #060911 0%, #090d16 52%, #070b13 100%);
+  filter: saturate(1.22);
 }
 
 .vektor-tech-grid {
   position: absolute;
   inset: 0;
   background-image:
-    linear-gradient(to right, rgba(15, 23, 42, 0.04) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(15, 23, 42, 0.04) 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: radial-gradient(ellipse 85% 75% at 50% 20%, #000 35%, transparent 100%);
+    linear-gradient(to right, rgba(239, 68, 68, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(16, 185, 129, 0.05) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: radial-gradient(ellipse 90% 82% at 50% 25%, #000 40%, transparent 100%);
 }
 
 .dark .vektor-tech-grid {
   background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.055) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.055) 1px, transparent 1px);
+    linear-gradient(to right, rgba(250, 204, 21, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(16, 185, 129, 0.06) 1px, transparent 1px);
+}
+
+.vektor-tricolor-bar {
+  background: linear-gradient(90deg, #ef4444 0%, #facc15 50%, #10b981 100%);
+}
+
+.vektor-tricolor-btn {
+  background: linear-gradient(96deg, #ef4444 0%, #facc15 50%, #10b981 100%);
+  color: #090d16;
+  font-weight: 700;
+  box-shadow:
+    0 4px 16px -4px rgba(250, 204, 21, 0.35),
+    0 0 0 1px rgba(250, 204, 21, 0.32);
+  transition: filter 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+
+.vektor-tricolor-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow:
+    0 6px 20px -4px rgba(16, 185, 129, 0.42),
+    -3px 0 14px -4px rgba(239, 68, 68, 0.36),
+    0 0 0 1px rgba(250, 204, 21, 0.5);
+}
+
+.vektor-tricolor-pill {
+  background: linear-gradient(95deg, rgba(239, 68, 68, 0.16) 0%, rgba(250, 204, 21, 0.2) 50%, rgba(16, 185, 129, 0.16) 100%);
+  border-color: rgba(250, 204, 21, 0.55);
 }
 
 .vektor-card-interactive {
@@ -119,13 +173,18 @@
 
 .vektor-card-interactive:hover {
   transform: translateY(-2px);
-  border-color: rgba(56, 189, 248, 0.45);
-  box-shadow: 0 10px 26px -14px rgba(14, 165, 233, 0.35), 0 0 0 1px rgba(168, 85, 247, 0.14);
+  border-color: rgba(250, 204, 21, 0.45);
+  box-shadow:
+    0 12px 26px -14px rgba(16, 185, 129, 0.32),
+    0 0 0 1px rgba(239, 68, 68, 0.16);
 }
 
 .dark .vektor-card-interactive:hover {
-  border-color: rgba(56, 189, 248, 0.42);
-  box-shadow: 0 12px 28px -12px rgba(34, 211, 238, 0.28), 0 0 0 1px rgba(168, 85, 247, 0.22);
+  border-color: rgba(250, 204, 21, 0.42);
+  box-shadow:
+    0 14px 30px -12px rgba(16, 185, 129, 0.24),
+    -4px 0 18px -10px rgba(239, 68, 68, 0.25),
+    0 0 0 1px rgba(250, 204, 21, 0.22);
 }
 
 .vektor-card-interactive:active {

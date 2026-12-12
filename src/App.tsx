@@ -35,11 +35,16 @@ import type {
   EnvExecutorAddressWarning,
   EnvRpcWarning,
   MevProtectionMode,
+  PriorityBoostTier,
   ProfitAlertConfig,
   ProfitAlertEvent,
   RealtimeWalletBalance,
-  ScanAuditLog,
 } from './types/arbitrage.ts';
+import {
+  PRIORITY_BOOST_OPTIONS,
+  normalizePriorityBoost,
+} from './lib/priorityBoost.ts';
+import type { TradeWorkflowStepId } from './lib/workflowPrompts.ts';
 import { ethers } from 'ethers';
 import { isZeroOrBurnAddress } from './lib/addressValidation.ts';
 import { readApiJson } from './lib/apiResponse.ts';
@@ -83,11 +88,13 @@ import {
 import {
   deleteUserExecutionRecord,
   ensureUserDocuments,
+  isFirestoreWritesPaused,
   loadUserExecutions,
   loadUserPreferences,
+  onFirestoreQuotaExceeded,
+  retryFirestoreSync,
   saveUserExecutionRecord,
   saveUserPreferences,
-  saveUserScanAudit,
 } from './lib/firestoreStore.ts';
 import {
   authFetch,
@@ -136,9 +143,11 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [authPromptOpen, setAuthPromptOpen] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [firestoreQuotaBanner, setFirestoreQuotaBanner] = useState<boolean>(() =>
+    isFirestoreWritesPaused()
+  );
   const prefsHydratedRef = useRef<boolean>(false);
-  const lastAuditAtRef = useRef<number>(0);
-  const auditSeqRef = useRef<number>(0);
+  const lastSavedPrefsJsonRef = useRef<string | null>(null);
   const inFlightMarketFetchRef = useRef<boolean>(false);
 
   const [customPrivateRpcUrls, setCustomPrivateRpcUrls] = useState<Partial<Record<ChainKey, string>>>(() => {
@@ -185,6 +194,15 @@ export default function App() {
       // ignore
     }
     return null;
+  });
+  const [priorityBoost, setPriorityBoost] = useState<PriorityBoostTier>(() => {
+    try {
+      const saved = window.localStorage.getItem('vektor:priority_boost_v1');
+      if (saved) return normalizePriorityBoost(saved);
+    } catch {
+      // ignore
+    }
+    return 1;
   });
   const [dailyLossLimitUsd, setDailyLossLimitUsd] = useState<number | null>(() => {
     try {
@@ -246,6 +264,14 @@ export default function App() {
       // ignore
     }
   }, [maxGasGwei]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('vektor:priority_boost_v1', String(priorityBoost));
+    } catch {
+      // ignore
+    }
+  }, [priorityBoost]);
 
   useEffect(() => {
     try {
@@ -603,15 +629,15 @@ export default function App() {
     }
   }, []);
 
-  const fetchExecutions = useCallback(async () => {
+  const fetchExecutions = useCallback(async (): Promise<DryRunLedgerSummary | null> => {
     if (!auth.currentUser) {
       setExecutions([]);
-      return;
+      return null;
     }
     setExecutionsLoading(true);
     try {
       const res = await authFetch('/api/executions');
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const json = await readApiJson<{
         executions?: ContractExecutionRecord[];
         dryRunLedger?: DryRunLedgerSummary;
@@ -627,10 +653,14 @@ export default function App() {
         return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt);
       });
       if (json.dryRunLedger) {
-        setDryRunLedger(json.dryRunLedger as DryRunLedgerSummary);
+        const ledger = json.dryRunLedger as DryRunLedgerSummary;
+        setDryRunLedger(ledger);
+        return ledger;
       }
+      return null;
     } catch {
       // ignore transient error
+      return null;
     } finally {
       setExecutionsLoading(false);
     }
@@ -729,24 +759,6 @@ export default function App() {
     void fetchExecutions();
   }, [executions, fetchExecutions]);
 
-  const handleAuditScanSummary = useCallback(
-    (audit: Omit<ScanAuditLog, 'id'>) => {
-      if (!authUser || !authUser.emailVerified) return;
-      const now = Date.now();
-      if (now - lastAuditAtRef.current < 60_000 && audit.filteredBlockAgeCount === 0) {
-        return;
-      }
-      lastAuditAtRef.current = now;
-      auditSeqRef.current += 1;
-      const record: ScanAuditLog = {
-        ...audit,
-        id: `scan_${now}_${auditSeqRef.current}`,
-      };
-      void saveUserScanAudit(authUser.uid, record).catch(() => undefined);
-    },
-    [authUser]
-  );
-
   const handleGoogleSignIn = useCallback(async () => {
     setAuthBusy(true);
     setAuthError(null);
@@ -771,6 +783,12 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    return onFirestoreQuotaExceeded((paused) => {
+      setFirestoreQuotaBanner(paused);
+    });
+  }, []);
+
   // Firebase Auth listener + initial Firestore connection probe & per-user hydration
   useEffect(() => {
     void testFirestoreConnection();
@@ -779,13 +797,40 @@ export default function App() {
       setAuthReady(true);
       if (!user) {
         prefsHydratedRef.current = false;
+        lastSavedPrefsJsonRef.current = null;
         setExecutions([]);
         return;
       }
       try {
-        await ensureUserDocuments(user);
-        const prefs = await loadUserPreferences(user.uid);
+        const [prefs, storedExecs, serverLedger] = await Promise.all([
+          loadUserPreferences(user.uid).catch(() => null),
+          loadUserExecutions(user.uid).catch(() => []),
+          fetchExecutions().catch(() => null),
+        ]);
+
+        const resolvedStartingBalance =
+          serverLedger?.startingBalanceUsd ?? dryRunLedger.startingBalanceUsd;
+        const resolvedResetAt = serverLedger?.resetAt ?? dryRunLedger.resetAt;
+
         if (prefs) {
+          const nextSim =
+            Object.keys(prefs.simExecutorAddresses).length > 0
+              ? prefs.simExecutorAddresses
+              : simExecutorAddresses;
+          const nextLive =
+            Object.keys(prefs.liveExecutorAddresses).length > 0
+              ? prefs.liveExecutorAddresses
+              : liveExecutorAddresses;
+          const nextCustomRpc = prefs.customPrivateRpcUrls ?? {};
+          const nextMev = prefs.mevProtectionDefault ?? 'flashbots_fast';
+          const nextPaused = Boolean(prefs.emergencyPaused);
+          const nextMaxGas = prefs.maxGasGwei ?? null;
+          const nextLossLimit = prefs.dailyLossLimitUsd ?? null;
+          const nextGasUnits = prefs.gasUnits ?? 340000;
+          const nextGasThresholds = prefs.gasThresholds ?? {};
+          const nextProfitAlerts = sanitizeProfitAlertConfig(prefs.profitAlertConfig);
+          const nextBlockAgeSeen = Boolean(prefs.blockAgeFeatureSeen);
+
           setExecutionMode(prefs.executionMode);
           if (Object.keys(prefs.simExecutorAddresses).length > 0) {
             setSimExecutorAddresses(prefs.simExecutorAddresses);
@@ -793,22 +838,58 @@ export default function App() {
           if (Object.keys(prefs.liveExecutorAddresses).length > 0) {
             setLiveExecutorAddresses(prefs.liveExecutorAddresses);
           }
-          setCustomPrivateRpcUrls(prefs.customPrivateRpcUrls ?? {});
-          setMevProtectionDefault(prefs.mevProtectionDefault ?? 'flashbots_fast');
-          setEmergencyPaused(Boolean(prefs.emergencyPaused));
-          setMaxGasGwei(prefs.maxGasGwei ?? null);
-          setDailyLossLimitUsd(prefs.dailyLossLimitUsd ?? null);
-          setGasUnits(prefs.gasUnits ?? 340000);
-          setGasThresholds(prefs.gasThresholds ?? {});
-          setProfitAlertConfig(sanitizeProfitAlertConfig(prefs.profitAlertConfig));
-          setBlockAgeFeatureSeen(Boolean(prefs.blockAgeFeatureSeen));
+          setCustomPrivateRpcUrls(nextCustomRpc);
+          setMevProtectionDefault(nextMev);
+          setEmergencyPaused(nextPaused);
+          setMaxGasGwei(nextMaxGas);
+          setDailyLossLimitUsd(nextLossLimit);
+          setGasUnits(nextGasUnits);
+          setGasThresholds(nextGasThresholds);
+          setProfitAlertConfig(nextProfitAlerts);
+          setBlockAgeFeatureSeen(nextBlockAgeSeen);
+
+          lastSavedPrefsJsonRef.current = JSON.stringify({
+            executionMode: prefs.executionMode,
+            simExecutorAddresses: nextSim,
+            liveExecutorAddresses: nextLive,
+            customPrivateRpcUrls: nextCustomRpc,
+            mevProtectionDefault: nextMev,
+            emergencyPaused: nextPaused,
+            maxGasGwei: nextMaxGas,
+            dailyLossLimitUsd: nextLossLimit,
+            gasUnits: nextGasUnits,
+            gasThresholds: nextGasThresholds,
+            profitAlertConfig: nextProfitAlerts,
+            blockAgeFeatureSeen: nextBlockAgeSeen,
+            dryRunStartingBalanceUsd: resolvedStartingBalance,
+            dryRunResetAt: resolvedResetAt,
+          });
+        } else {
+          // Seed with initial client defaults so login does not fire unprompted default writes
+          lastSavedPrefsJsonRef.current = JSON.stringify({
+            executionMode,
+            simExecutorAddresses,
+            liveExecutorAddresses,
+            customPrivateRpcUrls,
+            mevProtectionDefault,
+            emergencyPaused,
+            maxGasGwei,
+            dailyLossLimitUsd,
+            gasUnits,
+            gasThresholds,
+            profitAlertConfig,
+            blockAgeFeatureSeen,
+            dryRunStartingBalanceUsd: resolvedStartingBalance,
+            dryRunResetAt: resolvedResetAt,
+          });
         }
         prefsHydratedRef.current = true;
-        const storedExecs = await loadUserExecutions(user.uid);
         if (storedExecs.length > 0) {
           setExecutions(storedExecs);
         }
-        await fetchExecutions();
+        if (!isFirestoreWritesPaused()) {
+          void ensureUserDocuments(user).catch(() => undefined);
+        }
       } catch (err) {
         console.error('Auth hydration error:', err);
         prefsHydratedRef.current = true;
@@ -817,27 +898,36 @@ export default function App() {
     return () => unsub();
   }, [fetchExecutions]);
 
-  // Debounced sync of user preferences & safety settings to Firestore (never storing raw keys)
+  // Debounced sync of user preferences & safety settings to Firestore (skipping no-op writes)
   useEffect(() => {
-    if (!authUser || !prefsHydratedRef.current) return;
+    if (!authUser || !prefsHydratedRef.current || isFirestoreWritesPaused()) return;
+    const payload = {
+      executionMode,
+      simExecutorAddresses,
+      liveExecutorAddresses,
+      customPrivateRpcUrls,
+      mevProtectionDefault,
+      emergencyPaused,
+      maxGasGwei,
+      dailyLossLimitUsd,
+      gasUnits,
+      gasThresholds,
+      profitAlertConfig,
+      blockAgeFeatureSeen,
+      dryRunStartingBalanceUsd: dryRunLedger.startingBalanceUsd,
+      dryRunResetAt: dryRunLedger.resetAt,
+    };
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSavedPrefsJsonRef.current) return;
+
     const timer = window.setTimeout(() => {
-      void saveUserPreferences(authUser.uid, {
-        executionMode,
-        simExecutorAddresses,
-        liveExecutorAddresses,
-        customPrivateRpcUrls,
-        mevProtectionDefault,
-        emergencyPaused,
-        maxGasGwei,
-        dailyLossLimitUsd,
-        gasUnits,
-        gasThresholds,
-        profitAlertConfig,
-        blockAgeFeatureSeen,
-        dryRunStartingBalanceUsd: dryRunLedger.startingBalanceUsd,
-        dryRunResetAt: dryRunLedger.resetAt,
-      }).catch(() => undefined);
-    }, 600);
+      if (isFirestoreWritesPaused()) return;
+      void saveUserPreferences(authUser.uid, payload)
+        .then(() => {
+          lastSavedPrefsJsonRef.current = serialized;
+        })
+        .catch(() => undefined);
+    }, 1500);
     return () => window.clearTimeout(timer);
   }, [
     authUser,
@@ -1431,26 +1521,84 @@ export default function App() {
     mevProtectionDefault
   );
 
+  const handleNavigateWorkflowStep = useCallback((step: TradeWorkflowStepId) => {
+    if (step === 'spot') {
+      setActiveTab('opportunities');
+      setOppSubTab('feed');
+    } else if (step === 'fork_sim') {
+      setActiveTab('fork_sim');
+    } else if (step === 'execute') {
+      setActiveTab('opportunities');
+      setOppSubTab('executions');
+    } else if (step === 'withdraw') {
+      setActiveTab('wallet');
+    }
+  }, []);
+
+  const handleOpenTradePlaybook = useCallback(() => {
+    setActiveTab('tests_manual');
+  }, []);
+
   return (
-    <div className="relative min-h-screen flex flex-col bg-[#090D16] text-slate-900 dark:text-slate-100">
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+    <div className="relative min-h-screen flex flex-col text-slate-900 dark:text-slate-100">
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
         <div className="vektor-aurora-bg" />
         <div className="vektor-tech-grid" />
       </div>
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white/80 dark:bg-[#090D16]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
+      <header className="sticky top-0 z-30 bg-white/80 dark:bg-[#090D16]/88 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className="h-[2px] w-full vektor-tricolor-bar opacity-85" />
         <div className="max-w-[1440px] mx-auto px-4 h-12 flex items-center justify-between gap-5 font-mono">
-          {/* Brand */}
+          {/* Brand with 3D Isometric Extruded Prism V Logo */}
           <button
             type="button"
             onClick={() => {
               setActiveTab('opportunities');
               setOppSubTab('feed');
             }}
-            className="flex items-center gap-2 text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            className="group flex items-center gap-2.5 text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <span className="grid h-5 w-5 place-items-center rounded-sm bg-cyan-400 text-[11px] font-black text-slate-950">V</span>
-            <span>Vektor</span>
+            <span className="relative flex h-7 w-7 items-center justify-center transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:scale-105">
+              <svg
+                viewBox="0 0 36 36"
+                className="h-7 w-7 drop-shadow-[0_4px_10px_rgba(250,204,21,0.32)]"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="vektorTopFace" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#ef4444" />
+                    <stop offset="50%" stopColor="#facc15" />
+                    <stop offset="100%" stopColor="#10b981" />
+                  </linearGradient>
+                  <linearGradient id="vektorLeftExtrude" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#b91c1c" />
+                    <stop offset="100%" stopColor="#7f1d1d" />
+                  </linearGradient>
+                  <linearGradient id="vektorRightExtrude" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#047857" />
+                    <stop offset="100%" stopColor="#064e3b" />
+                  </linearGradient>
+                  <linearGradient id="vektorPrismFace" x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stopColor="#1e293b" />
+                    <stop offset="100%" stopColor="#090d16" />
+                  </linearGradient>
+                </defs>
+                {/* 3D Isometric Cube / Shield Base */}
+                <polygon points="18,2 33,10 18,18 3,10" fill="url(#vektorTopFace)" opacity="0.95" />
+                <polygon points="3,10 18,18 18,34 3,26" fill="url(#vektorLeftExtrude)" />
+                <polygon points="33,10 18,18 18,34 33,26" fill="url(#vektorRightExtrude)" />
+                {/* Inset dark beveled face */}
+                <polygon points="18,5 30,11.5 30,24.5 18,31 6,24.5 6,11.5" fill="url(#vektorPrismFace)" stroke="rgba(255,255,255,0.22)" strokeWidth="0.7" />
+                {/* Extruded 3D V Wedge */}
+                <polygon points="10.5,11.5 14.2,11.5 18,22.2 21.8,11.5 25.5,11.5 19.6,27 16.4,27" fill="#0f172a" transform="translate(1.1,1.4)" opacity="0.85" />
+                <polygon points="10.5,11.5 14.2,11.5 18,22.2 21.8,11.5 25.5,11.5 19.6,27 16.4,27" fill="url(#vektorTopFace)" />
+                {/* Specular highlight ridge */}
+                <polyline points="10.8,11.8 14,11.8 18,22.5 22,11.8 25.2,11.8" fill="none" stroke="rgba(255,255,255,0.75)" strokeWidth="0.85" strokeLinecap="round" />
+              </svg>
+            </span>
+            <span className="bg-gradient-to-r from-red-400 via-amber-300 to-emerald-400 bg-clip-text text-transparent font-extrabold tracking-tight">
+              Vektor
+            </span>
           </button>
 
           {/* Zone 2: 5 concise single-line text nav links */}
@@ -1463,7 +1611,7 @@ export default function App() {
               }}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'opportunities' && oppSubTab === 'feed'
-                  ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                  ? 'border-amber-400 text-slate-900 dark:text-slate-100'
                   : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
@@ -1477,7 +1625,7 @@ export default function App() {
               }}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'opportunities' && oppSubTab === 'executions'
-                  ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                  ? 'border-emerald-400 text-slate-900 dark:text-slate-100'
                   : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
@@ -1497,7 +1645,7 @@ export default function App() {
                 onClick={() => setActiveTab(key)}
                 className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   activeTab === key
-                    ? 'border-sky-500 text-slate-900 dark:text-slate-100'
+                    ? 'border-amber-400 text-slate-900 dark:text-slate-100'
                     : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
@@ -1508,26 +1656,50 @@ export default function App() {
 
           {/* Compact status controls */}
           <div className="flex items-center gap-1.5 shrink-0 text-[10px]">
-            <span className="rounded px-2 py-1 bg-amber-400 text-slate-950 font-bold">SIMULATION</span>
-            <span className="hidden xl:inline rounded border border-slate-800 bg-[#0F1622] px-2 py-1 text-slate-300">
+            <button
+              type="button"
+              onClick={() =>
+                handleChangeExecutionMode(modeResolution.mode === 'live' ? 'simulation' : 'live')
+              }
+              title={
+                modeResolution.mode === 'live'
+                  ? 'Live execution mode active — click to switch back to Simulation'
+                  : liveExecutionEnabled
+                    ? 'Simulation mode active — click to switch to Live Mode'
+                    : 'Simulation mode active (Server LIVE_EXECUTION_ENABLED=false — click to open executor settings)'
+              }
+              className={`rounded px-2 py-1 font-bold cursor-pointer transition-colors ${
+                effectiveLiveMode
+                  ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                  : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+              }`}
+            >
+              {effectiveLiveMode ? 'LIVE' : 'SIMULATION'}
+            </button>
+            <button
+              type="button"
+              onClick={() => openExecutorSetup(executorStatus.chainId)}
+              title="Open Executor Contract & Chain Configuration"
+              className="hidden xl:inline rounded border border-slate-800 bg-[#0F1622] px-2 py-1 text-slate-300 hover:border-amber-400/50 cursor-pointer"
+            >
               Executor · #{liveChainBlocks.ethereum?.toLocaleString() ?? '247078392'}
-            </span>
+            </button>
             <button
               type="button"
               onClick={() => setMevProtectionDefault((mode) => mode === 'public_mempool' ? 'flashbots_fast' : 'public_mempool')}
               title={`${activeMevRoute.providerLabel}${activeMevRoute.warning ? ` · ${activeMevRoute.warning}` : ` · ${activeMevRoute.endpointUrl}`}`}
               aria-label={`MEV Shield ${activeMevRoute.protected ? 'protected' : 'unprotected'}: ${activeMevRoute.providerLabel}. Click to toggle default protection.`}
               aria-pressed={activeMevRoute.protected}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-bold ${activeMevRoute.protected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}`}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-bold cursor-pointer ${activeMevRoute.protected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}`}
             >
               <ShieldCheck className="h-3 w-3" />
               <span>MEV Shield</span>
               <span className="hidden 2xl:inline font-normal">{activeMevRoute.providerLabel}</span>
             </button>
-            <button type="button" onClick={() => setEmergencyPaused((value) => !value)} className={`rounded border px-2 py-1 font-bold ${emergencyPaused ? 'border-red-500 bg-red-600 text-white' : 'border-slate-800 bg-[#0F1622] text-slate-200 hover:border-red-500/60'}`}>
-              Kill switch
+            <button type="button" onClick={() => setEmergencyPaused((value) => !value)} className={`rounded border px-2 py-1 font-bold cursor-pointer ${emergencyPaused ? 'border-red-500 bg-red-600 text-white' : 'border-slate-800 bg-[#0F1622] text-slate-200 hover:border-red-500/60'}`}>
+              {emergencyPaused ? 'Paused' : 'Kill switch'}
             </button>
-            <button type="button" onClick={() => setActiveTab('wallet')} className={`rounded border px-2 py-1 text-slate-200 ${activeTab === 'wallet' ? 'border-cyan-400/60 bg-cyan-400/10' : 'border-slate-800 bg-[#0F1622] hover:border-cyan-400/60'}`}>
+            <button type="button" onClick={() => setActiveTab('wallet')} className={`rounded border px-2 py-1 text-slate-200 cursor-pointer ${activeTab === 'wallet' ? 'border-emerald-400/60 bg-emerald-400/10' : 'border-slate-800 bg-[#0F1622] hover:border-amber-400/60'}`}>
               <span className="font-mono tabular-nums">
                 {wallet.connected
                   ? `${truncatedAddress ?? '0x2aaF…7fB4'} · ${(liveBalance?.activeChain?.nativeBalance ?? Number(wallet.balanceNative ?? 0)).toFixed(4)} ETH`
@@ -1540,7 +1712,7 @@ export default function App() {
                 onClick={() => setAuthPromptOpen(true)}
                 className="inline-flex items-center gap-1.5 rounded border border-slate-800 bg-[#111724] px-2 py-1 text-slate-200 hover:bg-slate-800"
               >
-                <LogIn className="h-3.5 w-3.5 text-cyan-400" />
+                <LogIn className="h-3.5 w-3.5 text-amber-400" />
                 <span>Sign In</span>
               </button>
             )}
@@ -1554,7 +1726,7 @@ export default function App() {
                     className="h-5 w-5 shrink-0 rounded-full object-cover"
                   />
                 ) : (
-                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-slate-700 text-[9px] font-bold text-cyan-300">
+                  <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-gradient-to-br from-red-500/80 via-amber-400/80 to-emerald-500/80 text-[9px] font-bold text-slate-950">
                     {(authUser.displayName || authUser.email || 'U')
                       .split(/[\s@._-]+/)
                       .filter(Boolean)
@@ -1586,7 +1758,51 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 pb-24 md:pb-4">
+      <main className="relative z-10 flex-1 max-w-[1440px] w-full mx-auto px-3 pb-24 md:pb-4">
+        {firestoreQuotaBanner && (
+          <div
+            role="status"
+            className="mt-2.5 flex items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+              <span>
+                Firestore daily write quota exceeded; cloud sync is paused until daily limits reset at midnight Pacific. Local preferences and simulations remain active.{' '}
+                <a
+                  href="https://console.firebase.google.com/project/mineral-doodad-m1w5c/firestore/databases/ai-studio-privaterepo20-e235b056-8d03-44dd-97a9-7c3245cca5a1/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline font-semibold"
+                >
+                  View database quota
+                </a>
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void retryFirestoreSync().then(() => {
+                    if (authUser) {
+                      void ensureUserDocuments(authUser).catch(() => undefined);
+                    }
+                  });
+                }}
+                className="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 font-medium cursor-pointer"
+              >
+                Retry sync
+              </button>
+              <button
+                type="button"
+                onClick={() => setFirestoreQuotaBanner(false)}
+                className="p-1 rounded hover:bg-amber-500/20 cursor-pointer"
+                aria-label="Dismiss quota notice"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
         {/* Workspace Utility Row */}
         <div className={`${(activeTab === 'opportunities' && oppSubTab === 'feed') || activeTab === 'wallet' ? 'hidden' : 'flex'} flex-wrap items-center justify-between gap-3 py-3 border-b border-slate-200/80 dark:border-slate-800/80`}>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
@@ -1690,7 +1906,7 @@ export default function App() {
             {(privateRpcCount > 0 || wsStreamsActive > 0) && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
                   {privateRpcCount > 0 ? `${privateRpcCount} Private RPC` : ''}
                   {privateRpcCount > 0 && wsStreamsActive > 0 ? ' · ' : ''}
                   {wsStreamsActive > 0 ? `${wsStreamsActive} WS Feed` : ''}
@@ -1753,6 +1969,23 @@ export default function App() {
             </div>
 
             <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-[11px]">
+              <span className="text-slate-500 dark:text-slate-400">L2 Priority:</span>
+              <select
+                aria-label="L2 Priority Boost Global"
+                title="Configurable L2 Priority Fee Boost (Base 8453 & Arbitrum 42161) enforcing maxGasGwei and minProfitUsd"
+                value={priorityBoost}
+                onChange={(e) => setPriorityBoost(normalizePriorityBoost(e.target.value))}
+                className="bg-transparent font-mono font-semibold text-amber-500 dark:text-amber-300 focus:outline-none cursor-pointer"
+              >
+                {PRIORITY_BOOST_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value} className="bg-white dark:bg-[#111724]">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111724] text-[11px]">
               <span className="text-slate-500 dark:text-slate-400">Loss Cap:</span>
               <span className="text-slate-400 font-mono">$</span>
               <input
@@ -1789,7 +2022,7 @@ export default function App() {
                 title="Simulation Mode: paper dry-runs and read-only eth_call only (no real funds spent)"
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
                   modeResolution.mode === 'simulation'
-                    ? 'bg-sky-600 text-white shadow-sm'
+                    ? 'vektor-tricolor-btn shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
@@ -1970,7 +2203,7 @@ export default function App() {
                     key={c.chainId}
                     className={`rounded-md border px-3 py-2 text-xs ${
                       isActive
-                        ? 'border-sky-500/50 bg-sky-500/5'
+                        ? 'vektor-tricolor-pill border-amber-400/60'
                         : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17]'
                     }`}
                   >
@@ -2056,6 +2289,8 @@ export default function App() {
               onChangeExecutionMode={handleChangeExecutionMode}
               maxGasGwei={maxGasGwei}
               onChangeMaxGas={setMaxGasGwei}
+              priorityBoost={priorityBoost}
+              onChangePriorityBoost={setPriorityBoost}
               dailyLossLimitUsd={dailyLossLimitUsd}
               onChangeLossLimit={setDailyLossLimitUsd}
               lastUpdated={lastUpdated}
@@ -2072,6 +2307,8 @@ export default function App() {
               todayLiveLossUsd={todayLiveLossUsd}
               consecutiveReverts={consecutiveLiveReverts.count}
               cooldownStartedAt={consecutiveLiveReverts.cooldownStartedAt}
+              onNavigateWorkflowStep={handleNavigateWorkflowStep}
+              onOpenFullGuide={handleOpenTradePlaybook}
               onSimulate={(opportunity, optimalLoanUsd) => {
                 setSelectedOpportunityId(opportunity.id);
                 const baseAsset = opportunity.baseSymbol.trim();
@@ -2131,7 +2368,9 @@ export default function App() {
             executionMode={modeResolution.mode}
             onChangeExecutionMode={handleChangeExecutionMode}
             onConnectWallet={handleWalletClick}
-            onRefresh={fetchExecutions}
+            onRefresh={async () => {
+              await fetchExecutions();
+            }}
             onCreateExecution={handleCreateExecution}
             onUpdateExecution={handleUpdateExecution}
             onDeleteExecution={handleDeleteExecution}
@@ -2152,6 +2391,8 @@ export default function App() {
             todayLiveLossUsd={todayLiveLossUsd}
             consecutiveReverts={consecutiveLiveReverts.count}
             cooldownStartedAt={consecutiveLiveReverts.cooldownStartedAt}
+            onNavigateWorkflowStep={handleNavigateWorkflowStep}
+            onOpenFullGuide={handleOpenTradePlaybook}
           />
         )}
 
@@ -2190,6 +2431,8 @@ export default function App() {
             mevProtectionDefault={mevProtectionDefault}
             isAuthenticated={Boolean(authUser)}
             onRequestAuth={() => setAuthPromptOpen(true)}
+            onNavigateWorkflowStep={handleNavigateWorkflowStep}
+            onOpenFullGuide={handleOpenTradePlaybook}
           />
         )}
 
@@ -2246,13 +2489,19 @@ export default function App() {
               void disconnectActiveWallet();
               handleWalletDisconnected();
             }}
-            onConnect={() => setWalletModalOpen(true)}
-          />
-        )}
+              onConnect={() => setWalletModalOpen(true)}
+              onManageExecutors={(chainId) => openExecutorSetup(chainId)}
+              onNavigateWorkflowStep={handleNavigateWorkflowStep}
+              onOpenFullGuide={handleOpenTradePlaybook}
+            />
+          )}
 
-        {activeTab === 'tests_manual' && (
-          <ContractTestsAndManual onRequestAuth={() => setAuthPromptOpen(true)} />
-        )}
+          {activeTab === 'tests_manual' && (
+            <ContractTestsAndManual
+              onRequestAuth={() => setAuthPromptOpen(true)}
+              onNavigateWorkflowStep={handleNavigateWorkflowStep}
+            />
+          )}
       </main>
 
       {/* Mobile Bottom Navigation Bar (< md) */}
@@ -2268,7 +2517,7 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
             activeTab === 'opportunities' && oppSubTab === 'feed'
-              ? 'text-sky-600 dark:text-sky-400'
+              ? 'text-amber-500 dark:text-amber-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
@@ -2284,7 +2533,7 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
             activeTab === 'opportunities' && oppSubTab === 'executions'
-              ? 'text-sky-600 dark:text-sky-400'
+              ? 'text-emerald-600 dark:text-emerald-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
@@ -2300,7 +2549,7 @@ export default function App() {
           }}
           className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
             activeTab === 'opportunities' && oppSubTab === 'telemetry'
-              ? 'text-sky-600 dark:text-sky-400'
+              ? 'text-red-500 dark:text-red-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
@@ -2313,7 +2562,7 @@ export default function App() {
           onClick={() => setActiveTab('wallet')}
           className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
             activeTab === 'wallet'
-              ? 'text-sky-600 dark:text-sky-400'
+              ? 'text-emerald-600 dark:text-emerald-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
@@ -2326,7 +2575,7 @@ export default function App() {
           onClick={() => openExecutorSetup(executorStatus.chainId)}
           className={`flex flex-col items-center justify-center h-full text-[10px] font-medium cursor-pointer ${
             activeTab === 'backtester' && btSubTab === 'import'
-              ? 'text-sky-600 dark:text-sky-400'
+              ? 'text-amber-500 dark:text-amber-400'
               : 'text-slate-500 dark:text-slate-400'
           }`}
         >
@@ -2360,7 +2609,7 @@ export default function App() {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <ShieldCheck className="w-5 h-5 text-sky-500 shrink-0" />
+                <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0" />
                 <div>
                   <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                     Sign In to Vektor
@@ -2394,7 +2643,7 @@ export default function App() {
               type="button"
               disabled={authBusy}
               onClick={() => void handleGoogleSignIn()}
-              className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              className="w-full py-2.5 px-4 rounded-xl vektor-tricolor-btn text-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               <LogIn className="w-4 h-4" />
               <span>{authBusy ? 'Signing in...' : 'Continue with Google'}</span>

@@ -1,22 +1,36 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowRight,
   BookOpen,
   Check,
   CheckCircle2,
   Copy,
   Download,
   Play,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
 import type { ContractTestSuiteResult } from '../types/arbitrage.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
+import {
+  FULL_TRADE_LIFECYCLE_PROMPT,
+  TRADE_WORKFLOW_PROMPTS,
+  type TradeWorkflowStepId,
+} from '../lib/workflowPrompts.ts';
 
-export function ContractTestsAndManual({ onRequestAuth }: { onRequestAuth?: () => void }) {
+export function ContractTestsAndManual({
+  onRequestAuth,
+  onNavigateWorkflowStep,
+}: {
+  onRequestAuth?: () => void;
+  onNavigateWorkflowStep?: (step: TradeWorkflowStepId) => void;
+}) {
   const [suite, setSuite] = useState<ContractTestSuiteResult | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedSol, setCopiedSol] = useState<boolean>(false);
+  const [copiedPromptId, setCopiedPromptId] = useState<string | null>(null);
 
   const loadTests = async (forceRun = false) => {
     setLoading(true);
@@ -61,6 +75,16 @@ export function ContractTestsAndManual({ onRequestAuth }: { onRequestAuth?: () =
     URL.revokeObjectURL(url);
   };
 
+  const handleCopyPromptBlock = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPromptId(id);
+      window.setTimeout(() => setCopiedPromptId(null), 1600);
+    } catch {
+      // ignore clipboard blocked in sandbox
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -77,7 +101,7 @@ export function ContractTestsAndManual({ onRequestAuth }: { onRequestAuth?: () =
           type="button"
           onClick={() => loadTests(true)}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap self-start"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs rounded-md vektor-tricolor-btn disabled:opacity-50 cursor-pointer whitespace-nowrap self-start"
         >
           <Play className="w-3.5 h-3.5" />
           <span>{loading ? 'Running Suite...' : 'Re-Run Contract Tests'}</span>
@@ -179,7 +203,7 @@ export function ContractTestsAndManual({ onRequestAuth }: { onRequestAuth?: () =
       {/* Stage 4 Operator Manual */}
       <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-6">
         <div className="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <BookOpen className="w-5 h-5 text-sky-500" />
+          <BookOpen className="w-5 h-5 text-amber-400" />
           <div>
             <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Stage 4 Operator Manual — Pre-Flight Verification &amp; Execution Protocol
@@ -236,6 +260,70 @@ export function ContractTestsAndManual({ onRequestAuth }: { onRequestAuth?: () =
               Use <strong>Backtester</strong> to stress-test your gas ceiling (Gwei), slippage cap (bps), and latency assumptions across 7–90 day historical volatility windows, and re-run <code>npx tsx --test tests/flashArbitrage.test.ts</code> whenever modifying executor calldata or revert decoders.
             </p>
           </div>
+        </div>
+      </section>
+
+      {/* End-to-End Trade Prompts (Spot -> Fork Sim -> Execute -> Withdrawal) */}
+      <section className="bg-white dark:bg-[#111724] border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="w-5 h-5 text-amber-400" />
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                End-to-End Trade Prompts (Spot Opportunity → Fork Sim → Final Withdrawal)
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Follow or copy each stage prompt in sequence to run a full arbitrage trade safely from discovery through final profit withdrawal.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyPromptBlock('all', FULL_TRADE_LIFECYCLE_PROMPT)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-amber-400/50 bg-gradient-to-r from-red-500/15 via-amber-400/15 to-emerald-500/15 text-amber-200 hover:border-amber-400 cursor-pointer"
+          >
+            {copiedPromptId === 'all' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedPromptId === 'all' ? 'Copied All 4 Prompts' : 'Copy Full 4-Step Playbook'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {TRADE_WORKFLOW_PROMPTS.map((step) => (
+            <article
+              key={step.id}
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-mono text-xs font-bold text-amber-400">
+                  STEP {step.stepNumber} · {step.title}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPromptBlock(step.id, step.copyPrompt)}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-700 text-slate-300 hover:border-amber-400 cursor-pointer"
+                  >
+                    {copiedPromptId === step.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedPromptId === step.id ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  {onNavigateWorkflowStep && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateWorkflowStep(step.id)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-emerald-400/35 bg-emerald-400/10 text-emerald-300 hover:bg-emerald-400/20 cursor-pointer"
+                    >
+                      <span>Open {step.tabLabel}</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-300 bg-[#090D16] border border-slate-800/80 rounded p-2.5">
+                {step.copyPrompt}
+              </pre>
+            </article>
+          ))}
         </div>
       </section>
     </div>

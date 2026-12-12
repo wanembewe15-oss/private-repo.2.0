@@ -1,7 +1,10 @@
+import { onLog } from 'firebase/app';
 import {
   collection,
   deleteDoc,
+  disableNetwork,
   doc,
+  enableNetwork,
   getDoc,
   getDocs,
   limit,
@@ -13,6 +16,7 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { db, handleFirestoreError, OperationType } from './firebase.ts';
 import type {
   ChainGasThresholds,
@@ -54,7 +58,176 @@ function nonNegNum(val: unknown, fallback = 0): number {
   return Math.max(0, finiteNum(val, fallback));
 }
 
+const QUOTA_PAUSE_STORAGE_KEY = `vektor:firestore_quota_paused:${firebaseConfig.projectId}:${
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ?? 'default'
+}`;
+
+function getNextPacificMidnightMs(nowMs = Date.now()): number {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const parts = Object.fromEntries(
+      fmt.formatToParts(new Date(nowMs)).map((p) => [p.type, p.value])
+    );
+    const h = Number(parts.hour === '24' ? '0' : parts.hour);
+    const m = Number(parts.minute);
+    const s = Number(parts.second);
+    if (Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s)) {
+      const elapsedTodayMs = ((h * 60 + m) * 60 + s) * 1000;
+      const msUntilMidnight = Math.max(60_000, 24 * 3600_000 - elapsedTodayMs + 60_000);
+      return nowMs + msUntilMidnight;
+    }
+  } catch {
+    // Fallback if Intl timezone lookup is unavailable
+  }
+  return nowMs + 12 * 3600_000;
+}
+
+function loadPersistedQuotaPausedUntil(): number {
+  try {
+    if (typeof window === 'undefined') return 0;
+    const raw = window.localStorage.getItem(QUOTA_PAUSE_STORAGE_KEY);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > Date.now()) {
+      return parsed;
+    }
+    window.localStorage.removeItem(QUOTA_PAUSE_STORAGE_KEY);
+  } catch {
+    // Ignore storage read errors
+  }
+  return 0;
+}
+
+let quotaPausedUntil = loadPersistedQuotaPausedUntil();
+const quotaListeners = new Set<(paused: boolean) => void>();
+
+export function isFirestoreWritesPaused(): boolean {
+  if (quotaPausedUntil > 0 && Date.now() >= quotaPausedUntil) {
+    quotaPausedUntil = 0;
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem(QUOTA_PAUSE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage cleanup errors
+    }
+  }
+  return quotaPausedUntil > 0 && Date.now() < quotaPausedUntil;
+}
+
+export function onFirestoreQuotaExceeded(listener: (paused: boolean) => void): () => void {
+  quotaListeners.add(listener);
+  if (isFirestoreWritesPaused()) {
+    listener(true);
+  }
+  return () => {
+    quotaListeners.delete(listener);
+  };
+}
+
+function pauseFirestoreWritesForQuota(): void {
+  const nextReset = getNextPacificMidnightMs();
+  const alreadyPaused = isFirestoreWritesPaused();
+  quotaPausedUntil = Math.max(quotaPausedUntil, nextReset);
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(QUOTA_PAUSE_STORAGE_KEY, String(quotaPausedUntil));
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+  // Stop Firestore SDK WriteStream background backoff retries immediately
+  void disableNetwork(db).catch(() => undefined);
+  if (!alreadyPaused) {
+    for (const listener of quotaListeners) {
+      listener(true);
+    }
+  }
+}
+
+export async function retryFirestoreSync(): Promise<void> {
+  quotaPausedUntil = 0;
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(QUOTA_PAUSE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+  for (const listener of quotaListeners) {
+    listener(false);
+  }
+  await enableNetwork(db).catch(() => undefined);
+}
+
+function isQuotaExceededError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : '';
+  return (
+    code === 'resource-exhausted' ||
+    /resource-exhausted|quota\s+(limit\s+)?exceeded/i.test(msg)
+  );
+}
+
+// Detect Firestore SDK WriteStream RESOURCE_EXHAUSTED errors even before write promises reject
+try {
+  onLog(
+    (log) => {
+      if (
+        log.type.includes('firestore') &&
+        /resource-exhausted|quota\s+(limit\s+)?exceeded/i.test(log.message)
+      ) {
+        pauseFirestoreWritesForQuota();
+      }
+    },
+    { level: 'error' }
+  );
+} catch {
+  // Ignore if Firebase logger hook cannot be attached
+}
+
+class QuotaPausedAbortError extends Error {
+  readonly code = 'resource-exhausted';
+  constructor() {
+    super('Firestore daily write quota exceeded; cloud sync paused until quota resets.');
+  }
+}
+
+async function runGuardedWrite<T>(writeFn: () => Promise<T>): Promise<T> {
+  if (isFirestoreWritesPaused()) {
+    throw new QuotaPausedAbortError();
+  }
+  let cleanup: (() => void) | null = null;
+  const abortOnQuota = new Promise<never>((_, reject) => {
+    cleanup = onFirestoreQuotaExceeded((paused) => {
+      if (paused) {
+        reject(new QuotaPausedAbortError());
+      }
+    });
+  });
+  try {
+    return await Promise.race([writeFn(), abortOnQuota]);
+  } finally {
+    cleanup?.();
+  }
+}
+
+function handleWriteError(error: unknown, operationType: OperationType, path: string | null): never {
+  if (error instanceof QuotaPausedAbortError || isQuotaExceededError(error)) {
+    pauseFirestoreWritesForQuota();
+    throw new QuotaPausedAbortError();
+  }
+  handleFirestoreError(error, operationType, path);
+}
+
 export async function ensureUserDocuments(user: User): Promise<void> {
+  if (isFirestoreWritesPaused()) return;
   const profilePath = `users/${user.uid}`;
   const privatePath = `users/${user.uid}/private/info`;
 
@@ -65,24 +238,33 @@ export async function ensureUserDocuments(user: User): Promise<void> {
     const photoURL = (user.photoURL ?? '').slice(0, 512);
 
     if (!snap.exists()) {
-      await setDoc(profileRef, {
-        uid: user.uid,
-        displayName,
-        photoURL,
-        role: 'trader',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await runGuardedWrite(() =>
+        setDoc(profileRef, {
+          uid: user.uid,
+          displayName,
+          photoURL,
+          role: 'trader',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
     } else {
-      await updateDoc(profileRef, {
-        displayName,
-        photoURL,
-        updatedAt: serverTimestamp(),
-      });
+      const existingData = snap.data();
+      if (existingData.displayName !== displayName || existingData.photoURL !== photoURL) {
+        await runGuardedWrite(() =>
+          updateDoc(profileRef, {
+            displayName,
+            photoURL,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, profilePath);
+    handleWriteError(error, OperationType.WRITE, profilePath);
   }
+
+  if (isFirestoreWritesPaused()) return;
 
   if (user.email) {
     try {
@@ -90,20 +272,24 @@ export async function ensureUserDocuments(user: User): Promise<void> {
       const snap = await getDoc(privateRef);
       const safeEmail = user.email.slice(0, 254);
       if (!snap.exists()) {
-        await setDoc(privateRef, {
-          uid: user.uid,
-          email: safeEmail,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await updateDoc(privateRef, {
-          email: safeEmail,
-          updatedAt: serverTimestamp(),
-        });
+        await runGuardedWrite(() =>
+          setDoc(privateRef, {
+            uid: user.uid,
+            email: safeEmail,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } else if (snap.data().email !== safeEmail) {
+        await runGuardedWrite(() =>
+          updateDoc(privateRef, {
+            email: safeEmail,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, privatePath);
+      handleWriteError(error, OperationType.WRITE, privatePath);
     }
   }
 }
@@ -160,13 +346,14 @@ export async function saveUserPreferences(
   uid: string,
   prefs: UserPreferences
 ): Promise<void> {
+  if (isFirestoreWritesPaused()) return;
   const prefPath = `users/${uid}/settings/preferences`;
   try {
     const prefRef = doc(db, 'users', uid, 'settings', 'preferences');
     const existing = await getDoc(prefRef);
 
     // Strip any accidental secret-like keys and strictly allowlist schema fields
-    const payload = {
+    const coreFields = {
       uid,
       executionMode: prefs.executionMode === 'live' ? 'live' : 'simulation',
       simExecutorAddresses: sanitizeAddressBook(prefs.simExecutorAddresses ?? ({} as ExecutorAddressBook)),
@@ -193,19 +380,31 @@ export async function saveUserPreferences(
         nonNegNum(prefs.dryRunStartingBalanceUsd, 100000)
       ),
       dryRunResetAt: nonNegNum(prefs.dryRunResetAt, 0),
-      updatedAt: serverTimestamp(),
     };
 
     if (!existing.exists()) {
-      await setDoc(prefRef, {
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
+      await runGuardedWrite(() =>
+        setDoc(prefRef, {
+          ...coreFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
     } else {
-      await updateDoc(prefRef, payload);
+      const existingData = existing.data();
+      const unchanged = (Object.keys(coreFields) as Array<keyof typeof coreFields>).every(
+        (key) => JSON.stringify(existingData[key] ?? null) === JSON.stringify(coreFields[key] ?? null)
+      );
+      if (unchanged) return;
+      await runGuardedWrite(() =>
+        updateDoc(prefRef, {
+          ...coreFields,
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, prefPath);
+    handleWriteError(error, OperationType.WRITE, prefPath);
   }
 }
 
@@ -271,6 +470,7 @@ export async function saveUserExecutionRecord(
   uid: string,
   record: ContractExecutionRecord
 ): Promise<void> {
+  if (isFirestoreWritesPaused()) return;
   const safeId = sanitizeSafeDocId(record.id);
   const docPath = `users/${uid}/executions/${safeId}`;
   try {
@@ -356,40 +556,45 @@ export async function saveUserExecutionRecord(
     };
 
     if (!existing.exists()) {
-      await setDoc(ref, {
-        ...basePayload,
-        createdAt: serverTimestamp(),
-      });
+      await runGuardedWrite(() =>
+        setDoc(ref, {
+          ...basePayload,
+          createdAt: serverTimestamp(),
+        })
+      );
     } else if (existing.data().status === 'waiting') {
-      await updateDoc(ref, {
-        status: basePayload.status,
-        mode: basePayload.mode,
-        isDryRun: basePayload.isDryRun,
-        txHash: basePayload.txHash,
-        blockNumber: basePayload.blockNumber,
-        liquidityBlockHeight: basePayload.liquidityBlockHeight,
-        blockAgeAtExecution: basePayload.blockAgeAtExecution,
-        gasPaidUsd: basePayload.gasPaidUsd,
-        netPnlUsd: basePayload.netPnlUsd,
-        explorerUrl: basePayload.explorerUrl,
-        detail: basePayload.detail,
-        walletAddress: basePayload.walletAddress,
-        executedAt: basePayload.executedAt,
-        updatedAt: serverTimestamp(),
-      });
+      await runGuardedWrite(() =>
+        updateDoc(ref, {
+          status: basePayload.status,
+          mode: basePayload.mode,
+          isDryRun: basePayload.isDryRun,
+          txHash: basePayload.txHash,
+          blockNumber: basePayload.blockNumber,
+          liquidityBlockHeight: basePayload.liquidityBlockHeight,
+          blockAgeAtExecution: basePayload.blockAgeAtExecution,
+          gasPaidUsd: basePayload.gasPaidUsd,
+          netPnlUsd: basePayload.netPnlUsd,
+          explorerUrl: basePayload.explorerUrl,
+          detail: basePayload.detail,
+          walletAddress: basePayload.walletAddress,
+          executedAt: basePayload.executedAt,
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, docPath);
+    handleWriteError(error, OperationType.WRITE, docPath);
   }
 }
 
 export async function deleteUserExecutionRecord(uid: string, id: string): Promise<void> {
+  if (isFirestoreWritesPaused()) return;
   const safeId = sanitizeSafeDocId(id);
   const docPath = `users/${uid}/executions/${safeId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'executions', safeId));
+    await runGuardedWrite(() => deleteDoc(doc(db, 'users', uid, 'executions', safeId)));
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+    handleWriteError(error, OperationType.DELETE, docPath);
   }
 }
 
@@ -446,14 +651,17 @@ export function buildScanAuditPayload(uid: string, audit: ScanAuditLog) {
 }
 
 export async function saveUserScanAudit(uid: string, audit: ScanAuditLog): Promise<void> {
+  if (isFirestoreWritesPaused()) return;
   const payload = buildScanAuditPayload(uid, audit);
   const docPath = `users/${uid}/scanAudits/${payload.id}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'scanAudits', payload.id), {
-      ...payload,
-      createdAt: serverTimestamp(),
-    });
+    await runGuardedWrite(() =>
+      setDoc(doc(db, 'users', uid, 'scanAudits', payload.id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      })
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, docPath);
+    handleWriteError(error, OperationType.CREATE, docPath);
   }
 }

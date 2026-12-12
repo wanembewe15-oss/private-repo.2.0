@@ -4,6 +4,7 @@ import type {
   FlashLoanProviderKey,
   LivePreflightReport,
   MevProtectionMode,
+  PriorityBoostTier,
   SimulationResult,
 } from '../types/arbitrage.ts';
 
@@ -29,6 +30,8 @@ export interface SimulationKeyParams {
   slippageBps: number;
   mevProtection: MevProtectionMode;
   gasMultiplier: number;
+  priorityBoost?: PriorityBoostTier;
+  maxGasGwei?: number | null;
   executorAddress: string;
   executionMode: 'simulation' | 'live';
   liveExecutionEnabled: boolean;
@@ -54,6 +57,8 @@ export function buildUserSimulationParamKey(params: SimulationKeyParams): string
     params.slippageBps,
     params.mevProtection,
     params.gasMultiplier,
+    params.priorityBoost ?? 1,
+    params.maxGasGwei ?? 'none',
     params.executorAddress.toLowerCase(),
     effectiveMode,
     (params.manualBuyCalldata ?? '').trim(),
@@ -84,6 +89,7 @@ export interface PreflightKeyParams {
   netProfitUsd: number;
   slippageBps: number;
   maxGasGwei: number | null;
+  priorityBoost?: PriorityBoostTier;
   dailyLossLimitUsd: number | null;
   todayLiveLossUsd: number;
   emergencyPaused: boolean;
@@ -105,6 +111,7 @@ export function buildCriticalPreflightKey(
     params.borrowUsd,
     params.slippageBps,
     params.maxGasGwei ?? 'none',
+    params.priorityBoost ?? 1,
     params.dailyLossLimitUsd ?? 'none',
     params.todayLiveLossUsd,
     params.emergencyPaused ? 'paused' : 'active',

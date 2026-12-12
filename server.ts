@@ -105,10 +105,22 @@ import {
   formatDexName,
   getDexFeeBps,
 } from './src/lib/economics.ts';
+import { selectOptimalFlashLoanProvider } from './src/utils/optimalLoanSolver.ts';
+import {
+  buildL2ExecutionGasPlan,
+  isL2PriorityBoostChain,
+  normalizePriorityBoost,
+} from './src/lib/priorityBoost.ts';
 import {
   calculateBacktestCostAdjustments,
   normalizeBacktestCostModel,
 } from './src/utils/backtestCostModel.ts';
+import {
+  MIN_SLIPPAGE_BPS,
+  MAX_SLIPPAGE_BPS,
+  clampSlippageBps,
+  evaluateSlippageToleranceRisk,
+} from './src/lib/slippage.ts';
 import type {
   ArbitrageOpportunity,
   BacktestEquityPoint,
@@ -149,6 +161,8 @@ import type {
   LivePreflightReport,
   LivePreflightRequest,
   MevProtectionMode,
+  PriorityBoostCapReason,
+  PriorityBoostTier,
   QuoteDataSummary,
   SafetyCheckItem,
   SimulationRequest,
@@ -687,13 +701,63 @@ const {
   warnings: envExecutorAddressWarnings,
 } = auditEnvExecutorAddresses(process.env);
 
+const SEPOLIA_PUBLIC_RPC_URLS = [
+  'https://ethereum-sepolia-rpc.publicnode.com',
+  'https://sepolia.gateway.tenderly.co',
+  'https://rpc.sepolia.ethpandaops.io',
+];
+
+const configuredSepoliaRpcUrls = ['RPC_URL_SEPOLIA', 'SEPOLIA_RPC_URL']
+  .flatMap((envKey) =>
+    (process.env[envKey] ?? '')
+      .split(',')
+      .map((rawUrl) => isSafeExternalRpcUrl(rawUrl, ['https:']))
+      .filter((url): url is string => url !== null)
+  )
+  .filter((url, idx, arr) => arr.indexOf(url) === idx);
+
+function resolveChainConfigForRequest(chainId: ChainKey, requestedChainIdNum?: number) {
+  const base = CHAIN_CONFIGS[chainId];
+  if (
+    chainId === 'ethereum' &&
+    (requestedChainIdNum === 11155111 || base.chainIdNum === 11155111)
+  ) {
+    const rpcUrls =
+      base.chainIdNum === 11155111
+        ? base.rpcUrls
+        : [...configuredSepoliaRpcUrls, ...SEPOLIA_PUBLIC_RPC_URLS].filter(
+            (url, idx, arr) => arr.indexOf(url) === idx
+          );
+    return {
+      ...base,
+      chainIdNum: 11155111,
+      name: 'Ethereum Sepolia',
+      explorerUrl: 'https://sepolia.etherscan.io',
+      usdcAddress: '0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8',
+      aavePoolAddress: '0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951',
+      balancerVaultAddress: BALANCER_VAULT,
+      defaultAsset: {
+        symbol: 'WETH',
+        address: '0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c',
+        decimals: 18,
+      },
+      rpcUrls,
+    };
+  }
+  return base;
+}
+
 const SEPOLIA_UNISWAP_V3_ROUTER = '0x3bFA4769FB09eefC5a80d6E87c3B9C650f7Ae48E';
 
-function resolveConfiguredDexRouter(chainId: ChainKey, dexLabel: string): RouterResolution {
+function resolveConfiguredDexRouter(
+  chainId: ChainKey,
+  dexLabel: string,
+  chainIdNum?: number
+): RouterResolution {
   const normalizedDex = dexLabel.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
   if (
     chainId === 'ethereum' &&
-    CHAIN_CONFIGS.ethereum.chainIdNum === 11155111 &&
+    (chainIdNum === 11155111 || CHAIN_CONFIGS.ethereum.chainIdNum === 11155111) &&
     (normalizedDex === 'uniswap v3' || normalizedDex === 'uniswap v3 sepolia')
   ) {
     return {
@@ -716,8 +780,14 @@ const TOKEN_WATCHLIST: Array<{
   { chainId: 'ethereum', symbol: 'WBTC', address: '0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599' },
   { chainId: 'arbitrum', symbol: 'WETH', address: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1' },
   { chainId: 'arbitrum', symbol: 'ARB', address: '0x912CE59144191C1204E64559FE8253a0e49E6548' },
+  { chainId: 'arbitrum', symbol: 'GMX', address: '0xfc5A1A6EB076a2C7aD06eD22C90d7E710E35ad0a' },
+  { chainId: 'arbitrum', symbol: 'wstETH', address: '0x5979D7b546E38E414F7E9822514be443A4800529' },
   { chainId: 'base', symbol: 'WETH', address: '0x4200000000000000000000000000000000000006' },
+  { chainId: 'base', symbol: 'AERO', address: '0x940181a94A35A4569E4529A3CDfB74e38FD98631' },
+  { chainId: 'base', symbol: 'cbBTC', address: '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf' },
+  { chainId: 'base', symbol: 'wstETH', address: '0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452' },
   { chainId: 'optimism', symbol: 'OP', address: '0x4200000000000000000000000000000000000042' },
+  { chainId: 'optimism', symbol: 'wstETH', address: '0x1F32b1c2345538c0c6f582fCB022739c4A194Ebb' },
   { chainId: 'polygon', symbol: 'WMATIC', address: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270' },
   { chainId: 'bsc', symbol: 'WBNB', address: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c' },
   { chainId: 'avalanche', symbol: 'WAVAX', address: '0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7' },
@@ -728,6 +798,66 @@ const telemetryHistory = new Map<ChainKey, LatencyGasSample[]>();
 let cachedTelemetry: { data: ChainTelemetry[]; fetchedAt: number } | null = null;
 let cachedNativePrices: { prices: Record<string, number>; fetchedAt: number } | null = null;
 let cachedOpportunities: { data: ArbitrageOpportunity[]; fetchedAt: number } | null = null;
+const balancerVaultLiquidityCache = new Map<
+  string,
+  { liquidityUsd: number | null; fetchedAt: number }
+>();
+
+async function getVerifiedBalancerVaultLiquidityUsd(params: {
+  chainId: ChainKey;
+  assetAddress: string;
+  assetDecimals: number;
+  assetPriceUsd: number;
+}): Promise<number | null> {
+  const cfg = CHAIN_CONFIGS[params.chainId];
+  if (
+    cfg.balancerVaultAddress === ZERO_ADDR ||
+    !ethers.isAddress(params.assetAddress) ||
+    params.assetAddress === ZERO_ADDR ||
+    !Number.isFinite(params.assetPriceUsd) ||
+    params.assetPriceUsd <= 0
+  ) {
+    return null;
+  }
+
+  const cacheKey = `${params.chainId}:${cfg.chainIdNum}:${params.assetAddress.toLowerCase()}`;
+  const now = Date.now();
+  const cached = balancerVaultLiquidityCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < 30_000) {
+    return cached.liquidityUsd;
+  }
+
+  const paddedVault = cfg.balancerVaultAddress.toLowerCase().replace('0x', '').padStart(64, '0');
+  const balanceCallData = `0x70a08231${paddedVault}`;
+  let resolvedLiquidity: number | null = null;
+
+  for (const rpcUrl of cfg.rpcUrls.slice(0, 3)) {
+    try {
+      const [chainHex, balHex] = await Promise.race([
+        Promise.all([
+          jsonRpcCall(rpcUrl, 'eth_chainId'),
+          jsonRpcCall(rpcUrl, 'eth_call', [{ to: params.assetAddress, data: balanceCallData }, 'latest']),
+        ]),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Balancer depth check timeout')), 1500)
+        ),
+      ]);
+      const reportedChainId = Number.parseInt(chainHex, 16);
+      if (reportedChainId !== cfg.chainIdNum) continue;
+      if (!balHex || balHex === '0x') continue;
+      const tokens = Number(ethers.formatUnits(BigInt(balHex), params.assetDecimals));
+      if (Number.isFinite(tokens) && tokens >= 0) {
+        resolvedLiquidity = Number((tokens * params.assetPriceUsd).toFixed(2));
+        break;
+      }
+    } catch {
+      // try next RPC
+    }
+  }
+
+  balancerVaultLiquidityCache.set(cacheKey, { liquidityUsd: resolvedLiquidity, fetchedAt: now });
+  return resolvedLiquidity;
+}
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 3500): Promise<Response> {
   const controller = new AbortController();
@@ -988,6 +1118,23 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
     }
   }
 
+  interface CandidatePair {
+    chainKey: ChainKey;
+    pairLabel: string;
+    buyDex: string;
+    sellDex: string;
+    buyPool: DexScreenerPair;
+    sellPool: DexScreenerPair;
+    buyPriceUsd: number;
+    sellPriceUsd: number;
+    spreadBps: number;
+    baseAddr: string;
+    quoteAddr: string;
+    baseMeta: ReturnType<typeof lookupCanonicalToken>;
+    quoteMeta: ReturnType<typeof lookupCanonicalToken>;
+  }
+
+  const candidatePairs: CandidatePair[] = [];
   for (const [groupKey, pools] of grouped.entries()) {
     // Keep highest-liquidity pool per distinct formatted DEX on that chain
     const byDex = new Map<string, DexScreenerPair>();
@@ -1019,17 +1166,6 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
     // Filter out clearly decoupled/wrapped-mismatch outliers (>450 bps) unless realistic
     if (spreadBps < 2 || spreadBps > 450) continue;
 
-    const pairLabel = groupKey.split(':')[1];
-    const chainCfg = CHAIN_CONFIGS[chainKey];
-    const chainTele = telemetryMap.get(chainKey);
-    const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 2.5;
-    const safeFlashProvider: FlashLoanProviderKey =
-      chainCfg.balancerVaultAddress !== ZERO_ADDR
-        ? 'balancer_v2'
-        : chainCfg.aavePoolAddress !== ZERO_ADDR
-          ? 'aave_v3'
-          : 'uniswap_v3';
-
     if (
       !ethers.isAddress(buyPool.baseToken?.address ?? '') ||
       !ethers.isAddress(buyPool.quoteToken?.address ?? '')
@@ -1041,8 +1177,58 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
     if (baseAddr === ZERO_ADDR || quoteAddr === ZERO_ADDR) {
       continue;
     }
-    const baseMeta = lookupCanonicalToken(chainKey, baseAddr);
-    const quoteMeta = lookupCanonicalToken(chainKey, quoteAddr);
+
+    candidatePairs.push({
+      chainKey,
+      pairLabel: groupKey.split(':')[1],
+      buyDex,
+      sellDex,
+      buyPool,
+      sellPool,
+      buyPriceUsd,
+      sellPriceUsd,
+      spreadBps,
+      baseAddr,
+      quoteAddr,
+      baseMeta: lookupCanonicalToken(chainKey, baseAddr),
+      quoteMeta: lookupCanonicalToken(chainKey, quoteAddr),
+    });
+  }
+
+  // Zero-Fee Balancer-First: batch-verify Balancer Vault token liquidity in parallel (cached, 1.5s cap)
+  const balancerDepthEntries = await Promise.all(
+    candidatePairs.map(async (cand) => {
+      const liq = await getVerifiedBalancerVaultLiquidityUsd({
+        chainId: cand.chainKey,
+        assetAddress: cand.baseAddr,
+        assetDecimals: cand.baseMeta?.decimals ?? 18,
+        assetPriceUsd: cand.buyPriceUsd,
+      });
+      return [`${cand.chainKey}:${cand.baseAddr.toLowerCase()}`, liq] as const;
+    })
+  );
+  const balancerDepthByAsset = new Map<string, number | null>(balancerDepthEntries);
+
+  for (const cand of candidatePairs) {
+    const { chainKey, pairLabel, buyDex, sellDex, buyPool, sellPool, buyPriceUsd, sellPriceUsd, spreadBps, baseAddr, quoteAddr, baseMeta, quoteMeta } = cand;
+    const chainCfg = CHAIN_CONFIGS[chainKey];
+    const chainTele = telemetryMap.get(chainKey);
+    const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 2.5;
+    const balancerLiquidityUsd =
+      balancerDepthByAsset.get(`${chainKey}:${baseAddr.toLowerCase()}`) ?? null;
+    const lenderRouting = selectOptimalFlashLoanProvider({
+      spreadBps,
+      dexFeeBps: getDexFeeBps(buyDex) + getDexFeeBps(sellDex),
+      buyPoolLiquidityUsd: buyPool.liquidity?.usd ?? 50_000,
+      sellPoolLiquidityUsd: sellPool.liquidity?.usd ?? 50_000,
+      gasCostUsd: estGasUsd,
+      balancerConfigured: chainCfg.balancerVaultAddress !== ZERO_ADDR,
+      balancerLiquidityUsd,
+      aaveConfigured: chainCfg.aavePoolAddress !== ZERO_ADDR,
+      uniswapV3Configured: chainCfg.uniswapV3Factory !== ZERO_ADDR,
+    });
+    const safeFlashProvider: FlashLoanProviderKey = lenderRouting.provider;
+
     const lenderConfigured =
       safeFlashProvider === 'balancer_v2'
         ? chainCfg.balancerVaultAddress !== ZERO_ADDR
@@ -1112,7 +1298,9 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       wsConnected: false,
       detectedAt: now,
       dataSource: 'live_dex',
-      safetyNotes: economics.safetyNotes,
+      balancerVerifiedLiquidityUsd: lenderRouting.balancerLiquidityUsd,
+      lenderRoutingReason: lenderRouting.reason,
+      safetyNotes: [...economics.safetyNotes, lenderRouting.reason],
     });
   }
 
@@ -1134,7 +1322,6 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       sellPx: number;
       buyLiq: number;
       sellLiq: number;
-      provider: FlashLoanProviderKey;
     }> = isEthereumSepolia
       ? [
           {
@@ -1146,7 +1333,6 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
             sellPx: ethPx * 1.0002,
             buyLiq: 3_400_000,
             sellLiq: 48_000_000,
-            provider: 'aave_v3',
           },
         ]
       : [
@@ -1159,7 +1345,6 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
         sellPx: ethPx * 1.0005,
         buyLiq: 4_200_000,
         sellLiq: 18_500_000,
-        provider: 'balancer_v2',
       },
       {
         chainId: 'base',
@@ -1170,7 +1355,6 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
         sellPx: ethPx * 1.0004,
         buyLiq: 6_800_000,
         sellLiq: 12_100_000,
-        provider: 'aave_v3',
       },
       {
         chainId: 'ethereum',
@@ -1181,7 +1365,6 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
         sellPx: ethPx * 1.0002,
         buyLiq: 3_400_000,
         sellLiq: 48_000_000,
-        provider: 'balancer_v2',
       },
       {
         chainId: 'polygon',
@@ -1192,11 +1375,23 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
         sellPx: ethPx * 1.0001,
         buyLiq: 950_000,
         sellLiq: 2_600_000,
-        provider: 'aave_v3',
       },
     ];
 
-    for (const seed of benchmarkSeeds) {
+    const seedBalancerDepths = await Promise.all(
+      benchmarkSeeds.map(async (seed) => {
+        const seedCfg = CHAIN_CONFIGS[seed.chainId];
+        return getVerifiedBalancerVaultLiquidityUsd({
+          chainId: seed.chainId,
+          assetAddress: seedCfg.defaultAsset.address,
+          assetDecimals: seedCfg.defaultAsset.decimals,
+          assetPriceUsd: seed.buyPx,
+        });
+      })
+    );
+
+    for (let i = 0; i < benchmarkSeeds.length; i += 1) {
+      const seed = benchmarkSeeds[i];
       const seedCfg = CHAIN_CONFIGS[seed.chainId];
       const chainTele = telemetryMap.get(seed.chainId) ?? arbTele ?? baseTele ?? polyTele ?? ethTele;
       const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 0.35;
@@ -1204,6 +1399,19 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       const seedQuoteAddr = seedCfg.usdcAddress;
       const seedBaseDecimals = seedCfg.defaultAsset.decimals;
       const seedQuoteDecimals = seedCfg.usdcDecimals;
+      const seedSpreadBps = ((seed.sellPx - seed.buyPx) / seed.buyPx) * 10_000;
+      const seedRouting = selectOptimalFlashLoanProvider({
+        spreadBps: seedSpreadBps,
+        dexFeeBps: getDexFeeBps(seed.buyDex) + getDexFeeBps(seed.sellDex),
+        buyPoolLiquidityUsd: seed.buyLiq,
+        sellPoolLiquidityUsd: seed.sellLiq,
+        gasCostUsd: estGasUsd,
+        balancerConfigured: seedCfg.balancerVaultAddress !== ZERO_ADDR,
+        balancerLiquidityUsd: seedBalancerDepths[i] ?? null,
+        aaveConfigured: seedCfg.aavePoolAddress !== ZERO_ADDR,
+        uniswapV3Configured: seedCfg.uniswapV3Factory !== ZERO_ADDR,
+      });
+
       const econ = evaluateOpportunityEconomics({
         buyPriceUsd: seed.buyPx,
         sellPriceUsd: seed.sellPx,
@@ -1212,7 +1420,7 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
         buyLiquidityUsd: seed.buyLiq,
         sellLiquidityUsd: seed.sellLiq,
         estGasUsd,
-        flashProvider: seed.provider,
+        flashProvider: seedRouting.provider,
         dataSource: 'reference_feed',
         baseAddress: seedBaseAddr,
         quoteAddress: seedQuoteAddr,
@@ -1242,7 +1450,7 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
           sellPriceUsd: Number(seed.sellPx.toFixed(4)),
           grossSpreadBps: econ.grossSpreadBps,
           optimalBorrowUsd: econ.optimalBorrowUsd,
-          flashLoanProvider: seed.provider,
+          flashLoanProvider: seedRouting.provider,
           flashLoanFeeBps: econ.flashLoanFeeBps,
           flashLoanFeeUsd: econ.flashLoanFeeUsd,
           dexFeesUsd: econ.dexFeesUsd,
@@ -1261,7 +1469,9 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
           wsConnected: Boolean(chainTele?.wsConnected),
           detectedAt: now,
           dataSource: 'reference_feed',
-          safetyNotes: econ.safetyNotes,
+          balancerVerifiedLiquidityUsd: seedRouting.balancerLiquidityUsd,
+          lenderRoutingReason: seedRouting.reason,
+          safetyNotes: [...econ.safetyNotes, seedRouting.reason],
         });
       }
     }
@@ -1484,6 +1694,7 @@ async function readExecutorOnChainDetails(
 
 async function quoteAndEncodeArbitrageLegs(params: {
   chainId: ChainKey;
+  chainIdNum?: number;
   rpcUrls: string[];
   blockTag: string;
   baseAddress: string;
@@ -1530,7 +1741,8 @@ async function quoteAndEncodeArbitrageLegs(params: {
     return out.result;
   };
   const isEthereumSepoliaProfile =
-    params.chainId === 'ethereum' && CHAIN_CONFIGS.ethereum.chainIdNum === 11155111;
+    params.chainId === 'ethereum' &&
+    (params.chainIdNum === 11155111 || CHAIN_CONFIGS.ethereum.chainIdNum === 11155111);
 
   // Arbitrage flash-borrows `baseAddress`, swaps base -> quote at HIGHER `sellPriceUsd` (Leg 1 on `sellDex`),
   // then swaps quote -> base at LOWER `buyPriceUsd` (Leg 2 on `buyDex`) to repay loan + profit.
@@ -1910,8 +2122,73 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
       }
     }
 
-    const maxFeePerGasWei =
-      gasPriceWei > 0n
+    const maxGasGwei =
+      typeof body.maxGasGwei === 'number' && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0
+        ? body.maxGasGwei
+        : null;
+    const minProfitUsd =
+      typeof body.minProfitUsd === 'number' && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0
+        ? body.minProfitUsd
+        : 0;
+    const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
+
+    const rawPreflightSlippage =
+      body.slippageBps === undefined ? 25 : Number(body.slippageBps);
+    if (
+      !Number.isFinite(rawPreflightSlippage) ||
+      rawPreflightSlippage < MIN_SLIPPAGE_BPS ||
+      rawPreflightSlippage > MAX_SLIPPAGE_BPS
+    ) {
+      res.status(400).json({
+        error: `Invalid slippageBps (${String(body.slippageBps)}): must be between ${MIN_SLIPPAGE_BPS} and ${MAX_SLIPPAGE_BPS} bps (0.01% - 5.00%).`,
+      });
+      return;
+    }
+    const safeSlippageBps = clampSlippageBps(rawPreflightSlippage, 25);
+    const preflightMevMode: MevProtectionMode =
+      body.mevProtection === 'flashbots_fast' ||
+      body.mevProtection === 'flashbots' ||
+      body.mevProtection === 'mev_blocker' ||
+      body.mevProtection === 'public_mempool'
+        ? body.mevProtection
+        : body.chainId === 'ethereum'
+          ? 'flashbots_fast'
+          : 'mev_blocker';
+
+    const baselineRpcGasGwei = Number(
+      ethers.formatUnits(
+        gasPriceWei > 0n
+          ? gasPriceWei
+          : ethers.parseUnits(Math.max(0.02, chainTele?.totalGasGwei ?? 1).toFixed(6), 'gwei'),
+        'gwei'
+      )
+    );
+    const preGasProfitEstimateUsd =
+      Number(body.grossSpreadUsd ?? 0) -
+      Number(body.dexFeeUsd ?? 0) -
+      Number(body.flashLoanFeeUsd ?? 0) -
+      Number(body.mevBribeUsd ?? 0) -
+      (Number(body.borrowUsd ?? 0) * safeSlippageBps) / 10_000;
+
+    const l2GasPlan = buildL2ExecutionGasPlan({
+      chainIdNum: cfg.chainIdNum,
+      baseFeeGwei: Math.max(0.001, chainTele?.baseFeeGwei ?? baselineRpcGasGwei),
+      suggestedPriorityFeeGwei: Math.max(
+        0.005,
+        chainTele?.priorityFeeGwei ?? Math.min(baselineRpcGasGwei, 0.02)
+      ),
+      estimatedGasUnits: Number(estimatedGasUnits),
+      nativePriceUsd,
+      l1DataFeeUsd,
+      requestedBoost: body.priorityBoost,
+      maxGasGwei,
+      preGasProfitUsd: preGasProfitEstimateUsd,
+      minProfitUsd,
+    });
+
+    const maxFeePerGasWei = l2GasPlan.isL2PriorityChain
+      ? ethers.parseUnits(Math.max(0.005, l2GasPlan.maxFeePerGasGwei).toFixed(6), 'gwei')
+      : gasPriceWei > 0n
         ? (gasPriceWei * 125n) / 100n
         : ethers.parseUnits(Math.max(0.02, chainTele?.totalGasGwei ?? 1).toFixed(6), 'gwei');
     const maxFeePerGasGwei = Number(ethers.formatUnits(maxFeePerGasWei, 'gwei'));
@@ -1920,10 +2197,9 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
     const signerBalanceNative = Number(ethers.formatEther(signerBalanceWei));
     const requiredGasNative = Number(ethers.formatEther(requiredGasCostWei));
 
-    const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
-    const estimatedGasCostUsd = Number(
-      (requiredGasNative * nativePriceUsd + l1DataFeeUsd).toFixed(4)
-    );
+    const estimatedGasCostUsd = l2GasPlan.isL2PriorityChain
+      ? l2GasPlan.gasCostUsd
+      : Number((requiredGasNative * nativePriceUsd + l1DataFeeUsd).toFixed(4));
 
     const profitGate = evaluateLiveProfitGate({
       grossSpreadUsd: Number(body.grossSpreadUsd ?? 0),
@@ -1932,15 +2208,21 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
       mevBribeUsd: Number(body.mevBribeUsd ?? 0),
       estimatedGasCostUsd,
       borrowUsd: Number(body.borrowUsd ?? 0),
-      slippageBps: Number(body.slippageBps ?? 25),
+      slippageBps: safeSlippageBps,
+    });
+    const slippageRisk = evaluateSlippageToleranceRisk({
+      slippageBps: safeSlippageBps,
+      borrowUsd: Number(body.borrowUsd ?? 0),
+      netProfitUsd: profitGate.expectedNetProfitUsd,
+      mevProtection: preflightMevMode,
+      chainId: cfg.id,
     });
 
-    const maxGasGwei =
-      typeof body.maxGasGwei === 'number' && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0
-        ? body.maxGasGwei
-        : null;
-    const currentGasGwei = Number(ethers.formatUnits(gasPriceWei > 0n ? gasPriceWei : maxFeePerGasWei, 'gwei'));
-    const gasCeilingOk = maxGasGwei === null || currentGasGwei <= maxGasGwei;
+    const currentGasGwei = l2GasPlan.isL2PriorityChain
+      ? l2GasPlan.totalEffectiveGasGwei
+      : Number(ethers.formatUnits(gasPriceWei > 0n ? gasPriceWei : maxFeePerGasWei, 'gwei'));
+    const gasCeilingOk =
+      (maxGasGwei === null || currentGasGwei <= maxGasGwei) && l2GasPlan.allowed;
 
     const dailyLossLimitUsd =
       typeof body.dailyLossLimitUsd === 'number' &&
@@ -2001,10 +2283,12 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
         passed: gasCeilingOk,
         detail:
           maxGasGwei === null
-            ? `No custom gas ceiling set (${currentGasGwei.toFixed(3)} Gwei).`
+            ? l2GasPlan.isL2PriorityChain
+              ? `Priority Boost ${l2GasPlan.effectiveBoostApplied}x (${l2GasPlan.maxPriorityFeePerGasGwei} Gwei tip, ${currentGasGwei.toFixed(4)} Gwei effective)`
+              : `No custom gas ceiling set (${currentGasGwei.toFixed(3)} Gwei).`
             : gasCeilingOk
-              ? `Current ${currentGasGwei.toFixed(3)} Gwei <= ${maxGasGwei} Gwei limit.`
-              : `Blocked: current gas ${currentGasGwei.toFixed(3)} Gwei exceeds max limit of ${maxGasGwei} Gwei.`,
+              ? `Current ${currentGasGwei.toFixed(4)} Gwei <= ${maxGasGwei} Gwei limit (Boost ${l2GasPlan.effectiveBoostApplied}x).`
+              : `Blocked: current gas ${currentGasGwei.toFixed(4)} Gwei exceeds max limit of ${maxGasGwei} Gwei or min profit floor.`,
       },
       {
         id: 'daily_loss_limit',
@@ -2030,8 +2314,19 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
       {
         id: 'profit_gate',
         label: 'Net-Profit Gate (> Gas + Slippage)',
-        passed: profitGate.passed,
-        detail: profitGate.reason,
+        passed: profitGate.passed && l2GasPlan.withinProfitFloor,
+        detail: !l2GasPlan.withinProfitFloor
+          ? `Blocked: net profit after L2 priority boost ($${l2GasPlan.netProfitAfterBoostUsd.toFixed(2)}) is below min floor ($${minProfitUsd.toFixed(2)}).`
+          : profitGate.reason,
+      },
+      {
+        id: 'slippage_protection',
+        label: 'Slippage & Front-Run Guard',
+        passed: slippageRisk.frontRunRisk !== 'critical',
+        detail:
+          slippageRisk.frontRunRisk === 'critical'
+            ? `Blocked: ${safeSlippageBps} bps (${slippageRisk.slippagePct.toFixed(2)}%) on public mempool exposes swaps to sandwich attacks.`
+            : `${safeSlippageBps} bps (${slippageRisk.slippagePct.toFixed(2)}%) · $${slippageRisk.slippageBufferUsd.toFixed(2)} buffer · ${slippageRisk.badgeLabel}.`,
       },
     ];
 
@@ -2049,6 +2344,9 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
       signerBalanceWei: signerBalanceWei.toString(),
       estimatedGasUnits: estimatedGasUnits.toString(),
       maxFeePerGasGwei,
+      maxPriorityFeeGwei: l2GasPlan.maxPriorityFeePerGasGwei,
+      effectivePriorityBoost: l2GasPlan.effectiveBoostApplied,
+      priorityBoostCapReason: l2GasPlan.capReason,
       estimatedGasCostUsd,
       expectedProfitBeforeGasUsd: profitGate.expectedProfitBeforeGasUsd,
       slippageBufferUsd: profitGate.slippageBufferUsd,
@@ -3003,12 +3301,12 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
 
     const buyLiquidityUsd = Math.max(10_000, rawBuyLiq);
     const sellLiquidityUsd = Math.max(10_000, rawSellLiq);
-    const slippageBps = Math.min(500, Math.max(0, rawSlippageBps));
+    const slippageBps = clampSlippageBps(rawSlippageBps, 50);
     const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
-    const flashLoanProvider: FlashLoanProviderKey =
-      body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS
-        ? body.flashLoanProvider
-        : 'balancer_v2';
+    const requestedFlashLoanProviderRaw = (body as { flashLoanProvider?: unknown }).flashLoanProvider;
+    const explicitProviderSelected =
+      typeof requestedFlashLoanProviderRaw === 'string' &&
+      requestedFlashLoanProviderRaw in FLASH_LOAN_FEES_BPS;
     const mevProtection: MevProtectionMode =
       body.mevProtection === 'flashbots_fast' ||
       body.mevProtection === 'flashbots' ||
@@ -3027,24 +3325,31 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       }
     };
 
-    const [baseDecResult, quoteDecResult, telemetry, nativePrices] = await Promise.all([
-      resolveTokenDecimals({
-        chainId: body.chainId,
-        address: safeAsset,
-        tokenLabel: 'baseToken',
-        providedDecimals: body.baseDecimals,
-        fetchOnChainDecimals: fetchDecimalsFromRpc,
-      }),
-      resolveTokenDecimals({
-        chainId: body.chainId,
-        address: safeQuote,
-        tokenLabel: 'quoteToken',
-        providedDecimals: body.quoteDecimals,
-        fetchOnChainDecimals: fetchDecimalsFromRpc,
-      }),
-      getAllChainTelemetry(false),
-      fetchNativeUsdPrices(),
-    ]);
+    const [baseDecResult, quoteDecResult, telemetry, nativePrices, verifiedBalancerDepthUsd] =
+      await Promise.all([
+        resolveTokenDecimals({
+          chainId: body.chainId,
+          address: safeAsset,
+          tokenLabel: 'baseToken',
+          providedDecimals: body.baseDecimals,
+          fetchOnChainDecimals: fetchDecimalsFromRpc,
+        }),
+        resolveTokenDecimals({
+          chainId: body.chainId,
+          address: safeQuote,
+          tokenLabel: 'quoteToken',
+          providedDecimals: body.quoteDecimals,
+          fetchOnChainDecimals: fetchDecimalsFromRpc,
+        }),
+        getAllChainTelemetry(false),
+        fetchNativeUsdPrices(),
+        getVerifiedBalancerVaultLiquidityUsd({
+          chainId: body.chainId,
+          assetAddress: safeAsset,
+          assetDecimals: typeof body.baseDecimals === 'number' ? body.baseDecimals : 18,
+          assetPriceUsd: buyPriceUsd,
+        }),
+      ]);
 
     const baseDecimals = baseDecResult.decimals;
     const quoteDecimals = quoteDecResult.decimals;
@@ -3059,7 +3364,6 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
     const buyFeeBps = getDexFeeBps(buyDexName);
     const sellFeeBps = getDexFeeBps(sellDexName);
     const dexFeeUsd = (borrowUsd * (buyFeeBps + sellFeeBps)) / 10_000;
-    const flashLoanFeeUsd = (borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000;
 
     // Constant-product price impact estimate
     const priceImpactFraction =
@@ -3069,22 +3373,88 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
 
     const estimatedGasUnits = 345_000;
     const baseGasGwei = chainTele?.baseFeeGwei ?? 10;
-    const priorityGasGwei = Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
-    const maxFeePerGasGwei = Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
     const nativePriceUsd = chainTele?.nativePriceUsd ?? 3180;
     const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
-    const gasCostUsd = Number(
-      (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
+
+    // Estimate baseline gas for lender Q* check before resolving Balancer-first provider
+    const prelimGasUsd = Number(
+      (((baseGasGwei + (chainTele?.priorityFeeGwei ?? 0.02)) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
     );
+    const balancerRouting = selectOptimalFlashLoanProvider({
+      spreadBps: grossSpreadBps,
+      dexFeeBps: buyFeeBps + sellFeeBps,
+      buyPoolLiquidityUsd: buyLiquidityUsd,
+      sellPoolLiquidityUsd: sellLiquidityUsd,
+      gasCostUsd: prelimGasUsd,
+      balancerConfigured: cfg.balancerVaultAddress !== ZERO_ADDR,
+      balancerLiquidityUsd:
+        verifiedBalancerDepthUsd !== null && borrowUsd > verifiedBalancerDepthUsd
+          ? verifiedBalancerDepthUsd
+          : verifiedBalancerDepthUsd,
+      aaveConfigured: cfg.aavePoolAddress !== ZERO_ADDR,
+      uniswapV3Configured: cfg.uniswapV3Factory !== ZERO_ADDR,
+    });
+    const flashLoanProvider: FlashLoanProviderKey = explicitProviderSelected
+      ? (requestedFlashLoanProviderRaw as FlashLoanProviderKey)
+      : balancerRouting.provider;
+    const flashLoanFeeUsd = (borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000;
+
+    const requestedPriorityBoost: PriorityBoostTier = normalizePriorityBoost(body.priorityBoost);
+    const maxGasGwei =
+      typeof body.maxGasGwei === 'number' && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0
+        ? body.maxGasGwei
+        : null;
+    const minProfitUsd =
+      typeof body.minProfitUsd === 'number' && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0
+        ? body.minProfitUsd
+        : 0;
+
+    const mevRate =
+      mevProtection === 'flashbots_fast'
+        ? 0.06
+        : mevProtection === 'flashbots'
+          ? 0.08
+          : mevProtection === 'mev_blocker'
+            ? 0.04
+            : 0;
+    const estPreGasNetForMev = Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd);
+    const baselineMevBribeUsd = Number((estPreGasNetForMev * mevRate).toFixed(2));
+    const preGasProfitUsd =
+      grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - baselineMevBribeUsd;
+
+    const suggestedPriorityGwei = isL2PriorityBoostChain(cfg.chainIdNum)
+      ? Math.max(0.005, chainTele?.priorityFeeGwei ?? 0.01)
+      : Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
+
+    const l2GasPlan = buildL2ExecutionGasPlan({
+      chainIdNum: cfg.chainIdNum,
+      baseFeeGwei: baseGasGwei,
+      suggestedPriorityFeeGwei: suggestedPriorityGwei,
+      estimatedGasUnits,
+      nativePriceUsd,
+      l1DataFeeUsd,
+      requestedBoost: requestedPriorityBoost,
+      maxGasGwei,
+      preGasProfitUsd,
+      minProfitUsd,
+    });
+
+    const priorityGasGwei = l2GasPlan.isL2PriorityChain
+      ? l2GasPlan.maxPriorityFeePerGasGwei
+      : suggestedPriorityGwei;
+    const maxFeePerGasGwei = l2GasPlan.isL2PriorityChain
+      ? l2GasPlan.maxFeePerGasGwei
+      : Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
+    const gasCostUsd = l2GasPlan.isL2PriorityChain
+      ? l2GasPlan.gasCostUsd
+      : Number(
+          (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
+        );
 
     const mevBribeUsd =
-      mevProtection === 'flashbots_fast'
-        ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.06).toFixed(2))
-        : mevProtection === 'flashbots'
-          ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.08).toFixed(2))
-          : mevProtection === 'mev_blocker'
-            ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * 0.04).toFixed(2))
-            : 0;
+      mevRate > 0
+        ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * mevRate).toFixed(2))
+        : 0;
 
     const netProfitUsd = Number(
       (grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - gasCostUsd - mevBribeUsd).toFixed(2)
@@ -3240,6 +3610,16 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
 
     const slippageWithinCap = priceImpactBps <= slippageBps;
     const poolDepthSafe = borrowUsd <= Math.min(buyLiquidityUsd, sellLiquidityUsd) * 0.12;
+    const slippageRisk = evaluateSlippageToleranceRisk({
+      slippageBps,
+      priceImpactBps,
+      grossSpreadBps,
+      borrowUsd,
+      netProfitUsd,
+      slippageImpactUsd,
+      mevProtection,
+      chainId: body.chainId,
+    });
 
     const validationSummary = buildValidationStageSummary({
       quoteDataSource,
@@ -3274,7 +3654,20 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
             : priceImpactBps <= slippageBps * 1.35
               ? 'warn'
               : 'fail',
-        detail: `${priceImpactBps.toFixed(1)} bps impact vs ${slippageBps} bps max tolerance`,
+        detail: `${priceImpactBps.toFixed(1)} bps impact vs ${slippageBps} bps (${slippageRisk.slippagePct.toFixed(2)}%) max tolerance`,
+      },
+      {
+        label: 'Front-Run & Volatility Guard',
+        status:
+          slippageRisk.frontRunRisk === 'critical'
+            ? 'fail'
+            : slippageRisk.warnings.length > 0
+              ? 'warn'
+              : 'pass',
+        detail:
+          slippageRisk.warnings.length > 0
+            ? slippageRisk.warnings[0].message
+            : `${slippageRisk.badgeLabel}: $${slippageRisk.slippageBufferUsd.toFixed(2)} max buffer · minOut protected on both swap legs.`,
       },
       {
         label: 'Pool Depth Ratio',
@@ -3293,12 +3686,22 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       },
       {
         label: 'Flash-Loan Lender Support',
-        status: lenderValid ? 'pass' : 'fail',
+        status: !lenderValid
+          ? 'fail'
+          : flashLoanProvider === 'balancer_v2' &&
+              verifiedBalancerDepthUsd !== null &&
+              verifiedBalancerDepthUsd < borrowUsd
+            ? 'warn'
+            : 'pass',
         detail: !lenderSupportedByContract
           ? `${flashLoanProvider} is not supported by FlashArbitrageExecutor.sol`
-          : lenderConfiguredOnChain
-            ? `${flashLoanProvider} configured at ${lenderAddressOnChain.slice(0, 10)}...`
-            : `${flashLoanProvider} is not deployed on ${cfg.name}`,
+          : !lenderConfiguredOnChain
+            ? `${flashLoanProvider} is not deployed on ${cfg.name}`
+            : flashLoanProvider === 'balancer_v2' && verifiedBalancerDepthUsd !== null
+              ? verifiedBalancerDepthUsd >= borrowUsd
+                ? `balancer_v2 (0 bps) verified: $${Math.round(verifiedBalancerDepthUsd).toLocaleString()} vault depth >= $${Math.round(borrowUsd).toLocaleString()}`
+                : `Balancer V2 vault depth ($${Math.round(verifiedBalancerDepthUsd).toLocaleString()}) < $${Math.round(borrowUsd).toLocaleString()}; switch to Aave V3 (5 bps) or reduce borrow size`
+              : `${flashLoanProvider} configured at ${lenderAddressOnChain.slice(0, 10)}...`,
       },
       {
         label: 'DEX Router Verification',
@@ -3360,6 +3763,23 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
         status: chainTele?.rpcStatus === 'healthy' ? 'pass' : 'warn',
         detail: `${chainTele?.rpcEndpoint ?? 'RPC'} responding in ${chainTele?.rpcLatencyMs ?? 0} ms`,
       },
+      ...(l2GasPlan.isL2PriorityChain || maxGasGwei !== null || minProfitUsd > 0
+        ? [
+            {
+              label: 'L2 Priority Fee Boost & Guard',
+              status: (!l2GasPlan.allowed
+                ? 'fail'
+                : l2GasPlan.boostWasCapped
+                  ? 'warn'
+                  : 'pass') as SafetyCheckItem['status'],
+              detail: !l2GasPlan.allowed
+                ? `Blocked (${l2GasPlan.capReason}): gas ${l2GasPlan.totalEffectiveGasGwei.toFixed(4)} Gwei / net $${netProfitUsd.toFixed(2)} violates ceiling (${maxGasGwei ?? 'none'} Gwei) or min profit ($${minProfitUsd.toFixed(2)})`
+                : l2GasPlan.boostWasCapped
+                  ? `Priority boost clamped from ${l2GasPlan.requestedBoost}x to ${l2GasPlan.effectiveBoostApplied}x (${l2GasPlan.capReason}); maxPriorityFeePerGas=${priorityGasGwei.toFixed(4)} Gwei`
+                  : `${l2GasPlan.effectiveBoostApplied}x priority boost active on ${cfg.name}: maxPriorityFeePerGas=${priorityGasGwei.toFixed(4)} Gwei, maxFeePerGas=${maxFeePerGasGwei.toFixed(4)} Gwei`,
+            },
+          ]
+        : []),
     ];
 
     const executable = validationSummary.verifiedContractAndDeployment && checks.every((c) => c.status !== 'fail');
@@ -3388,9 +3808,18 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       netRoiBps,
       breakEvenBorrowUsd,
       priceImpactBps,
+      slippageBps,
+      slippageBufferUsd: slippageRisk.slippageBufferUsd,
       estimatedGasUnits,
       maxFeePerGasGwei,
-      maxPriorityFeeGwei: Number(priorityGasGwei.toFixed(4)),
+      maxPriorityFeeGwei: Number(priorityGasGwei.toFixed(6)),
+      priorityBoostRequested: requestedPriorityBoost,
+      effectivePriorityBoost: l2GasPlan.effectiveBoostApplied,
+      priorityBoostCapReason: l2GasPlan.capReason as PriorityBoostCapReason,
+      priorityBoostAllowed: l2GasPlan.allowed,
+      flashLoanProvider,
+      balancerVerifiedLiquidityUsd: verifiedBalancerDepthUsd,
+      lenderRoutingReason: balancerRouting.reason,
       blockNumber: chainTele?.blockNumber ?? 0,
       calldataHex,
       buyCalldata,
@@ -3448,9 +3877,9 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         ? validateRequiredAddress(body.callerAddress, 'callerAddress')
         : null;
 
-    const rawSlippageBps = parseOptionalFiniteNumber(body.slippageBps, 25);
+    const rawSlippageBps = parseOptionalFiniteNumber(body.slippageBps, 30);
     const rawGasMult = parseOptionalFiniteNumber(body.gasMultiplier, 1.15);
-    const slippageBps = Math.min(500, Math.max(0, rawSlippageBps));
+    const slippageBps = clampSlippageBps(rawSlippageBps, 30);
     const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
 
     const flashLoanProvider: FlashLoanProviderKey =
@@ -3833,14 +4262,53 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
     }
 
     const baseGasGwei = chainTele?.baseFeeGwei ?? 10;
-    const priorityGasGwei = Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
-    const maxFeePerGasGwei = Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
     const nativePriceUsd = chainTele?.nativePriceUsd ?? nativePrices[cfg.llamaNativeId] ?? 3180;
     const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
 
-    const gasCostUsd = Number(
-      (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
-    );
+    const requestedPriorityBoost: PriorityBoostTier = normalizePriorityBoost(body.priorityBoost);
+    const maxGasGwei =
+      typeof body.maxGasGwei === 'number' && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0
+        ? body.maxGasGwei
+        : null;
+    const minProfitUsd =
+      typeof body.minProfitUsd === 'number' && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0
+        ? body.minProfitUsd
+        : 0;
+    const totalPreGasProfitUsd =
+      totalGrossSpreadUsd -
+      totalDexFeesUsd -
+      totalFlashLoanFeesUsd -
+      totalSlippageImpactUsd -
+      totalMevBribeUsd;
+    const suggestedPriorityGwei = isL2PriorityBoostChain(cfg.chainIdNum)
+      ? Math.max(0.005, chainTele?.priorityFeeGwei ?? 0.01)
+      : Math.max(0.01, (chainTele?.priorityFeeGwei ?? 0.1) * gasMultiplier);
+
+    const l2BatchGasPlan = buildL2ExecutionGasPlan({
+      chainIdNum: cfg.chainIdNum,
+      baseFeeGwei: baseGasGwei,
+      suggestedPriorityFeeGwei: suggestedPriorityGwei,
+      estimatedGasUnits,
+      nativePriceUsd,
+      l1DataFeeUsd,
+      requestedBoost: requestedPriorityBoost,
+      maxGasGwei,
+      preGasProfitUsd: totalPreGasProfitUsd,
+      minProfitUsd,
+    });
+
+    const priorityGasGwei = l2BatchGasPlan.isL2PriorityChain
+      ? l2BatchGasPlan.maxPriorityFeePerGasGwei
+      : suggestedPriorityGwei;
+    const maxFeePerGasGwei = l2BatchGasPlan.isL2PriorityChain
+      ? l2BatchGasPlan.maxFeePerGasGwei
+      : Number((baseGasGwei * 1.25 + priorityGasGwei).toFixed(4));
+
+    const gasCostUsd = l2BatchGasPlan.isL2PriorityChain
+      ? l2BatchGasPlan.gasCostUsd
+      : Number(
+          (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
+        );
     const baselineGasCostUsd = Number(
       (((baseGasGwei + priorityGasGwei) * 1e-9 * individualGasUnitsBaseline * nativePriceUsd) + l1DataFeeUsd * body.items.length).toFixed(4)
     );
@@ -3871,6 +4339,15 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       slippageBps,
     });
 
+    const batchSlippageRisk = evaluateSlippageToleranceRisk({
+      slippageBps,
+      borrowUsd: totalBorrowUsd,
+      netProfitUsd,
+      slippageImpactUsd: totalSlippageImpactUsd,
+      mevProtection,
+      chainId,
+    });
+
     const safetyChecks: SafetyCheckItem[] = [
       {
         label: 'Non-Conflicting Pool & Chain Audit',
@@ -3879,10 +4356,31 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       },
       {
         label: 'Batch Net Profit & Gas Gate',
-        status: profitGate.passed ? 'pass' : netProfitUsd > 0 ? 'warn' : 'fail',
-        detail: profitGate.passed
-          ? `+$${netProfitUsd.toFixed(2)} net batch profit (saves ${gasSavingsPct}% gas vs ${body.items.length} txs)`
-          : profitGate.reason,
+        status:
+          profitGate.passed && l2BatchGasPlan.allowed
+            ? 'pass'
+            : netProfitUsd > 0 && l2BatchGasPlan.withinGasCeiling
+              ? 'warn'
+              : 'fail',
+        detail:
+          !l2BatchGasPlan.allowed
+            ? `Gas ceiling / profit floor blocked (${l2BatchGasPlan.capReason}): ${l2BatchGasPlan.totalEffectiveGasGwei.toFixed(4)} Gwei`
+            : profitGate.passed
+              ? `+$${netProfitUsd.toFixed(2)} net batch profit (saves ${gasSavingsPct}% gas vs ${body.items.length} txs)`
+              : profitGate.reason,
+      },
+      {
+        label: 'Slippage & Front-Run Guard',
+        status:
+          batchSlippageRisk.frontRunRisk === 'critical'
+            ? 'fail'
+            : batchSlippageRisk.warnings.length > 0
+              ? 'warn'
+              : 'pass',
+        detail:
+          batchSlippageRisk.warnings.length > 0
+            ? batchSlippageRisk.warnings[0].message
+            : `${slippageBps} bps (${batchSlippageRisk.slippagePct.toFixed(2)}%) cap across ${body.items.length} calls · $${profitGate.slippageBufferUsd.toFixed(2)} buffer`,
       },
       {
         label: 'Multi-Call Executor Support',
@@ -3913,7 +4411,9 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       executorDetails.hasCode &&
       executorDetails.supportsBatchMethod &&
       ethCallPassed &&
-      profitGate.passed;
+      profitGate.passed &&
+      l2BatchGasPlan.allowed &&
+      batchSlippageRisk.frontRunRisk !== 'critical';
 
     const result: BatchSimulationResult = {
       chainId,
@@ -3937,8 +4437,12 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       gasSavingsPct,
       gasSavingsUsd,
       baseGasGwei,
-      priorityGasGwei: Number(priorityGasGwei.toFixed(4)),
+      priorityGasGwei: Number(priorityGasGwei.toFixed(6)),
       maxFeePerGasGwei,
+      priorityBoostRequested: requestedPriorityBoost,
+      effectivePriorityBoost: l2BatchGasPlan.effectiveBoostApplied,
+      priorityBoostCapReason: l2BatchGasPlan.capReason as PriorityBoostCapReason,
+      priorityBoostAllowed: l2BatchGasPlan.allowed,
       nativePriceUsd,
       l1DataFeeUsd,
       gasCostUsd,
@@ -4702,13 +5206,14 @@ async function runPinnedEthCall(
 
 async function verifyLiveLenders(params: {
   chainId: ChainKey;
+  chainIdNum?: number;
   assetAddress?: string;
   assetSymbol?: string;
   assetDecimals?: unknown;
   quoteAddress?: string;
   customRpcUrl?: string | null;
 }): Promise<LiveLenderReport> {
-  const cfg = CHAIN_CONFIGS[params.chainId];
+  const cfg = resolveChainConfigForRequest(params.chainId, params.chainIdNum);
   const rpcUrls = params.customRpcUrl ? [params.customRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
   const assetAddress = validateOptionalAddress(
     params.assetAddress,
@@ -5140,20 +5645,19 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'Demo opportunities cannot be used for live execution.' });
       return;
     }
-    const cfg = CHAIN_CONFIGS[body.chainId];
+    const cfg = resolveChainConfigForRequest(body.chainId, body.chainIdNum);
     if (body.chainIdNum !== undefined && body.chainIdNum !== cfg.chainIdNum) {
       res.status(400).json({
-        error:
-          body.chainIdNum === 11155111
-            ? 'Sepolia fork simulation requires the server to be configured with SEPOLIA_RPC_URL.'
-            : `Requested chain ID ${body.chainIdNum} does not match configured ${cfg.name} (${cfg.chainIdNum}).`,
+        error: `Requested chain ID ${body.chainIdNum} does not match configured ${cfg.name} (${cfg.chainIdNum}).`,
       });
       return;
     }
     const customForkRpcUrl = validateForkRpcUrl(body.forkRpcUrl);
     const activeRpcUrls = customForkRpcUrl ? [customForkRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
-    const lender = resolveForkSimulationLender(body.lender);
-    if (!lender) {
+    const rawLenderParam = (body as { lender?: unknown }).lender;
+    const autoSelectLender = rawLenderParam === undefined || rawLenderParam === 'auto';
+    const explicitLender = autoSelectLender ? null : resolveForkSimulationLender(rawLenderParam);
+    if (!autoSelectLender && !explicitLender) {
       res.status(400).json({ error: 'Invalid or unsupported lender.' });
       return;
     }
@@ -5190,7 +5694,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     const sellPriceUsd = Math.max(0.0001, rawSellPrice);
     const buyLiquidityUsd = Math.max(10_000, rawBuyLiq);
     const sellLiquidityUsd = Math.max(10_000, rawSellLiq);
-    const slippageBps = Math.min(500, Math.max(0, rawSlippage));
+    const slippageBps = clampSlippageBps(rawSlippage, 25);
     const minProfitUsd = Math.max(0, rawMinProfit);
     const faultInjection = body.faultInjection || 'none';
 
@@ -5219,6 +5723,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     const [lenderReport, nativePrices] = await Promise.all([
       verifyLiveLenders({
         chainId: body.chainId,
+        chainIdNum: cfg.chainIdNum,
         assetAddress,
         assetSymbol: body.assetSymbol,
         assetDecimals: body.assetDecimals,
@@ -5227,6 +5732,31 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       }),
       fetchNativeUsdPrices(),
     ]);
+
+    let lender: Exclude<FlashLoanProviderKey, 'spark_dai'>;
+    if (explicitLender) {
+      lender = explicitLender;
+    } else {
+      const balItem = lenderReport.lenders.find((l) => l.provider === 'balancer_v2');
+      const aaveItem = lenderReport.lenders.find((l) => l.provider === 'aave_v3');
+      const uniItem = lenderReport.lenders.find((l) => l.provider === 'uniswap_v3');
+      const autoRouting = selectOptimalFlashLoanProvider({
+        spreadBps: ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000,
+        dexFeeBps: getDexFeeBps(body.buyDex || 'Uniswap V3') + getDexFeeBps(body.sellDex || 'SushiSwap'),
+        buyPoolLiquidityUsd: buyLiquidityUsd,
+        sellPoolLiquidityUsd: sellLiquidityUsd,
+        gasCostUsd: 0.5,
+        balancerConfigured: balItem?.status !== 'unconfigured',
+        balancerLiquidityUsd: balItem?.availableLiquidityUsd ?? null,
+        aaveConfigured: aaveItem?.status === 'verified',
+        aaveFeeBps: aaveItem?.feeBps ?? 5,
+        aaveLiquidityUsd: aaveItem?.availableLiquidityUsd ?? null,
+        uniswapV3Configured: uniItem?.status === 'verified',
+        uniswapV3FeeBps: uniItem?.feeBps ?? 5,
+        uniswapV3LiquidityUsd: uniItem?.availableLiquidityUsd ?? null,
+      });
+      lender = autoRouting.provider;
+    }
     const lenderItem = lenderReport.lenders.find((l) => l.provider === lender);
 
     // 2. Check deployed executor bytecode & owner() via eth_getCode / eth_call at pinned block
@@ -5280,8 +5810,8 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
 
     const buyDexName = body.buyDex || 'Uniswap V3';
     const sellDexName = body.sellDex || 'SushiSwap';
-    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
-    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
+    const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName, cfg.chainIdNum);
+    const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName, cfg.chainIdNum);
     const routersValid = buyRouter.verified && sellRouter.verified;
 
     const buyPoolAddress = extractPoolAddress(body.buyPairAddress);
@@ -5294,6 +5824,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
 
     const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
       chainId: body.chainId,
+      chainIdNum: cfg.chainIdNum,
       rpcUrls: activeRpcUrls,
       blockTag,
       baseAddress: assetAddress,
@@ -6330,6 +6861,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         ws: {
           server: httpServer,
           ...(appUrl.startsWith('https://') ? { clientPort: 443 } : {}),

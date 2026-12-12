@@ -1,18 +1,28 @@
 import { ethers } from 'ethers';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { EthereumProvider } from '@walletconnect/ethereum-provider';
-import type { ChainKey, MevProtectionMode } from '../types/arbitrage.ts';
+import type { ChainKey, MevProtectionMode, PriorityBoostTier } from '../types/arbitrage.ts';
 import { syncServerUtcClock } from '../lib/clockSync.ts';
 import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
 import { decodeEvmRevertData } from '../lib/revertDecoder.ts';
 import { encodeSweepETH, encodeSweepToken } from '../lib/executorAbi.ts';
 import { evaluateLiveProfitGate } from '../lib/blockAge.ts';
 import {
+  buildL2ExecutionGasPlan,
+  isL2PriorityBoostChain,
+  normalizePriorityBoost,
+} from '../lib/priorityBoost.ts';
+import {
   getFlashbotsProtectTxUrl,
   isFlashbotsMode,
   isValidSignedRawTxHex,
   resolveFlashbotsRpcTarget,
 } from '../lib/flashbots.ts';
+import {
+  MIN_SLIPPAGE_BPS,
+  MAX_SLIPPAGE_BPS,
+  clampSlippageBps,
+} from '../lib/slippage.ts';
 
 export async function authFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
@@ -1409,6 +1419,8 @@ export async function executeArbitrageTransaction(params: {
   customPrivateRpcUrl?: string;
   emergencyPaused?: boolean;
   maxGasGwei?: number | null;
+  priorityBoost?: PriorityBoostTier;
+  minProfitUsd?: number;
   dailyLossLimitUsd?: number | null;
   todayLiveLossUsd?: number;
   grossSpreadUsd?: number;
@@ -1457,6 +1469,20 @@ export async function executeArbitrageTransaction(params: {
       `Gas price ${params.maxFeePerGasGwei.toFixed(2)} Gwei exceeds configured Max Gas ceiling (${params.maxGasGwei.toFixed(2)} Gwei).`
     );
   }
+
+  if (
+    !params.dryRunOnly &&
+    params.slippageBps !== undefined &&
+    (!Number.isFinite(params.slippageBps) ||
+      params.slippageBps < MIN_SLIPPAGE_BPS ||
+      params.slippageBps > MAX_SLIPPAGE_BPS)
+  ) {
+    throw new Error(
+      `Invalid slippage tolerance (${String(params.slippageBps)} bps). Must be between ${(MIN_SLIPPAGE_BPS / 100).toFixed(2)}% and ${(MAX_SLIPPAGE_BPS / 100).toFixed(2)}% before signing.`
+    );
+  }
+
+  const safeSlippageBps = clampSlippageBps(params.slippageBps, 50);
 
   if (!ethers.isAddress(params.targetContract)) {
     throw new Error('Invalid target executor contract address format.');
@@ -1674,7 +1700,12 @@ export async function executeArbitrageTransaction(params: {
     .catch(() => BigInt(Math.max(150_000, Math.round(params.estimatedGasUnits))));
   const gasLimit = (estGas * 120n) / 100n;
 
-  const feeData = await refreshedProvider.getFeeData().catch(() => null);
+  const [feeData, latestBlock] = await Promise.all([
+    refreshedProvider.getFeeData().catch(() => null),
+    isL2PriorityBoostChain(params.chainIdNum)
+      ? refreshedProvider.getBlock('latest').catch(() => null)
+      : Promise.resolve(null),
+  ]);
   const txPayload: ethers.TransactionRequest = {
     to,
     data: params.calldataHex,
@@ -1683,7 +1714,68 @@ export async function executeArbitrageTransaction(params: {
   };
   let resolvedMaxPriorityFee = feeData?.maxPriorityFeePerGas ?? null;
   let resolvedMaxFee = feeData?.maxFeePerGas ?? null;
-  if (feeData?.maxFeePerGas && feeData?.maxPriorityFeePerGas) {
+  if (isL2PriorityBoostChain(params.chainIdNum)) {
+    const requestedBoost = normalizePriorityBoost(params.priorityBoost ?? 1);
+    const livePriorityGwei =
+      feeData?.maxPriorityFeePerGas != null
+        ? Number(ethers.formatUnits(feeData.maxPriorityFeePerGas, 'gwei'))
+        : params.maxPriorityFeeGwei;
+    const liveBaseFeeGwei =
+      latestBlock?.baseFeePerGas != null
+        ? Number(ethers.formatUnits(latestBlock.baseFeePerGas, 'gwei'))
+        : feeData?.maxFeePerGas != null && feeData?.maxPriorityFeePerGas != null
+          ? Math.max(
+              0.001,
+              Number(ethers.formatUnits(feeData.maxFeePerGas - feeData.maxPriorityFeePerGas, 'gwei'))
+            )
+          : Math.max(0.001, params.maxFeePerGasGwei - params.maxPriorityFeeGwei);
+    const nativePrice =
+      params.nativePriceUsd && params.nativePriceUsd > 0 ? params.nativePriceUsd : 2500;
+    const preGasProfitUsd =
+      typeof params.grossSpreadUsd === 'number'
+        ? params.grossSpreadUsd -
+          (params.dexFeeUsd ?? 0) -
+          (params.flashLoanFeeUsd ?? 0) -
+          (params.mevBribeUsd ?? 0)
+        : undefined;
+    const l2Plan = buildL2ExecutionGasPlan({
+      chainIdNum: params.chainIdNum,
+      baseFeeGwei: liveBaseFeeGwei,
+      suggestedPriorityFeeGwei: Math.max(livePriorityGwei, params.maxPriorityFeeGwei),
+      estimatedGasUnits: Number(estGas),
+      nativePriceUsd: nativePrice,
+      l1DataFeeUsd: params.l1DataFeeUsd ?? 0,
+      requestedBoost,
+      maxGasGwei: params.maxGasGwei,
+      preGasProfitUsd,
+      minProfitUsd: params.minProfitUsd ?? 0,
+    });
+    if (!l2Plan.allowed) {
+      return {
+        mode: 'onchain',
+        txHash: ethers.ZeroHash,
+        chainIdNum: params.chainIdNum,
+        blockNumber: headBlock || null,
+        status: 'failed',
+        blockAgeAtExecution,
+        detail:
+          !l2Plan.withinGasCeiling && l2Plan.maxGasGwei !== null
+            ? `Aborted before wallet sign — L2 effective gas (${l2Plan.totalEffectiveGasGwei.toFixed(4)} Gwei) exceeds Max Gas limit (${l2Plan.maxGasGwei.toFixed(2)} Gwei).`
+            : `Aborted before wallet sign — post-boost net profit ($${l2Plan.netProfitAfterBoostUsd.toFixed(2)}) is below minimum profit floor ($${l2Plan.minProfitUsd.toFixed(2)}).`,
+        timestamp: Date.now(),
+      };
+    }
+    resolvedMaxPriorityFee = ethers.parseUnits(
+      Math.max(0.000001, l2Plan.maxPriorityFeePerGasGwei).toFixed(6),
+      'gwei'
+    );
+    resolvedMaxFee = ethers.parseUnits(
+      Math.max(0.005, l2Plan.maxFeePerGasGwei).toFixed(6),
+      'gwei'
+    );
+    txPayload.maxPriorityFeePerGas = resolvedMaxPriorityFee;
+    txPayload.maxFeePerGas = resolvedMaxFee;
+  } else if (feeData?.maxFeePerGas && feeData?.maxPriorityFeePerGas) {
     const simPriorityWei = ethers.parseUnits(
       Math.max(0.01, params.maxPriorityFeeGwei).toFixed(6),
       'gwei'
@@ -1747,7 +1839,7 @@ export async function executeArbitrageTransaction(params: {
       mevBribeUsd: params.mevBribeUsd ?? 0,
       estimatedGasCostUsd: estGasCostUsd,
       borrowUsd: params.borrowUsd,
-      slippageBps: params.slippageBps ?? 50,
+      slippageBps: safeSlippageBps,
     });
     if (!gate.passed) {
       return {

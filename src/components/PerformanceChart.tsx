@@ -86,7 +86,7 @@ function PerformanceTooltip({ active, payload }: CustomTooltipProps) {
         <span className="text-slate-500 dark:text-slate-400">Cumulative PnL</span>
         <span
           className={`font-mono font-medium tabular-nums ${
-            cumPositive ? 'text-sky-600 dark:text-sky-400' : 'text-red-600 dark:text-red-400'
+            cumPositive ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
           }`}
         >
           {formatSignedUsd(point.cumulativePnlUsd)}
@@ -200,7 +200,7 @@ export function PerformanceChart({
                 onClick={() => setTimeframe(value)}
                 className={`px-2.5 py-1 text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   timeframe === value
-                    ? 'bg-sky-600 text-white shadow-sm'
+                    ? 'vektor-tricolor-btn shadow-sm'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
@@ -239,7 +239,7 @@ export function PerformanceChart({
         <div className="px-5 py-3.5">
           <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span>Win / Loss Ratio</span>
-            <span className="font-mono tabular-nums text-[11px] text-sky-600 dark:text-sky-400">
+            <span className="font-mono tabular-nums text-[11px] text-amber-600 dark:text-amber-400">
               {summary.winLossRatioLabel}
             </span>
           </div>
@@ -319,11 +319,11 @@ export function PerformanceChart({
                 Daily PnL ($)
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-sky-500" aria-hidden="true" />
+                <span className="w-3 h-0.5 bg-amber-400" aria-hidden="true" />
                 Win Rate (%)
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-amber-500" aria-hidden="true" />
+                <span className="w-3 h-0.5 bg-red-500" aria-hidden="true" />
                 Gas Spend ($)
               </span>
             </>
@@ -335,7 +335,7 @@ export function PerformanceChart({
                 Daily PnL ($)
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-sky-400" aria-hidden="true" />
+                <span className="w-3 h-0.5 bg-amber-400" aria-hidden="true" />
                 Cumulative PnL ($)
               </span>
             </>
@@ -351,7 +351,7 @@ export function PerformanceChart({
                 Losses
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-sky-500" aria-hidden="true" />
+                <span className="w-3 h-0.5 bg-amber-400" aria-hidden="true" />
                 Win Rate (%)
               </span>
             </>
@@ -363,7 +363,7 @@ export function PerformanceChart({
                 Daily Gas Spend ($)
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-orange-400" aria-hidden="true" />
+                <span className="w-3 h-0.5 bg-red-400" aria-hidden="true" />
                 Cumulative Gas ($)
               </span>
             </>
@@ -379,7 +379,7 @@ export function PerformanceChart({
           </div>
         ) : !hasFilteredTrades ? (
           <div className="h-72 w-full rounded-lg border border-dashed border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center text-center px-6 space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-500">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400">
               <BarChart3 className="w-5 h-5" />
             </div>
             <div className="space-y-1">
@@ -409,7 +409,7 @@ export function PerformanceChart({
               <button
                 type="button"
                 onClick={onGoToFeed}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs rounded-lg vektor-tricolor-btn cursor-pointer"
               >
                 <span>Go to Arbitrage Feed</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -483,9 +483,9 @@ export function PerformanceChart({
                     type="monotone"
                     dataKey="gasSpendUsd"
                     name="Gas Spend ($)"
-                    stroke="#F59E0B"
+                    stroke="#EF4444"
                     strokeWidth={2}
-                    dot={{ r: 2.5, fill: '#F59E0B', strokeWidth: 0 }}
+                    dot={{ r: 2.5, fill: '#EF4444', strokeWidth: 0 }}
                     activeDot={{ r: 5 }}
                   />
                   <Line
@@ -493,10 +493,10 @@ export function PerformanceChart({
                     type="monotone"
                     dataKey="winRatePct"
                     name="Win Rate (%)"
-                    stroke="#0EA5E9"
+                    stroke="#FACC15"
                     strokeWidth={2}
                     connectNulls
-                    dot={{ r: 3, fill: '#0EA5E9', strokeWidth: 0 }}
+                    dot={{ r: 3, fill: '#FACC15', strokeWidth: 0 }}
                     activeDot={{ r: 5 }}
                   />
                 </ComposedChart>
@@ -550,9 +550,9 @@ export function PerformanceChart({
                     type="monotone"
                     dataKey="cumulativePnlUsd"
                     name="Cumulative PnL ($)"
-                    stroke="#38BDF8"
+                    stroke="#FACC15"
                     strokeWidth={2.5}
-                    dot={{ r: 2.5, fill: '#38BDF8', strokeWidth: 0 }}
+                    dot={{ r: 2.5, fill: '#FACC15', strokeWidth: 0 }}
                     activeDot={{ r: 5 }}
                   />
                 </ComposedChart>
@@ -616,10 +616,10 @@ export function PerformanceChart({
                     type="monotone"
                     dataKey="winRatePct"
                     name="Win Rate (%)"
-                    stroke="#0EA5E9"
+                    stroke="#FACC15"
                     strokeWidth={2.5}
                     connectNulls
-                    dot={{ r: 3, fill: '#0EA5E9', strokeWidth: 0 }}
+                    dot={{ r: 3, fill: '#FACC15', strokeWidth: 0 }}
                     activeDot={{ r: 5 }}
                   />
                 </ComposedChart>

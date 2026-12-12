@@ -26,6 +26,7 @@ import type {
   FlashLoanProviderKey,
   LivePreflightReport,
   MevProtectionMode,
+  PriorityBoostTier,
 } from '../types/arbitrage.ts';
 import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
@@ -36,6 +37,16 @@ import {
   type WalletState,
 } from '../utils/wallet.ts';
 import { executionService } from '../lib/ExecutionService.ts';
+import { normalizePriorityBoost } from '../lib/priorityBoost.ts';
+import {
+  BATCH_DEFAULT_SLIPPAGE_BPS,
+  MAX_SLIPPAGE_BPS,
+  MIN_SLIPPAGE_BPS,
+  SLIPPAGE_PRESETS,
+  bpsToPercentString,
+  clampSlippageBps,
+  evaluateSlippageToleranceRisk,
+} from '../lib/slippage.ts';
 import { ChainIcon, DexIcon } from './TerminalBadges.tsx';
 
 interface BatchExecuteDrawerProps {
@@ -57,6 +68,8 @@ interface BatchExecuteDrawerProps {
   customPrivateRpcUrl?: string;
   onChangeCustomPrivateRpcUrl?: (url: string) => void;
   mevProtectionDefault?: MevProtectionMode;
+  priorityBoostDefault?: PriorityBoostTier;
+  slippageBpsDefault?: number;
   emergencyPaused?: boolean;
   maxGasGwei?: number | null;
   dailyLossLimitUsd?: number | null;
@@ -84,6 +97,8 @@ export function BatchExecuteDrawer({
   customPrivateRpcUrl = '',
   onChangeCustomPrivateRpcUrl,
   mevProtectionDefault = 'flashbots_fast',
+  priorityBoostDefault = 1,
+  slippageBpsDefault = BATCH_DEFAULT_SLIPPAGE_BPS,
   emergencyPaused = false,
   maxGasGwei = null,
   dailyLossLimitUsd = null,
@@ -100,9 +115,12 @@ export function BatchExecuteDrawer({
   const [flashLoanProvider, setFlashLoanProvider] = useState<FlashLoanProviderKey>(
     lead.flashLoanProvider === 'spark_dai' ? 'balancer_v2' : lead.flashLoanProvider
   );
-  const [slippageBps, setSlippageBps] = useState<number>(30);
+  const [slippageBps, setSlippageBps] = useState<number>(() =>
+    clampSlippageBps(slippageBpsDefault, BATCH_DEFAULT_SLIPPAGE_BPS)
+  );
   const [gasMultiplier, setGasMultiplier] = useState<number>(1.2);
   const [mevProtection, setMevProtection] = useState<MevProtectionMode>(mevProtectionDefault);
+  const priorityBoost = normalizePriorityBoost(priorityBoostDefault);
 
   const [batchSim, setBatchSim] = useState<BatchSimulationResult | null>(null);
   const [simLoading, setSimLoading] = useState<boolean>(false);
@@ -148,6 +166,8 @@ export function BatchExecuteDrawer({
         flashLoanProvider,
         slippageBps,
         gasMultiplier,
+        priorityBoost,
+        maxGasGwei ?? 'none',
         mevProtection,
         executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
         opportunities.map((o) => `${o.id}:${Math.round(o.optimalBorrowUsd)}`).join(','),
@@ -158,6 +178,8 @@ export function BatchExecuteDrawer({
       flashLoanProvider,
       slippageBps,
       gasMultiplier,
+      priorityBoost,
+      maxGasGwei,
       mevProtection,
       executionMode,
       liveExecutionEnabled,
@@ -235,6 +257,8 @@ export function BatchExecuteDrawer({
             flashLoanProvider,
             slippageBps,
             gasMultiplier,
+            priorityBoost,
+            maxGasGwei,
             mevProtection,
             executionMode: executionMode === 'live' && liveExecutionEnabled ? 'live' : 'simulation',
             items: activeOpps.map((opp) => ({
@@ -293,6 +317,8 @@ export function BatchExecuteDrawer({
       flashLoanProvider,
       slippageBps,
       gasMultiplier,
+      priorityBoost,
+      maxGasGwei,
       mevProtection,
       executionMode,
       liveExecutionEnabled,
@@ -409,8 +435,10 @@ export function BatchExecuteDrawer({
           dexFeeUsd: batchSim.totalDexFeesUsd,
           flashLoanFeeUsd: batchSim.totalFlashLoanFeesUsd,
           slippageBps,
+          mevProtection,
           mevBribeUsd: batchSim.totalMevBribeUsd,
           maxGasGwei,
+          priorityBoost,
           dailyLossLimitUsd,
           todayLiveLossUsd,
           emergencyPaused,
@@ -446,7 +474,9 @@ export function BatchExecuteDrawer({
     isAuthenticated,
     wallet.address,
     slippageBps,
+    mevProtection,
     maxGasGwei,
+    priorityBoost,
     dailyLossLimitUsd,
     todayLiveLossUsd,
     emergencyPaused,
@@ -614,6 +644,7 @@ export function BatchExecuteDrawer({
         customPrivateRpcUrl: customPrivateRpcUrl.trim() || undefined,
         emergencyPaused,
         maxGasGwei,
+        priorityBoost,
         dailyLossLimitUsd,
         todayLiveLossUsd,
         grossSpreadUsd: batchSim.totalGrossSpreadUsd,
@@ -770,13 +801,13 @@ export function BatchExecuteDrawer({
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-sky-500 shrink-0" />
+              <Layers className="w-4 h-4 text-amber-400 shrink-0" />
               <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                 Batch Execute ({opportunities.length} Calls) · {chainName}
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Atomic single-transaction multi-call via <code className="font-mono text-sky-500">executeBatchFlashArbitrage()</code>
+              Atomic single-transaction multi-call via <code className="font-mono text-amber-600 dark:text-amber-300">executeBatchFlashArbitrage()</code>
             </p>
           </div>
           <button
@@ -808,10 +839,10 @@ export function BatchExecuteDrawer({
                 <button
                   type="button"
                   onClick={() => onChangeExecutionMode('simulation')}
-                  className={`px-2.5 py-1 text-[11px] font-semibold rounded cursor-pointer ${
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded cursor-pointer border ${
                     executionMode === 'simulation'
-                      ? 'bg-white dark:bg-slate-800 text-sky-600 dark:text-sky-400 shadow-sm'
-                      : 'text-slate-500'
+                      ? 'vektor-tricolor-pill text-amber-800 dark:text-amber-200 shadow-sm'
+                      : 'border-transparent text-slate-500'
                   }`}
                 >
                   Simulation
@@ -879,7 +910,7 @@ export function BatchExecuteDrawer({
                       <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                         <DexIcon dexName={opp.buyDex} size="xs" />
                         <span>{opp.buyDex}</span>
-                        <ArrowRight className="w-3 h-3 text-sky-500 shrink-0" />
+                        <ArrowRight className="w-3 h-3 text-amber-400 shrink-0" />
                         <DexIcon dexName={opp.sellDex} size="xs" />
                         <span>{opp.sellDex}</span>
                         {simItem?.errorReason && (
@@ -932,15 +963,26 @@ export function BatchExecuteDrawer({
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                Slippage Cap (bps)
+              <label
+                htmlFor="batch-slippage-bps"
+                className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1"
+              >
+                <span>Max Slippage (bps)</span>
+                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                  {bpsToPercentString(slippageBps)}%
+                </span>
               </label>
               <input
+                id="batch-slippage-bps"
                 type="number"
-                min={5}
-                max={300}
+                min={MIN_SLIPPAGE_BPS}
+                max={MAX_SLIPPAGE_BPS}
                 value={slippageBps}
-                onChange={(e) => setSlippageBps(Math.max(5, Math.min(300, Number(e.target.value) || 30)))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw.trim() === '') return;
+                  setSlippageBps(clampSlippageBps(raw, BATCH_DEFAULT_SLIPPAGE_BPS));
+                }}
                 className="w-full px-2.5 py-2 text-xs font-mono tabular-nums rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -961,6 +1003,80 @@ export function BatchExecuteDrawer({
               </select>
             </div>
           </div>
+
+          {(() => {
+            const totalBorrow =
+              batchSim?.totalBorrowUsd ??
+              opportunities.reduce((sum, opp) => sum + opp.optimalBorrowUsd, 0);
+            const batchRisk = evaluateSlippageToleranceRisk({
+              slippageBps,
+              borrowUsd: totalBorrow,
+              netProfitUsd: batchSim?.netProfitUsd,
+              mevProtection,
+              chainId,
+            });
+            return (
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] px-3 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {SLIPPAGE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.bps}
+                        type="button"
+                        onClick={() => setSlippageBps(preset.bps)}
+                        className={`px-2 py-0.5 text-[11px] font-mono tabular-nums rounded border cursor-pointer ${
+                          slippageBps === preset.bps
+                            ? 'vektor-tricolor-btn border-amber-400'
+                            : 'bg-white dark:bg-[#111724] border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Buffer -${batchRisk.slippageBufferUsd.toFixed(2)}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] rounded border ${
+                        batchRisk.frontRunRisk === 'critical'
+                          ? 'border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400'
+                          : batchRisk.warnings.length > 0
+                            ? 'border-amber-400/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {batchRisk.badgeLabel}
+                    </span>
+                  </div>
+                </div>
+                {batchRisk.warnings.length > 0 && (
+                  <div
+                    role="alert"
+                    className={`flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                      batchRisk.warnings[0].severity === 'critical'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    <span>{batchRisk.warnings[0].message}</span>
+                    {mevProtection === 'public_mempool' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMevProtection(chainId === 'ethereum' ? 'flashbots_fast' : 'mev_blocker')
+                        }
+                        className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold cursor-pointer shrink-0"
+                      >
+                        Enable Private MEV RPC
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {lead.chainIdNum === 1 && onChangeCustomPrivateRpcUrl && (
             <div className="space-y-1">
@@ -991,7 +1107,7 @@ export function BatchExecuteDrawer({
               <button
                 type="button"
                 onClick={onOpenExecutorSetup}
-                className="text-sky-600 dark:text-sky-400 font-semibold hover:underline shrink-0 cursor-pointer"
+                className="text-amber-600 dark:text-amber-400 font-semibold hover:underline shrink-0 cursor-pointer"
               >
                 Configure
               </button>
@@ -1001,7 +1117,7 @@ export function BatchExecuteDrawer({
           {/* Simulation Loading / Error / Results */}
           {simLoading && (
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B0F17] p-4 flex items-center gap-2.5 text-xs text-slate-500">
-              <Loader2 className="w-4 h-4 animate-spin text-sky-500" />
+              <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
               <span>Quoting all {opportunities.length} legs & encoding multi-call batch calldata...</span>
             </div>
           )}
@@ -1040,7 +1156,7 @@ export function BatchExecuteDrawer({
                     <Flame className="w-3 h-3 text-amber-500" />
                     <span>Single-Tx Gas Amortization</span>
                   </div>
-                  <div className="text-xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400 mt-0.5">
+                  <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
                     -{batchSim.gasSavingsPct.toFixed(1)}% gas
                   </div>
                   <div className="text-[10px] font-mono text-slate-400 mt-0.5">
@@ -1056,7 +1172,7 @@ export function BatchExecuteDrawer({
                   <button
                     type="button"
                     onClick={() => setSimTrigger((v) => v + 1)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
                   >
                     <RefreshCw className="w-3 h-3" />
                     <span>Re-Simulate</span>
@@ -1090,7 +1206,7 @@ export function BatchExecuteDrawer({
                   <button
                     type="button"
                     onClick={handleCopyCalldata}
-                    className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 shrink-0 cursor-pointer"
                   >
                     <Copy className="w-3 h-3" />
                     <span>{copiedCalldata ? 'Copied' : 'Copy Hex'}</span>
@@ -1190,7 +1306,7 @@ export function BatchExecuteDrawer({
             <button
               type="button"
               onClick={() => void onConnectWallet()}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-lg bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs rounded-lg vektor-tricolor-btn cursor-pointer"
             >
               <Wallet className="w-4 h-4" />
               <span>Connect Signer Wallet</span>
@@ -1233,7 +1349,7 @@ export function BatchExecuteDrawer({
                 disabled={!batchReadiness.canExecuteDryRun}
                 title={batchReadiness.disabledReason ?? 'Simulate batch paper dry-run'}
                 onClick={() => void handleExecuteBatch(true)}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-lg bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shadow-sm"
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs rounded-lg vektor-tricolor-btn disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 {execBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Layers className="w-4 h-4" />}
                 <span>Simulate Batch Dry-Run ({opportunities.length} Calls)</span>

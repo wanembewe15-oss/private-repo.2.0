@@ -87,6 +87,8 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
   const [loanSize, setLoanSize] = useState<number>(50);
   const [selectedLender, setSelectedLender] = useState<"aave_v3" | "balancer_v2" | "uniswap_v3">("balancer_v2");
   const [verificationOpen, setVerificationOpen] = useState<boolean>(false);
+  const [showAllChains, setShowAllChains] = useState<boolean>(false);
+  const [showCustomAsset, setShowCustomAsset] = useState<boolean>(false);
 
   const explorerBase =
     CHAIN_OPTIONS.find((c) => c.key === chainId)?.explorer ?? 'https://etherscan.io/address/';
@@ -112,6 +114,12 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
     runVerification();
   }, [runVerification]);
 
+  const displayedChains = showAllChains ? CHAIN_OPTIONS : CHAIN_OPTIONS.slice(0, 5);
+  const recommendedLender =
+    report?.lenders.find((l) => l.provider === 'balancer_v2' && l.status === 'verified') ??
+    report?.lenders.find((l) => l.status === 'verified') ??
+    report?.lenders[0];
+
   return (
     <div className="space-y-3 font-mono">
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
@@ -124,37 +132,74 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={runVerification}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-sans font-semibold rounded-md bg-cyan-400 text-slate-950 hover:bg-cyan-300 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap self-start"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{loading ? 'Verifying...' : 'Re-verify'}</span>
-        </button>
+        <div className="flex items-center gap-2 self-start">
+          <button
+            type="button"
+            onClick={() => setShowCustomAsset((prev) => !prev)}
+            className={`px-2.5 py-1.5 text-[10px] rounded-md border cursor-pointer ${showCustomAsset ? 'vektor-tricolor-pill text-amber-200 font-semibold' : 'border-slate-800 bg-[#0F1622] text-slate-300 hover:border-slate-700'}`}
+          >
+            {showCustomAsset ? 'Hide custom asset' : 'Custom token'}
+          </button>
+          <button
+            type="button"
+            onClick={runVerification}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-sans rounded-md vektor-tricolor-btn disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{loading ? 'Verifying...' : 'Re-verify'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Network and loan controls */}
-      <div className="rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
+      <div className="rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2 space-y-2">
         <div className="flex items-center justify-between gap-3">
           <span className="text-[9px] text-slate-500">Network</span>
           {report && <span className="text-[9px] text-slate-500">Verified <strong className="text-slate-300">{Math.max(1, Math.floor((Date.now() - report.checkedAt) / 1000))}s ago</strong> · block <strong className="text-slate-300">{report.blockNumber.toLocaleString()}</strong></span>}
         </div>
-        <div className="mt-1.5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-            {CHAIN_OPTIONS.slice(0, 5).map((chain) => (
-              <button key={chain.key} type="button" onClick={() => { setChainId(chain.key); setCustomAsset(''); setCustomSymbol(''); }} className={`rounded px-2 py-1 text-[10px] whitespace-nowrap ${chainId === chain.key ? 'border border-slate-600 bg-slate-700/80 text-slate-100' : 'text-slate-500'}`}>{chain.name.replace(' Mainnet', '').replace(' C-Chain', '').replace(' PoS', '')}</button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1">
+            {displayedChains.map((chain) => (
+              <button key={chain.key} type="button" onClick={() => { setChainId(chain.key); setCustomAsset(''); setCustomSymbol(''); }} className={`rounded px-2 py-1 text-[10px] whitespace-nowrap cursor-pointer border ${chainId === chain.key ? 'vektor-tricolor-pill text-amber-200 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>{chain.name.replace(' Mainnet', '').replace(' C-Chain', '').replace(' PoS', '')}</button>
             ))}
-            <button type="button" className="rounded px-2 py-1 text-[10px] text-slate-500">+10 more</button>
+            <button type="button" onClick={() => setShowAllChains((prev) => !prev)} className="rounded border border-amber-400/35 px-2 py-1 text-[10px] text-amber-300 hover:border-emerald-400/50 cursor-pointer">
+              {showAllChains ? 'Show fewer' : `+${CHAIN_OPTIONS.length - 5} more`}
+            </button>
           </div>
-          <div className="hidden sm:flex items-center gap-1">
+          <div className="flex items-center gap-1">
             {[10, 50, 100, 500, 15000].map((size) => (
-              <button key={size} type="button" onClick={() => setLoanSize(size)} className={`rounded px-2 py-1 text-[10px] ${loanSize === size ? 'bg-slate-600 text-slate-100' : 'text-slate-500'}`}>{size.toLocaleString()}</button>
+              <button key={size} type="button" onClick={() => setLoanSize(size)} className={`rounded px-2 py-1 text-[10px] cursor-pointer border ${loanSize === size ? 'vektor-tricolor-pill text-amber-200 font-semibold' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>{size.toLocaleString()}</button>
             ))}
           </div>
           {report && <div className="shrink-0 text-right"><span className="block text-[9px] text-slate-500">Asset</span><span className="text-slate-300">{report.assetSymbol} · ${report.assetPriceUsd.toLocaleString()}</span><span className="block max-w-[180px] truncate text-[9px] text-slate-600">{report.assetAddress}</span></div>}
         </div>
+        {showCustomAsset && (
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px_auto] gap-2 border-t border-slate-800 pt-2">
+            <input
+              type="text"
+              value={customAsset}
+              onChange={(e) => setCustomAsset(e.target.value)}
+              placeholder="Custom ERC-20 address (0x...)"
+              className="rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[10px] text-slate-200"
+            />
+            <input
+              type="text"
+              value={customSymbol}
+              onChange={(e) => setCustomSymbol(e.target.value.toUpperCase())}
+              placeholder="Symbol (e.g. WBTC)"
+              className="rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-[10px] text-slate-200"
+            />
+            <button
+              type="button"
+              onClick={() => void runVerification()}
+              disabled={loading}
+              className="rounded vektor-tricolor-btn px-3 py-1.5 font-sans text-[10px] cursor-pointer disabled:opacity-50"
+            >
+              Verify token
+            </button>
+          </div>
+        )}
       </div>
 
       {error && (
@@ -165,9 +210,28 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
 
       {/* Pinned Snapshot Metadata Strip */}
       {report && (
-        <div className="flex items-center justify-between rounded-md border border-emerald-500/20 bg-emerald-500/[0.08] px-3 py-2 text-[10px] text-emerald-300">
-          <span>✓&nbsp; Use Balancer V2 Vault &nbsp; Zero fee and enough liquidity for {loanSize.toLocaleString()} {report.assetSymbol}, saving $36.80 vs 5 bps lenders</span>
-          <button type="button" className="shrink-0 text-cyan-400 hover:underline">Simulate with this lender →</button>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/[0.08] px-3 py-2 text-[10px] text-emerald-300">
+          <span>
+            ✓&nbsp; Recommended: {recommendedLender?.providerLabel ?? 'Balancer V2 Vault'} ({recommendedLender?.feePctLabel ?? '0.00%'}) for {loanSize.toLocaleString()} {report.assetSymbol}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const target = (recommendedLender?.provider ?? selectedLender) as "aave_v3" | "balancer_v2" | "uniswap_v3";
+              setSelectedLender(target);
+              onSimulateWithLender?.({
+                chainId,
+                lender: target,
+                assetSymbol: report.assetSymbol,
+                assetAddress: report.assetAddress,
+                assetPriceUsd: report.assetPriceUsd,
+                loanSizeTokens: loanSize,
+              });
+            }}
+            className="shrink-0 font-semibold text-amber-300 hover:underline cursor-pointer"
+          >
+            Simulate with this lender →
+          </button>
         </div>
       )}
 
@@ -181,7 +245,7 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
               role="button"
               tabIndex={0}
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setSelectedLender(lender.provider as "aave_v3" | "balancer_v2" | "uniswap_v3"); }}
-              className={`bg-[#0F1622] border rounded-md p-3 flex flex-col justify-between space-y-3 cursor-pointer transition-colors ${selectedLender === lender.provider ? 'border-cyan-400 ring-1 ring-cyan-400/30' : 'border-slate-800 hover:border-slate-700'}`}
+              className={`bg-[#0F1622] border rounded-md p-3 flex flex-col justify-between space-y-3 cursor-pointer transition-colors ${selectedLender === lender.provider ? 'border-amber-400 ring-1 ring-amber-400/35' : 'border-slate-800 hover:border-slate-700'}`}
             >
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
@@ -190,7 +254,7 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
                       <h3 className="text-sm font-sans font-semibold text-slate-100">
                         {lender.providerLabel}
                       </h3>
-                      {selectedLender === lender.provider && <span className="rounded border border-cyan-400/40 bg-cyan-400/15 px-1.5 py-0.5 text-[8px] font-semibold text-cyan-300">SELECTED</span>}
+                      {selectedLender === lender.provider && <span className="rounded border border-amber-400/40 bg-amber-400/15 px-1.5 py-0.5 text-[8px] font-semibold text-amber-300">SELECTED</span>}
                       {lender.provider === 'balancer_v2' && <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[8px] text-slate-300">0 BPS FEE</span>}
                     </div>
                     <LenderStatusText status={lender.status} />
@@ -205,7 +269,7 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
 
                 <div className="pt-2">
                   <div className="mb-1 flex justify-between text-[9px] text-slate-500"><span>Available liquidity</span><span className="text-slate-300">${lender.availableLiquidityUsd != null ? lender.availableLiquidityUsd.toLocaleString(undefined, { maximumFractionDigits: 0 }) : '—'}</span></div>
-                  <div className="h-1.5 overflow-hidden rounded bg-slate-800"><div className="h-full rounded bg-cyan-400" style={{ width: `${lender.availableLiquidityUsd ? Math.max(12, Math.min(100, lender.availableLiquidityUsd / 250000)) : 5}%` }} /></div>
+                  <div className="h-1.5 overflow-hidden rounded bg-slate-800"><div className="h-full rounded bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400" style={{ width: `${lender.availableLiquidityUsd ? Math.max(12, Math.min(100, lender.availableLiquidityUsd / 250000)) : 5}%` }} /></div>
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs">
@@ -232,7 +296,7 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
                         href={`${explorerBase}${lender.contractAddress}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-mono text-sky-600 dark:text-sky-400 hover:underline"
+                        className="inline-flex items-center gap-1 font-mono text-amber-500 dark:text-amber-300 hover:underline"
                       >
                         <span>
                           {lender.contractAddress.slice(0, 6)}...{lender.contractAddress.slice(-4)}
@@ -302,7 +366,7 @@ export function LenderVerifier({ onSimulateWithLender }: { onSimulateWithLender?
                       loanSizeTokens: loanSize,
                     });
                   }}
-                  className={`w-full rounded px-2.5 py-1.5 text-[11px] font-sans font-semibold transition-colors cursor-pointer ${selectedLender === lender.provider ? "bg-cyan-400 text-slate-950 hover:bg-cyan-300" : "border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-cyan-400/50"}`}
+                  className={`w-full rounded px-2.5 py-1.5 text-[11px] font-sans transition-colors cursor-pointer ${selectedLender === lender.provider ? "vektor-tricolor-btn" : "border border-slate-700 bg-slate-800/70 text-slate-200 hover:border-amber-400/50"}`}
                 >
                   Simulate with {lender.providerLabel} →
                 </button>

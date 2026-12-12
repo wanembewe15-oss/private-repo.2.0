@@ -12,6 +12,8 @@ import type { WalletState } from '../utils/wallet.ts';
 import { authFetch, sweepExecutorProfit } from '../utils/wallet.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { evaluateAutoSweep } from '../utils/autoSweepRule.ts';
+import type { TradeWorkflowStepId } from '../lib/workflowPrompts.ts';
+import { TradeWorkflowPrompts } from './TradeWorkflowPrompts.tsx';
 
 interface Props {
   wallet: WalletState;
@@ -27,6 +29,9 @@ interface Props {
   onRequestAuth?: () => void;
   onDisconnect: () => void;
   onConnect: () => void;
+  onNavigateWorkflowStep?: (step: TradeWorkflowStepId) => void;
+  onOpenFullGuide?: () => void;
+  onManageExecutors?: (chainId: 'ethereum' | 'arbitrum' | 'base') => void;
 }
 
 interface TransactionReceiptRequest {
@@ -73,6 +78,9 @@ export function WalletFunds({
   onRequestAuth,
   onDisconnect,
   onConnect,
+  onNavigateWorkflowStep,
+  onOpenFullGuide,
+  onManageExecutors,
 }: Props) {
   const [sampleMode, setSampleMode] = useState(true);
   const [selectedChain, setSelectedChain] = useState<'ethereum' | 'arbitrum' | 'base'>('ethereum');
@@ -80,6 +88,7 @@ export function WalletFunds({
   const [amount, setAmount] = useState('6.1279');
   const [reviewing, setReviewing] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [withdrawalNotice, setWithdrawalNotice] = useState<{ kind: 'info' | 'success' | 'error'; message: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [autoSweepEnabled, setAutoSweepEnabled] = useState(false);
   const [autoSweepThresholdUsd, setAutoSweepThresholdUsd] = useState(250);
@@ -405,14 +414,70 @@ export function WalletFunds({
     }
   }, [authUserEmail, liveBalance, sendTransactionReceipt, wallet.address, wallet.connected]);
 
-  const chainRows = useMemo(() => [
-    { chain: 'Ethereum', native: '0.0412 ETH', usdc: '125.00', profit: '$507.20', value: '$588.96' },
-    { chain: 'Arbitrum', native: '0.0150 ETH', usdc: '0.00', profit: '$210.35', value: '$210.35' },
-    { chain: 'Base', native: '0.0080 ETH', usdc: '45.00', profit: '$0.00', value: '$56.78' },
-    { chain: 'Optimism', native: '0.0100 ETH', usdc: '0.00', profit: '$0.00', value: '$0.00' },
-    { chain: 'Polygon', native: '12.4000 POL', usdc: '0.00', profit: '$0.00', value: '$46.45' },
-    { chain: 'Avalanche', native: '0.5000 AVAX', usdc: '0.00', profit: '$0.00', value: '$0.00' },
-  ], [chains]);
+  const sampleBalances: Record<'ethereum' | 'arbitrum' | 'base', { eth: number; usdc: number }> = {
+    ethereum: { eth: 0.1597, usdc: 125 },
+    arbitrum: { eth: 0.1279, usdc: 0 },
+    base: { eth: 0.0002, usdc: 45 },
+  };
+
+  const selectedChainTelemetryForPct = chains.find((c) => c.chainId === selectedChain);
+  const isExecutorReportMatch = Boolean(
+    executorBalanceReport &&
+      executorBalanceReport.chainId === selectedChain &&
+      executorBalanceReport.executorAddress.toLowerCase() === executorAddressForSelectedChain.toLowerCase()
+  );
+  const matchedExecutorUsdc = isExecutorReportMatch
+    ? executorBalanceReport?.tokens.find((t) => t.symbol.toUpperCase() === 'USDC')?.balanceNum ?? 0
+    : 0;
+  const maxWithdrawAmount = sampleMode
+    ? asset === 'ETH'
+      ? sampleBalances[selectedChain].eth
+      : sampleBalances[selectedChain].usdc
+    : asset === 'ETH'
+      ? isExecutorReportMatch
+        ? executorBalanceReport?.nativeBalance ?? 0
+        : liveBalance?.chains.find((c) => c.chainId === selectedChain)?.nativeBalance ?? 0
+      : isExecutorReportMatch
+        ? matchedExecutorUsdc
+        : liveBalance?.chains.find((c) => c.chainId === selectedChain)?.usdcBalance ?? 0;
+
+  const chainRows = useMemo(() => {
+    if (sampleMode) {
+      return [
+        { chain: 'Ethereum', native: '0.0412 ETH', usdc: '125.00', profit: '$507.20', value: '$588.96', highlight: true },
+        { chain: 'Arbitrum', native: '0.0150 ETH', usdc: '0.00', profit: '$210.35', value: '$210.35', highlight: true },
+        { chain: 'Base', native: '0.0080 ETH', usdc: '45.00', profit: '$0.00', value: '$56.78', highlight: false },
+        { chain: 'Optimism', native: '0.0100 ETH', usdc: '0.00', profit: '$0.00', value: '$0.00', highlight: false },
+        { chain: 'Polygon', native: '12.4000 POL', usdc: '0.00', profit: '$0.00', value: '$46.45', highlight: false },
+        { chain: 'Avalanche', native: '0.5000 AVAX', usdc: '0.00', profit: '$0.00', value: '$0.00', highlight: false },
+      ];
+    }
+    const targetChains = ['ethereum', 'arbitrum', 'base', 'optimism', 'polygon', 'avalanche'] as const;
+    return targetChains.map((cKey) => {
+      const liveChain = liveBalance?.chains.find((c) => c.chainId === cKey);
+      const execMatches =
+        executorBalanceReport &&
+        executorBalanceReport.chainId === cKey &&
+        executorBalanceReport.executorAddress.toLowerCase() ===
+          (cKey === 'ethereum' || cKey === 'arbitrum' || cKey === 'base'
+            ? getExecutorAddress(cKey).toLowerCase()
+            : '');
+      const execUsd =
+        execMatches && executorBalanceReport
+          ? executorBalanceReport.nativeBalanceUsd +
+            executorBalanceReport.tokens.reduce((sum, t) => sum + (t.usdValue ?? 0), 0)
+          : 0;
+      const label = cKey.charAt(0).toUpperCase() + cKey.slice(1);
+      return {
+        chain: label,
+        native: liveChain ? `${liveChain.nativeBalance.toFixed(4)} ${liveChain.nativeSymbol}` : '0.0000 ETH',
+        usdc: liveChain ? liveChain.usdcBalance.toFixed(2) : '0.00',
+        profit: `$${execUsd.toFixed(2)}`,
+        value: liveChain ? `$${liveChain.totalUsd.toFixed(2)}` : '$0.00',
+        highlight: execUsd > 0,
+      };
+    });
+  }, [sampleMode, liveBalance, executorBalanceReport, getExecutorAddress]);
 
   const copyAddress = async () => {
     await navigator.clipboard?.writeText(address);
@@ -421,13 +486,23 @@ export function WalletFunds({
   };
 
   const selectPercent = (percent: '25%' | '50%' | '75%' | 'Max') => {
-    const values = { '25%': '1.5320', '50%': '3.0639', '75%': '4.5959', Max: '6.1279' };
-    setAmount(values[percent]);
+    const ratio = percent === '25%' ? 0.25 : percent === '50%' ? 0.5 : percent === '75%' ? 0.75 : 1;
+    const computed = maxWithdrawAmount * ratio;
+    const decimals = asset === 'ETH' ? 4 : 2;
+    setAmount(computed.toFixed(decimals));
+    setReviewed(false);
+    setWithdrawalNotice(null);
   };
 
   const reviewWithdrawal = async () => {
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setWithdrawalNotice({ kind: 'error', message: 'Enter a valid withdrawal amount greater than 0.' });
+      return;
+    }
     setReviewing(true);
     setReviewed(false);
+    setWithdrawalNotice(null);
     try {
       const chainIdNum = selectedChain === 'ethereum' ? 1 : selectedChain === 'arbitrum' ? 42161 : 8453;
       const usdcAddresses: Record<typeof selectedChain, string> = {
@@ -435,17 +510,29 @@ export function WalletFunds({
         arbitrum: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
         base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bDa02913',
       };
-      await sweepExecutorProfit({
+      const dryRunOnly = sampleMode || !isLiveMode || emergencyPaused || !wallet.connected;
+      const receipt = await sweepExecutorProfit({
         chainId: selectedChain,
         chainIdNum,
         executorAddress: getExecutorAddress(selectedChain),
-        recipientAddress: wallet.address ?? '0x2aaF3c91d27fB4912F7',
+        recipientAddress: wallet.address ?? '0x2aaF3c91d27fB4912F7000000000000000007fB4',
         kind: asset === 'ETH' ? 'native' : 'token',
         tokenAddress: asset === 'USDC' ? usdcAddresses[selectedChain] : undefined,
         assetSymbol: asset,
-        dryRunOnly: true,
+        dryRunOnly,
       });
       setReviewed(true);
+      setWithdrawalNotice({
+        kind: receipt.status === 'confirmed' ? 'success' : 'info',
+        message: dryRunOnly
+          ? `Prepared ${numericAmount} ${asset} ${asset === 'ETH' ? 'sweepETH' : 'sweepToken'} dry-run from ${selectedChain} executor (${receipt.detail}).${selectedChainTelemetryForPct ? ` Est. gas ~$${(95_000 * selectedChainTelemetryForPct.totalGasGwei * 1e-9 * (selectedChainTelemetryForPct.nativePriceUsd || 3000)).toFixed(2)}.` : ''}`
+          : receipt.detail,
+      });
+    } catch (err) {
+      setWithdrawalNotice({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Unable to prepare withdrawal.',
+      });
     } finally {
       setReviewing(false);
     }
@@ -622,43 +709,56 @@ export function WalletFunds({
           <p className="mt-0.5 text-[10px] text-slate-500">Your connected wallet, what each executor holds, and moving real profit out.</p>
         </div>
         <label className="flex shrink-0 items-center gap-2 text-[9px] text-slate-400">
-          <button type="button" onClick={() => setSampleMode((value) => !value)} className={`h-4 w-8 rounded-full p-0.5 ${sampleMode ? 'bg-cyan-400' : 'bg-slate-700'}`}>
+          <button type="button" onClick={() => setSampleMode((value) => !value)} className={`h-4 w-8 rounded-full p-0.5 cursor-pointer ${sampleMode ? 'bg-gradient-to-r from-red-500 via-amber-400 to-emerald-500' : 'bg-slate-700'}`}>
             <span className={`block h-3 w-3 rounded-full bg-white transition ${sampleMode ? 'translate-x-4' : ''}`} />
           </button>
           Preview with sample funds
         </label>
       </div>
 
+      <TradeWorkflowPrompts
+        currentStep="withdraw"
+        onNavigateStep={onNavigateWorkflowStep}
+        onOpenFullGuide={onOpenFullGuide}
+      />
+
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
         <div className="space-y-3 lg:col-span-8">
           <section className="rounded-md border border-slate-800 bg-[#0F1622] p-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="grid h-9 w-9 place-items-center rounded-full bg-slate-700 font-sans text-sm font-bold text-slate-100">R</span>
+                <span className="grid h-9 w-9 place-items-center rounded-full bg-slate-700 font-sans text-sm font-bold text-slate-100">
+                  {(wallet.walletName?.[0] ?? 'R').toUpperCase()}
+                </span>
                 <div>
-                  <div className="text-slate-100">Rabby Wallet <span className="ml-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[8px] text-emerald-400">● Connected</span></div>
+                  <div className="text-slate-100">
+                    {wallet.connected ? wallet.walletName || 'Connected Wallet' : 'Sample Wallet Preview'}{' '}
+                    <span className={`ml-1 rounded border px-1.5 py-0.5 text-[8px] ${wallet.connected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}`}>
+                      {wallet.connected ? '● Connected' : '○ Disconnected'}
+                    </span>
+                  </div>
                   <div className="mt-0.5 text-[9px] text-slate-500">{displayAddress}</div>
                 </div>
               </div>
               <div className="flex gap-1.5">
-                <button type="button" onClick={() => void copyAddress()} className="rounded border border-slate-800 px-2 py-1.5 text-[9px] text-slate-400"><Copy className="mr-1 inline h-3 w-3" />{copied ? 'Copied' : 'Copy address'}</button>
-                <a href={`https://etherscan.io/address/${address}`} target="_blank" rel="noreferrer" className="rounded border border-slate-800 px-2 py-1.5 text-[9px] text-slate-400">Explorer <ExternalLink className="inline h-3 w-3" /></a>
-                <button type="button" onClick={wallet.connected ? onDisconnect : onConnect} className="rounded border border-slate-800 px-2 py-1.5 text-[9px] text-slate-400">{wallet.connected ? 'Disconnect' : 'Connect'}</button>
+                <button type="button" onClick={() => void copyAddress()} className="rounded border border-slate-800 px-2 py-1.5 text-[9px] text-slate-300 hover:border-slate-700 cursor-pointer"><Copy className="mr-1 inline h-3 w-3" />{copied ? 'Copied' : 'Copy address'}</button>
+                <a href={`https://etherscan.io/address/${address}`} target="_blank" rel="noreferrer" className="rounded border border-slate-800 px-2 py-1.5 text-[9px] text-slate-300 hover:border-slate-700">Explorer <ExternalLink className="inline h-3 w-3" /></a>
+                <button type="button" onClick={wallet.connected ? onDisconnect : onConnect} className="rounded border border-slate-800 px-2 py-1.5 text-[9px] text-slate-200 hover:border-amber-400/60 cursor-pointer">{wallet.connected ? 'Disconnect' : 'Connect'}</button>
               </div>
             </div>
             <div className="mt-3 grid grid-cols-3 divide-x divide-slate-800 border-t border-slate-800 pt-3">
-              <div><span className="text-[9px] text-slate-500">Network</span><span className="mt-1 block text-slate-300">Ethereum Mainnet</span></div>
-              <div className="pl-3"><span className="text-[9px] text-slate-500">Total across chains</span><span className="mt-1 block text-slate-100">$588.96</span></div>
-              <div className="pl-3"><span className="text-[9px] text-slate-500">Gas for live trading</span><span className="mt-1 block text-emerald-400">Ready on 4 chains</span></div>
+              <div><span className="text-[9px] text-slate-500">Network</span><span className="mt-1 block text-slate-300">{wallet.connected && liveBalance?.activeChain ? liveBalance.activeChain.chainName : 'Ethereum Mainnet'}</span></div>
+              <div className="pl-3"><span className="text-[9px] text-slate-500">Total across chains</span><span className="mt-1 block text-slate-100">{sampleMode ? '$588.96' : liveBalance ? `$${liveBalance.totalPortfolioUsd.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '$0.00'}</span></div>
+              <div className="pl-3"><span className="text-[9px] text-slate-500">Gas for live trading</span><span className="mt-1 block text-emerald-400">{sampleMode ? 'Ready on 4 chains' : liveBalance ? `Ready on ${liveBalance.chains.filter((c) => c.nativeBalance > 0).length} chains` : 'Connect wallet'}</span></div>
             </div>
           </section>
 
           <section className="rounded-md border border-slate-800 bg-[#0F1622]">
             <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
               <div><span className="font-sans text-xs font-semibold text-slate-200">Balances by chain</span><span className="ml-2 text-[9px] text-slate-500">wallet + executor</span></div>
-              <button type="button" onClick={() => void refreshExecutorBalance()} disabled={executorBalanceLoading || sampleMode} className="flex items-center gap-1 text-[9px] text-slate-500 disabled:opacity-40"><RefreshCw className={`h-3 w-3 ${executorBalanceLoading ? 'animate-spin' : ''}`} />Refresh</button>
+              <button type="button" onClick={() => void refreshExecutorBalance()} disabled={executorBalanceLoading || sampleMode} className="flex items-center gap-1 text-[9px] text-slate-400 hover:text-slate-200 disabled:opacity-40 cursor-pointer"><RefreshCw className={`h-3 w-3 ${executorBalanceLoading ? 'animate-spin' : ''}`} />Refresh</button>
             </div>
-            <div className="grid grid-cols-[1.2fr_1fr_1fr_1.2fr_.7fr] px-3 py-2 text-[8px] text-slate-600">
+            <div className="grid grid-cols-[1.2fr_1fr_1fr_1.2fr_.7fr] px-3 py-2 text-[8px] text-slate-500">
               <span>CHAIN</span><span>WALLET NATIVE</span><span>WALLET USDC</span><span>EXECUTOR PROFIT</span><span>VALUE</span>
             </div>
             {chainRows.map((row) => (
@@ -666,7 +766,7 @@ export function WalletFunds({
                 <span className="text-slate-300">{row.chain}</span>
                 <span>{row.native}</span>
                 <span>{row.usdc}</span>
-                <span className={row.chain === 'Ethereum' || row.chain === 'Arbitrum' ? 'text-cyan-300' : 'text-slate-500'}>{row.profit}</span>
+                <span className={row.highlight ? 'text-emerald-300' : 'text-slate-500'}>{row.profit}</span>
                 <span>{row.value}</span>
               </div>
             ))}
@@ -678,15 +778,29 @@ export function WalletFunds({
           <section className="rounded-md border border-slate-800 bg-[#0F1622] p-3">
             <div className="mb-2 flex items-center justify-between">
               <span className="font-sans text-xs font-semibold text-slate-200">Executor contracts</span>
-              <button type="button" className="text-[9px] text-slate-500">Manage executors</button>
+              <button
+                type="button"
+                onClick={() => onManageExecutors?.(selectedChain)}
+                className="rounded border border-amber-400/40 bg-amber-400/10 px-2 py-1 text-[9px] text-amber-300 hover:bg-amber-400/20 cursor-pointer"
+              >
+                Manage executors
+              </button>
             </div>
-            <div className="grid grid-cols-[1.2fr_1.3fr_1fr] border-t border-slate-800 py-2">
-              <span className="text-slate-300">Ethereum</span><span className="text-slate-500">0x275F6B…8A3676</span><span className="text-right text-emerald-400">Deployed · verified</span>
-            </div>
-            <div className="grid grid-cols-[1.2fr_1.3fr_1fr] border-t border-slate-800 py-2">
-              <span className="text-slate-300">Arbitrum</span><span className="text-slate-500">{executorAddress.slice(0, 8)}…{executorAddress.slice(-6)}</span><span className="text-right text-slate-500">Simulation only</span>
-            </div>
-            <div className="border-t border-slate-800 pt-2 text-[9px] text-slate-500">Owner: your wallet</div>
+            {(['ethereum', 'arbitrum', 'base'] as const).map((chKey) => {
+              const addr = getExecutorAddress(chKey);
+              const label = chKey === 'ethereum' ? 'Ethereum' : chKey === 'arbitrum' ? 'Arbitrum' : 'Base';
+              const isConfigured = /^0x[0-9a-fA-F]{40}$/.test(addr) && !/^0x0+$/i.test(addr) && !addr.toLowerCase().endsWith('dead');
+              return (
+                <div key={chKey} className="grid grid-cols-[1.2fr_1.3fr_1fr] border-t border-slate-800 py-2">
+                  <span className="text-slate-300">{label}</span>
+                  <span className="text-slate-400">{addr ? `${addr.slice(0, 8)}…${addr.slice(-6)}` : 'Not set'}</span>
+                  <span className={`text-right ${isLiveMode && isConfigured ? 'text-emerald-400' : 'text-slate-400'}`}>
+                    {isLiveMode && isConfigured ? 'Configured · Live' : 'Simulation mode'}
+                  </span>
+                </div>
+              );
+            })}
+            <div className="border-t border-slate-800 pt-2 text-[9px] text-slate-500">Owner: your wallet ({allowlistedAddress})</div>
           </section>
         </div>
 
@@ -695,39 +809,64 @@ export function WalletFunds({
           <div className="text-[9px] text-slate-500">1 · From executor</div>
           <div className="mt-1 grid grid-cols-3 gap-1">
             {([
-              ['ethereum', 'Ethereum', '0.1597 ETH'],
-              ['arbitrum', 'Arbitrum', '0.1279 ETH'],
-              ['base', 'Base', '0.0002 ETH'],
-            ] as const).map(([key, label, balance]) => (
-              <button key={key} type="button" onClick={() => setSelectedChain(key)} className={`rounded border px-2 py-2 text-left ${selectedChain === key ? 'border-cyan-400/40 bg-cyan-400/10' : 'border-slate-800'}`}>
-                <span className="block text-[9px] text-slate-300">{label}</span><span className="text-[8px] text-slate-500">{asset === 'ETH' ? balance : '125 USDC'}</span>
-              </button>
-            ))}
+              ['ethereum', 'Ethereum', '0.1597 ETH', '125 USDC'],
+              ['arbitrum', 'Arbitrum', '0.1279 ETH', '0 USDC'],
+              ['base', 'Base', '0.0002 ETH', '45 USDC'],
+            ] as const).map(([key, label, sampleEth, sampleUsdc]) => {
+              const liveMatch =
+                !sampleMode && executorBalanceReport?.chainId === key ? executorBalanceReport : null;
+              const liveEthText = liveMatch
+                ? `${liveMatch.nativeBalance.toFixed(4)} ETH`
+                : `${(liveBalance?.chains.find((c) => c.chainId === key)?.nativeBalance ?? 0).toFixed(4)} ETH`;
+              const liveUsdcText = liveMatch
+                ? `${(liveMatch.tokens.find((t) => t.symbol.toUpperCase() === 'USDC')?.balanceNum ?? 0).toFixed(2)} USDC`
+                : `${(liveBalance?.chains.find((c) => c.chainId === key)?.usdcBalance ?? 0).toFixed(2)} USDC`;
+              return (
+                <button key={key} type="button" onClick={() => { setSelectedChain(key); setReviewed(false); setWithdrawalNotice(null); }} className={`rounded border px-2 py-2 text-left cursor-pointer ${selectedChain === key ? 'vektor-tricolor-pill border-amber-400/60' : 'border-slate-800 hover:border-slate-700'}`}>
+                  <span className="block text-[9px] text-slate-200">{label}</span>
+                  <span className="text-[8px] text-slate-500">{asset === 'ETH' ? (sampleMode ? sampleEth : liveEthText) : (sampleMode ? sampleUsdc : liveUsdcText)}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="mt-3 text-[9px] text-slate-500">2 · Amount</div>
           <div className="mt-1 flex items-center rounded border border-slate-800 bg-[#090D16] px-2">
-            <input value={amount} onChange={(event) => setAmount(event.target.value)} className="w-full bg-transparent py-2 text-slate-100" />
+            <input value={amount} onChange={(event) => { setAmount(event.target.value); setReviewed(false); }} className="w-full bg-transparent py-2 text-slate-100 outline-none" />
             <div className="flex">
-              <button type="button" onClick={() => setAsset('ETH')} className={`border-l border-slate-800 px-2 py-1 ${asset === 'ETH' ? 'text-cyan-300' : 'text-slate-500'}`}>ETH</button>
-              <button type="button" onClick={() => setAsset('USDC')} className={`px-2 py-1 ${asset === 'USDC' ? 'text-cyan-300' : 'text-slate-500'}`}>USDC</button>
+              <button type="button" onClick={() => { setAsset('ETH'); setReviewed(false); }} className={`border-l border-slate-800 px-2 py-1 cursor-pointer ${asset === 'ETH' ? 'text-amber-300 font-semibold' : 'text-slate-500'}`}>ETH</button>
+              <button type="button" onClick={() => { setAsset('USDC'); setReviewed(false); }} className={`px-2 py-1 cursor-pointer ${asset === 'USDC' ? 'text-emerald-300 font-semibold' : 'text-slate-500'}`}>USDC</button>
             </div>
           </div>
           <div className="mt-1.5 grid grid-cols-4 gap-1">
-            {(['25%', '50%', '75%', 'Max'] as const).map((percent) => <button key={percent} type="button" onClick={() => selectPercent(percent)} className="rounded border border-slate-800 py-1 text-[8px] text-slate-400">{percent}</button>)}
+            {(['25%', '50%', '75%', 'Max'] as const).map((percent) => <button key={percent} type="button" onClick={() => selectPercent(percent)} className="rounded border border-slate-800 py-1 text-[8px] text-slate-300 hover:border-amber-400/60 cursor-pointer">{percent}</button>)}
           </div>
 
           <div className="mt-3 text-[9px] text-slate-500">3 · To</div>
           <div className="mt-1 rounded border border-slate-800 bg-[#090D16] px-2 py-2">
             <div className="flex items-center gap-2"><Wallet className="h-3.5 w-3.5 text-slate-500" /><span>{allowlistedAddress}</span></div>
-            <div className="mt-1 text-[8px] text-slate-600">Connected wallet · only allowlisted address</div>
+            <div className="mt-1 text-[8px] text-slate-500">Connected wallet · only allowlisted address</div>
           </div>
 
           <div className="mt-2 flex justify-between text-[9px]"><span className="text-slate-500">Network fee</span><span className="text-slate-300">~0.0002 ETH</span></div>
           <div className="mt-1 flex justify-between text-[9px]"><span className="text-slate-500">You receive</span><span className="text-slate-100">{amount} {asset}</span></div>
-          <button type="button" onClick={() => void reviewWithdrawal()} disabled={reviewing} className="mt-3 h-9 w-full rounded bg-cyan-400 font-sans text-xs font-bold text-slate-950 disabled:opacity-50">
-            {reviewing ? 'Preparing withdrawal...' : reviewed ? 'Withdrawal prepared' : 'Review withdrawal'}
+          <button type="button" onClick={() => void reviewWithdrawal()} disabled={reviewing} className="mt-3 h-9 w-full rounded vektor-tricolor-btn font-sans text-xs disabled:opacity-50 cursor-pointer">
+            {reviewing ? 'Preparing withdrawal...' : reviewed ? 'Withdrawal prepared ✓' : 'Review withdrawal'}
           </button>
+          {withdrawalNotice && (
+            <div
+              role={withdrawalNotice.kind === 'error' ? 'alert' : 'status'}
+              className={`mt-2 rounded border px-2 py-1.5 text-[9px] ${
+                withdrawalNotice.kind === 'error'
+                  ? 'border-red-500/30 bg-red-500/10 text-red-300'
+                  : withdrawalNotice.kind === 'success'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+              }`}
+            >
+              {withdrawalNotice.message}
+            </div>
+          )}
 
           <div className="mt-3 border-t border-slate-800 pt-2">
             <div className="mb-1 flex items-center justify-between gap-2">
@@ -750,7 +889,7 @@ export function WalletFunds({
                   testReceiptStatus === 'sent'
                     ? 'border-emerald-500/25 bg-emerald-500/5 text-emerald-300'
                     : testReceiptStatus === 'sending'
-                      ? 'border-cyan-500/25 bg-cyan-500/5 text-cyan-300'
+                      ? 'border-amber-500/25 bg-amber-500/5 text-amber-300'
                       : 'border-rose-500/25 bg-rose-500/5 text-rose-300'
                 }`}
               >
@@ -791,7 +930,7 @@ export function WalletFunds({
                 role="switch"
                 aria-checked={autoSweepEnabled}
                 onClick={() => setAutoSweepEnabled((enabled) => !enabled)}
-                className={`h-4 w-8 rounded-full p-0.5 ${autoSweepEnabled ? 'bg-cyan-400' : 'bg-slate-700'}`}
+                className={`h-4 w-8 rounded-full p-0.5 cursor-pointer ${autoSweepEnabled ? 'bg-gradient-to-r from-red-500 via-amber-400 to-emerald-500' : 'bg-slate-700'}`}
               >
                 <span className={`block h-3 w-3 rounded-full bg-white transition ${autoSweepEnabled ? 'translate-x-4' : ''}`} />
               </button>
@@ -847,7 +986,7 @@ export function WalletFunds({
               type="button"
               onClick={() => void queueAutoSweep()}
               disabled={!canQueueSweep || autoSweepBusy}
-              className="mt-2 h-8 w-full rounded bg-cyan-400 font-sans text-[10px] font-bold text-slate-950 disabled:cursor-not-allowed disabled:opacity-40"
+              className="mt-2 h-8 w-full rounded vektor-tricolor-btn font-sans text-[10px] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               {autoSweepBusy
                 ? 'Submitting sweep...'
