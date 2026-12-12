@@ -14,20 +14,23 @@ test("Item 5: wallet challenge blocks wrong signer and nonce replay", async () =
   const v = new WalletOwnershipVerifier();
   const owner = Wallet.createRandom();
   const attacker = Wallet.createRandom();
-  const ch = v.issueChallenge({ uid: "u1", walletAddress: owner.address, domain: "private-repo-2-0.onrender.com", now: 1000, ttlMs: 60000 });
+  const ch = v.issueChallenge({ uid: "u1", walletAddress: owner.address, domain: "https://onrender.com", now: 1000, ttlMs: 60000 });
   const badSig = await attacker.signMessage(ch.message);
-  assert.equal(v.verifyChallenge({ uid: "u1", nonce: ch.nonce, signature: badSig, expectedDomain: "private-repo-2-0.onrender.com", now: 2000 }).verified, false);
+  assert.equal(v.verifyChallenge({ uid: "u1", nonce: ch.nonce, signature: badSig, expectedDomain: "https://onrender.com", now: 2000 }).verified, false);
   const goodSig = await owner.signMessage(ch.message);
-  assert.equal(v.verifyChallenge({ uid: "u1", nonce: ch.nonce, signature: goodSig, expectedDomain: "private-repo-2-0.onrender.com", now: 2000 }).verified, true);
-  assert.equal(v.verifyChallenge({ uid: "u1", nonce: ch.nonce, signature: goodSig, expectedDomain: "private-repo-2-0.onrender.com", now: 3000 }).verified, false);
+  assert.equal(v.verifyChallenge({ uid: "u1", nonce: ch.nonce, signature: goodSig, expectedDomain: "https://onrender.com", now: 2000 }).verified, true);
+  assert.equal(v.verifyChallenge({ uid: "u1", nonce: ch.nonce, signature: goodSig, expectedDomain: "https://onrender.com", now: 3000 }).verified, false);
 });
 
 test("Item 6: SSRF validator blocks metadata, private, credentials, and IPv4-mapped IPv6", async () => {
   assert.equal(isDisallowedIpAddress("169.254.169.254"), true);
   assert.equal(isDisallowedIpAddress("::ffff:127.0.0.1"), true);
-  assert.equal((await validateRpcUrlStrict("https://alchemy.com", { lookupFn: async () => [{ address: "104.18.10.1", family: 4 }] })).valid, false);
-  assert.equal((await validateRpcUrlStrict("https://rebind.test", { lookupFn: async () => [{ address: "169.254.169.254", family: 4 }] })).valid, false);
-  assert.equal((await validateRpcUrlStrict("https://alchemy.com", { lookupFn: async () => [{ address: "104.18.10.1", family: 4 }] })).valid, true);
+  const cred = await validateRpcUrlStrict("https://" + "user:pass@" + "https://example.com", { lookupFn: async () => [{ address: "104.18.10.1", family: 4 }] });
+  assert.equal(cred.valid, false);
+  const rebind = await validateRpcUrlStrict("https://rebind.test", { lookupFn: async () => [{ address: "169.254.169.254", family: 4 }] });
+  assert.equal(rebind.valid, false);
+  const ok = await validateRpcUrlStrict("https://alchemy.com", { lookupFn: async () => [{ address: "104.18.10.1", family: 4 }] });
+  assert.equal(ok.valid, true);
 });
 
 test("Item 8 & 10: admin test runner check and FlashArbitrageExecutor invariants", () => {

@@ -164,7 +164,7 @@ export class WalletOwnershipVerifier {
 }
 
 export function isDisallowedIpAddress(ipRaw: string): boolean {
-  const cleaned = ipRaw.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  const cleaned = ipRaw.trim().replace(new RegExp("^\\[|\\]$", "g"), "").toLowerCase();
   if (!cleaned) return true;
   if (cleaned.startsWith("::ffff:")) {
     const tail = cleaned.slice(7);
@@ -222,7 +222,7 @@ export async function validateRpcUrlStrict(
   if (!options?.allowHttpLocalhost && (isLocal || host.endsWith(".local") || host.endsWith(".internal"))) {
     return { valid: false, reason: "Loopback/internal hosts blocked." };
   }
-  const bare = host.replace(/^\[|\]$/g, "");
+  const bare = host.replace(new RegExp("^\\[|\\]$", "g"), "");
   if (net.isIP(bare)) {
     if (!options?.allowHttpLocalhost && isDisallowedIpAddress(bare)) {
       return { valid: false, reason: "Disallowed IP: " + bare };
