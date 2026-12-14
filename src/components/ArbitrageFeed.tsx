@@ -114,7 +114,7 @@ export function ArbitrageFeed(props: Props) {
   }, [source]);
   const filtered = useMemo(() => {
     if (chainFilter === 'l2_midcap') return prioritizeL2MidCapOpportunities(source);
-    if (chainFilter === 'profitable') return source.filter((item) => item.netProfitUsd > 0);
+    if (chainFilter === 'profitable') return source.filter((item) => (loanSolutions.get(item.id)?.expectedNetUsd ?? item.netProfitUsd) > 0);
     if (chainFilter === '20bps') return source.filter((item) => item.grossSpreadBps >= 20);
     return source;
   }, [source, chainFilter]);
@@ -244,6 +244,8 @@ export function ArbitrageFeed(props: Props) {
           {filtered.length === 0 && <div className="px-3 py-6 text-center text-slate-500">{feedMode === 'demo' ? 'No demo samples are available.' : props.loading ? 'Scanning for live opportunities…' : 'No live opportunities are currently available.'}</div>}
           {filtered.slice(0, 8).map((item) => {
             const isMidCap = isL2MidCapOpportunity(item);
+            const itemLoan = loanSolutions.get(item.id);
+            const effectiveNetUsd = itemLoan ? itemLoan.expectedNetUsd : item.netProfitUsd;
             const lenderBadge = item.flashLoanProvider === 'balancer_v2' ? 'BAL 0%' : item.flashLoanProvider === 'uniswap_v3' ? 'UNI 5bps' : 'AAVE 5bps';
             return (
             <div
@@ -267,9 +269,9 @@ export function ArbitrageFeed(props: Props) {
                 <span className="text-[9px] text-slate-500">{item.chainName} · {lenderBadge} · {item.dataSource === 'demo' ? 'DEMO SAMPLE' : item.dataSource === 'live_dex' ? 'live DEX' : 'reference'}</span>
               </span>
               <span className="text-slate-400">{item.buyDex} <span className="text-slate-600">→</span> {item.sellDex}</span>
-              <span><span className="block">{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${item.netProfitUsd >= 0 ? 'bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
+              <span><span className="block">{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${effectiveNetUsd > 0 ? 'bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
               <span className="text-slate-400">{item.dataSource === 'demo' ? 'DEMO · ' : ''}${item.estGasUsd.toFixed(2)}</span>
-              <span className={item.netProfitUsd >= 0 ? 'text-emerald-400' : 'text-red-400'}>{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.netProfitUsd >= 0 ? '+' : '-'}${Math.abs(item.netProfitUsd).toFixed(2)}</span>
+              <span className={effectiveNetUsd > 0 ? 'text-emerald-400' : 'text-red-400'}>{item.dataSource === 'demo' ? 'DEMO · ' : ''}{effectiveNetUsd > 0 ? '+' : effectiveNetUsd < 0 ? '-' : ''}${Math.abs(effectiveNetUsd).toFixed(2)}</span>
               <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}><button type="button" onClick={() => simulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-amber-400 hover:text-amber-300 cursor-pointer">Simulate</button></span>
             </div>
             );
@@ -291,7 +293,7 @@ export function ArbitrageFeed(props: Props) {
               <div className="mt-2 grid grid-cols-3">
                 <div><span className="block text-slate-500">Gross</span><span>{selected.dataSource === 'demo' ? 'DEMO · ' : ''}${selectedLoan?.expectedGrossUsd.toFixed(2) ?? '0.00'}</span></div>
                 <div><span className="block text-slate-500">Gas + fees</span><span>${selectedLoan?.expectedFeesUsd.toFixed(2) ?? '0.00'}</span></div>
-                <div><span className="block text-slate-500">Net</span><span className="text-emerald-400">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}${selectedLoan?.expectedNetUsd.toFixed(2) ?? '0.00'}</span></div>
+                <div><span className="block text-slate-500">Net</span><span className={(selectedLoan?.expectedNetUsd ?? 0) > 0 ? "text-emerald-400" : "text-red-400"}>{selected.dataSource === 'demo' ? 'DEMO · ' : ''}{(selectedLoan?.expectedNetUsd ?? 0) > 0 ? "+" : (selectedLoan?.expectedNetUsd ?? 0) < 0 ? "-" : ""}${Math.abs(selectedLoan?.expectedNetUsd ?? 0).toFixed(2)}</span></div>
               </div>
               {circuitBreakerMessage && <div role="alert" className="mt-2 rounded border border-amber-500/30 bg-amber-500/[0.08] px-2 py-1.5 text-[9px] text-amber-300">{circuitBreakerMessage}</div>}
               <div className="mt-2 flex flex-wrap items-center gap-2">
