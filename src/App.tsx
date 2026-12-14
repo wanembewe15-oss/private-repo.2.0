@@ -2372,6 +2372,8 @@ export default function App() {
                   quoteAsset: opportunity.quoteSymbol,
                   optimalLoanUsd,
                   assetPriceUsd,
+                  buyPriceUsd: opportunity.buyPriceUsd,
+                  sellPriceUsd: opportunity.sellPriceUsd,
                   buyDex: opportunity.buyDex,
                   sellDex: opportunity.sellDex,
                   dataSource: opportunity.dataSource,

@@ -120,6 +120,8 @@ interface ForkSimulatorPrefill {
   quoteAsset: string;
   optimalLoanUsd: number;
   assetPriceUsd: number | null;
+  buyPriceUsd?: number;
+  sellPriceUsd?: number;
   buyDex: string;
   sellDex: string;
   dataSource: 'live_dex' | 'reference_feed' | 'demo';
@@ -289,6 +291,17 @@ export function ForkSimulator({
     setAssetSymbol(baseAsset);
     setBuyDex(prefill.buyDex);
     setSellDex(prefill.sellDex);
+    if (
+      typeof prefill.buyPriceUsd === "number" &&
+      Number.isFinite(prefill.buyPriceUsd) &&
+      prefill.buyPriceUsd > 0 &&
+      typeof prefill.sellPriceUsd === "number" &&
+      Number.isFinite(prefill.sellPriceUsd) &&
+      prefill.sellPriceUsd > 0
+    ) {
+      setBuyPriceUsd(prefill.buyPriceUsd);
+      setSellPriceUsd(prefill.sellPriceUsd);
+    }
     setAssetAddress(suppliedAddress || tokenOption?.address || '');
     setAssetDecimalsInput(
       prefill.baseAssetDecimals !== undefined
