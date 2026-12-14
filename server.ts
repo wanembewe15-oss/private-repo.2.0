@@ -944,9 +944,14 @@ async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<stri
   const start = performance.now();
   try {
     const provider = CHAIN_PROVIDERS[chainKey];
-    const [latestBlock, feeData] = await Promise.all([
-      provider.getBlock('latest'),
-      provider.getFeeData(),
+    const [latestBlock, feeData] = await Promise.race([
+      Promise.all([
+        provider.getBlock('latest'),
+        provider.getFeeData(),
+      ]),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(`Telemetry timeout for ${chainKey}`)), 2500)
+      ),
     ]);
     const blockNumber = latestBlock?.number ?? 0;
     const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
