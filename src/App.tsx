@@ -362,6 +362,7 @@ export default function App() {
     assetPriceUsd: number | null;
     buyPriceUsd?: number;
     sellPriceUsd?: number;
+    expectedNetUsd?: number;
     buyDex: string;
     sellDex: string;
     dataSource: 'live_dex' | 'reference_feed' | 'demo';
@@ -2376,6 +2377,7 @@ export default function App() {
                   assetPriceUsd,
                   buyPriceUsd: opportunity.buyPriceUsd,
                   sellPriceUsd: opportunity.sellPriceUsd,
+                  expectedNetUsd: opportunity.netProfitUsd,
                   buyDex: opportunity.buyDex,
                   sellDex: opportunity.sellDex,
                   dataSource: opportunity.dataSource,

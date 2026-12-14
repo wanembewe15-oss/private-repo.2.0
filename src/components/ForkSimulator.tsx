@@ -122,6 +122,7 @@ interface ForkSimulatorPrefill {
   assetPriceUsd: number | null;
   buyPriceUsd?: number;
   sellPriceUsd?: number;
+  expectedNetUsd?: number;
   buyDex: string;
   sellDex: string;
   dataSource: 'live_dex' | 'reference_feed' | 'demo';
@@ -199,7 +200,7 @@ export function ForkSimulator({
   const [buyPriceUsd, setBuyPriceUsd] = useState<number>(3170.0);
   const [sellPriceUsd, setSellPriceUsd] = useState<number>(3198.0);
   const [slippageBps, setSlippageBps] = useState<number>(30);
-  const [minProfitUsd, setMinProfitUsd] = useState<number>(15);
+  const [minProfitUsd, setMinProfitUsd] = useState<number>(0.5);
   const [buyCalldataOverride, setBuyCalldataOverride] = useState<string>('');
   const [sellCalldataOverride, setSellCalldataOverride] = useState<string>('');
   const [faultInjection, setFaultInjection] =
@@ -301,6 +302,11 @@ export function ForkSimulator({
     ) {
       setBuyPriceUsd(prefill.buyPriceUsd);
       setSellPriceUsd(prefill.sellPriceUsd);
+    }
+    if (typeof prefill.expectedNetUsd === "number" && Number.isFinite(prefill.expectedNetUsd) && prefill.expectedNetUsd > 0) {
+      setMinProfitUsd(Math.max(0.5, Number((prefill.expectedNetUsd * 0.4).toFixed(2))));
+    } else {
+      setMinProfitUsd(0.5);
     }
     setAssetAddress(suppliedAddress || tokenOption?.address || '');
     setAssetDecimalsInput(
