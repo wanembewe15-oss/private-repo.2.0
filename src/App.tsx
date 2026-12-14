@@ -360,6 +360,8 @@ export default function App() {
     quoteAsset: string;
     optimalLoanUsd: number;
     assetPriceUsd: number | null;
+    buyPriceUsd?: number;
+    sellPriceUsd?: number;
     buyDex: string;
     sellDex: string;
     dataSource: 'live_dex' | 'reference_feed' | 'demo';
