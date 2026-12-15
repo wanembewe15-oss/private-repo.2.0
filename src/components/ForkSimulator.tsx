@@ -136,7 +136,7 @@ interface ForkSimulatorProps {
   onOpenExecutorSetup?: (chainId?: ChainKey) => void;
   onQueueExecution?: (
     payload: Omit<ContractExecutionRecord, 'id' | 'chainIdNum' | 'chainName' | 'createdAt' | 'executedAt'>
-  ) => Promise<void>;
+  ) => Promise<ContractExecutionRecord>;
   liveExecutionEnabled?: boolean;
   executionMode?: 'simulation' | 'live';
   isAuthenticated?: boolean;

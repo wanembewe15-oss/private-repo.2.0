@@ -34,6 +34,7 @@ import type {
   DryRunLedgerSummary,
   EnvExecutorAddressWarning,
   EnvRpcWarning,
+  ForkSimulationResult,
   MevProtectionMode,
   PriorityBoostTier,
   ProfitAlertConfig,
@@ -116,6 +117,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('opportunities');
   const [oppSubTab, setOppSubTab] = useState<'feed' | 'telemetry' | 'executions'>('feed');
   const [btSubTab, setBtSubTab] = useState<'backtest' | 'import'>('backtest');
+  const [autoExecuteExecutionId, setAutoExecuteExecutionId] = useState<string | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(true);
 
   const [opportunities, setOpportunities] = useState<ArbitrageOpportunity[]>([]);
@@ -710,6 +712,7 @@ export default function App() {
       setExecutions((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
       await saveUserExecutionRecord(auth.currentUser.uid, created).catch(() => undefined);
       void fetchExecutions();
+      return created;
     },
     [fetchExecutions]
   );
@@ -1295,6 +1298,99 @@ export default function App() {
         envAddresses: envExecutorAddresses,
       }),
     [effectiveLiveMode, simExecutorAddresses, liveExecutorAddresses, envExecutorAddresses]
+  );
+
+  const handleFastExec = useCallback(
+    async (
+      opportunity: ArbitrageOpportunity,
+      optimalLoanUsd: number,
+      effectiveNetUsd: number
+    ) => {
+      if (!effectiveLiveMode) {
+        throw new Error('Live execution mode is disabled.');
+      }
+      const executorAddress = getExecutorAddress(opportunity.chainId);
+      if (isZeroOrBurnAddress(executorAddress)) {
+        throw new Error(`A verified executor contract is not configured for ${opportunity.chainName}.`);
+      }
+      const lender =
+        opportunity.flashLoanProvider === 'balancer_v2'
+          ? 'balancer'
+          : opportunity.flashLoanProvider === 'aave_v3'
+            ? 'aave'
+            : opportunity.flashLoanProvider === 'uniswap_v3'
+              ? 'uniswap'
+              : null;
+      if (!lender) {
+        throw new Error(`Fast Exec does not support ${opportunity.flashLoanProvider} on ${opportunity.chainName}.`);
+      }
+      const minProfitUsd = Math.max(0.5, Number((effectiveNetUsd * 0.4).toFixed(2)));
+      const res = await authFetch('/api/fork-simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chainId: opportunity.chainId,
+          chainIdNum: opportunity.chainIdNum,
+          dataSource: opportunity.dataSource,
+          lender,
+          assetAddress: opportunity.baseAddress,
+          assetSymbol: opportunity.baseSymbol,
+          assetDecimals: opportunity.baseDecimals ?? 18,
+          quoteAddress: '',
+          quoteDecimals: 6,
+          borrowUsd: optimalLoanUsd,
+          buyDex: opportunity.buyDex,
+          sellDex: opportunity.sellDex,
+          buyPriceUsd: opportunity.buyPriceUsd,
+          sellPriceUsd: opportunity.sellPriceUsd,
+          buyLiquidityUsd: opportunity.buyLiquidityUsd,
+          sellLiquidityUsd: opportunity.sellLiquidityUsd,
+          slippageBps: 25,
+          minProfitUsd,
+          executorAddress,
+          executionMode: 'live',
+          faultInjection: 'none',
+        }),
+      });
+      if (res.status === 401) {
+        setAuthPromptOpen(true);
+        throw new Error('Sign in with Google to run Fast Exec fork simulations.');
+      }
+      const result = await readApiJson<ForkSimulationResult>(res, '/api/fork-simulate');
+      if (result.ethCallResult !== 'passed') {
+        const reason = result.revertInfo?.reason ?? 'Fork simulation reverted before live execution.';
+        throw new Error(reason);
+      }
+      const created = await handleCreateExecution({
+        chainId: opportunity.chainId,
+        pair: `${opportunity.baseSymbol}/${opportunity.quoteSymbol}`,
+        route: `${opportunity.buyDex} -> ${opportunity.sellDex}`,
+        flashLoanProvider: opportunity.flashLoanProvider,
+        targetContract: executorAddress,
+        calldataHex: result.calldataHex,
+        borrowUsd: optimalLoanUsd,
+        expectedNetProfitUsd: result.netProfitUsd,
+        estimatedGasUnits: result.estimatedGasUsed,
+        maxFeePerGasGwei: 1.5,
+        maxPriorityFeeGwei: 0.1,
+        status: 'waiting',
+        mode: 'queued',
+        detail: `Queued by Fast Exec after passed fork simulation (Block #${result.pinnedBlock.toLocaleString()}).`,
+        dataSource: opportunity.dataSource,
+        walletAddress: wallet.address,
+        liquidityBlockHeight: result.pinnedBlock,
+      });
+      setAutoExecuteExecutionId(created.id);
+      setActiveTab('opportunities');
+      setOppSubTab('executions');
+      if (!wallet.connected || wallet.connectionMethod === 'watch') {
+        setWalletNotice(
+          'Fast Exec queued — connect MetaMask, Rabby, or WalletConnect to sign the live transaction.'
+        );
+        setWalletModalOpen(true);
+      }
+    },
+    [effectiveLiveMode, getExecutorAddress, handleCreateExecution, wallet.address, wallet.connected, wallet.connectionMethod]
   );
 
   const setChainExecutorAddress = useCallback(
@@ -2353,6 +2449,8 @@ export default function App() {
               cooldownStartedAt={consecutiveLiveReverts.cooldownStartedAt}
               onNavigateWorkflowStep={handleNavigateWorkflowStep}
               onOpenFullGuide={handleOpenTradePlaybook}
+              getExecutorAddress={getExecutorAddress}
+              onFastExec={handleFastExec}
               onSimulate={(opportunity, optimalLoanUsd) => {
                 setSelectedOpportunityId(opportunity.id);
                 const baseAsset = opportunity.baseSymbol.trim();
@@ -2422,6 +2520,8 @@ export default function App() {
             onUpdateExecution={handleUpdateExecution}
             onDeleteExecution={handleDeleteExecution}
             onClearHistory={handleClearExecutions}
+            autoExecuteExecutionId={autoExecuteExecutionId}
+            onAutoExecuteHandled={() => setAutoExecuteExecutionId(null)}
             onUpdateDryRunLedger={handleUpdateDryRunLedger}
             onWalletExecuted={() => {
               void fetchLiveBalance();

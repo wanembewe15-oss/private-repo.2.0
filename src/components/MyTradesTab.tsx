@@ -68,13 +68,15 @@ interface MyTradesTabProps {
   onRefresh: () => Promise<void>;
   onCreateExecution: (
     payload: Omit<ContractExecutionRecord, 'id' | 'chainIdNum' | 'chainName' | 'createdAt' | 'executedAt'>
-  ) => Promise<void>;
+  ) => Promise<ContractExecutionRecord>;
   onUpdateExecution: (id: string, patch: Partial<ContractExecutionRecord>) => Promise<void>;
   onDeleteExecution: (id: string) => Promise<void>;
   onClearHistory: () => Promise<void>;
   onUpdateDryRunLedger: (opts: { startingBalanceUsd?: number; resetBaseline?: boolean }) => Promise<void>;
   onWalletExecuted?: () => void;
   onGoToFeed: () => void;
+  autoExecuteExecutionId?: string | null;
+  onAutoExecuteHandled?: () => void;
   customPrivateRpcUrls?: Partial<Record<ChainKey, string>>;
   chains: ChainTelemetry[];
   emergencyPaused?: boolean;
@@ -141,6 +143,8 @@ export function MyTradesTab({
   onUpdateDryRunLedger,
   onWalletExecuted,
   onGoToFeed,
+  autoExecuteExecutionId,
+  onAutoExecuteHandled,
   customPrivateRpcUrls = {},
   chains,
   emergencyPaused = false,
@@ -368,6 +372,8 @@ export function MyTradesTab({
           onDeleteExecution={onDeleteExecution}
           onUpdateDryRunLedger={onUpdateDryRunLedger}
           onWalletExecuted={onWalletExecuted}
+          autoExecuteExecutionId={autoExecuteExecutionId}
+          onAutoExecuteHandled={onAutoExecuteHandled}
           customPrivateRpcUrls={customPrivateRpcUrls}
           evaluateCircuitBreakers={evaluateLiveCircuitBreakers}
           emergencyPaused={emergencyPaused}

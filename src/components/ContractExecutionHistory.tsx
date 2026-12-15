@@ -75,11 +75,13 @@ interface ContractExecutionHistoryProps {
   onRefresh: () => Promise<void>;
   onCreateExecution: (
     payload: Omit<ContractExecutionRecord, 'id' | 'chainIdNum' | 'chainName' | 'createdAt' | 'executedAt'>
-  ) => Promise<void>;
+  ) => Promise<ContractExecutionRecord>;
   onUpdateExecution: (id: string, patch: Partial<ContractExecutionRecord>) => Promise<void>;
   onDeleteExecution: (id: string) => Promise<void>;
   onUpdateDryRunLedger: (opts: { startingBalanceUsd?: number; resetBaseline?: boolean }) => Promise<void>;
   onWalletExecuted?: () => void;
+  autoExecuteExecutionId?: string | null;
+  onAutoExecuteHandled?: () => void;
   customPrivateRpcUrls?: Partial<Record<ChainKey, string>>;
   evaluateCircuitBreakers?: (chainId: ChainKey) => CircuitBreakerEvaluation;
   emergencyPaused?: boolean;
@@ -207,6 +209,8 @@ export function ContractExecutionHistory({
   onDeleteExecution,
   onUpdateDryRunLedger,
   onWalletExecuted,
+  autoExecuteExecutionId,
+  onAutoExecuteHandled,
   customPrivateRpcUrls = {},
   evaluateCircuitBreakers: evaluateCircuitBreakerForChain,
   emergencyPaused = false,
@@ -220,6 +224,7 @@ export function ContractExecutionHistory({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const autoExecutionHandledRef = useRef<string | null>(null);
   const [editingCapital, setEditingCapital] = useState<boolean>(false);
   const [capitalInput, setCapitalInput] = useState<string>(
     String(dryRunLedger.startingBalanceUsd)
@@ -439,6 +444,16 @@ export function ContractExecutionHistory({
       setBusyId(null);
     }
   };
+
+  useEffect(() => {
+    if (!autoExecuteExecutionId || autoExecutionHandledRef.current === autoExecuteExecutionId) return;
+    if (!wallet.connected || wallet.connectionMethod === 'watch') return;
+    const item = executions.find((candidate) => candidate.id === autoExecuteExecutionId);
+    if (!item || item.status !== 'waiting') return;
+    autoExecutionHandledRef.current = autoExecuteExecutionId;
+    onAutoExecuteHandled?.();
+    void handleRunQueuedItem(item, false);
+  }, [autoExecuteExecutionId, executions, onAutoExecuteHandled, wallet.connected, wallet.connectionMethod]);
 
   const handleRequeue = async (item: ContractExecutionRecord) => {
     setBusyId(item.id);

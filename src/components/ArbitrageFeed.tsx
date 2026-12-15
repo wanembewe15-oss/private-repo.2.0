@@ -13,6 +13,7 @@ import type { WalletState } from '../utils/wallet.ts';
 import { selectOptimalFlashLoanProvider } from '../utils/optimalLoanSolver.ts';
 import { resolveMevRoute } from '../utils/mevRouter.ts';
 import { evaluateCircuitBreakers } from '../utils/circuitBreaker.ts';
+import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
 import {
   canUseOpportunityInMode,
   selectOpportunityFeed,
@@ -57,6 +58,12 @@ interface Props {
   selectedOpportunityId?: string | null;
   onSelectOpportunity?: (id: string | null) => void;
   onSimulate: (opportunity: ArbitrageOpportunity, optimalLoanUsd: number) => void;
+  onFastExec?: (
+    opportunity: ArbitrageOpportunity,
+    optimalLoanUsd: number,
+    effectiveNetUsd: number
+  ) => Promise<void>;
+  getExecutorAddress?: (chainId: ChainKey) => string;
   customPrivateRpcUrls: Partial<Record<ChainKey, string>>;
   mevProtectionDefault: MevProtectionMode;
   todayLiveLossUsd: number;
@@ -80,6 +87,8 @@ export function ArbitrageFeed(props: Props) {
   const [scanCountdown, setScanCountdown] = useState(48);
   const [now, setNow] = useState(Date.now());
   const [circuitBreakerMessage, setCircuitBreakerMessage] = useState<string | null>(null);
+  const [fastExecPendingId, setFastExecPendingId] = useState<string | null>(null);
+  const [fastExecMessage, setFastExecMessage] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -151,6 +160,44 @@ export function ArbitrageFeed(props: Props) {
     }
     setCircuitBreakerMessage(null);
     props.onSimulate(opportunity, optimalLoanUsd);
+  };
+
+  const fastExec = async (
+    opportunity: ArbitrageOpportunity,
+    optimalLoanUsd: number,
+    effectiveNetUsd: number
+  ) => {
+    if (!props.onFastExec) return;
+    if (!canUseOpportunityInMode(opportunity.dataSource, props.executionMode)) {
+      setFastExecMessage('Demo sample routes are simulation-only. Select Simulation mode to continue.');
+      return;
+    }
+    const chain = props.chains.find((candidate) => candidate.chainId === opportunity.chainId);
+    const breaker = evaluateCircuitBreakers({
+      todayLiveLossUsd: props.todayLiveLossUsd,
+      dailyLossLimitUsd: props.dailyLossLimitUsd,
+      consecutiveReverts: props.consecutiveReverts,
+      cooldownStartedAt: props.cooldownStartedAt,
+      chainId: opportunity.chainId,
+      latestBlockTimestamp: chain?.latestBlockTimestamp ?? null,
+      currentGasGwei: chain?.totalGasGwei ?? null,
+      maxGasGwei: props.maxGasGwei,
+      now: Date.now(),
+    });
+    if (!breaker.allowed) {
+      setFastExecMessage(breaker.reason ?? 'Circuit breaker blocked Fast Exec.');
+      return;
+    }
+    setFastExecPendingId(opportunity.id);
+    setFastExecMessage(null);
+    try {
+      await props.onFastExec(opportunity, optimalLoanUsd, effectiveNetUsd);
+      setFastExecMessage('Fast Exec queued and live wallet flow started.');
+    } catch (err) {
+      setFastExecMessage(err instanceof Error ? err.message : 'Fast Exec failed.');
+    } finally {
+      setFastExecPendingId(null);
+    }
   };
 
   const select = (id: string) => {
@@ -247,6 +294,11 @@ export function ArbitrageFeed(props: Props) {
             const itemLoan = loanSolutions.get(item.id);
             const effectiveNetUsd = itemLoan ? itemLoan.expectedNetUsd : item.netProfitUsd;
             const lenderBadge = item.flashLoanProvider === 'balancer_v2' ? 'BAL 0%' : item.flashLoanProvider === 'uniswap_v3' ? 'UNI 5bps' : 'AAVE 5bps';
+            const executorAddress = props.getExecutorAddress?.(item.chainId) ?? '';
+            const canFastExec =
+              props.executionMode === 'live' &&
+              effectiveNetUsd > 0 &&
+              !isZeroOrBurnAddress(executorAddress);
             return (
             <div
               key={item.id}
@@ -272,7 +324,19 @@ export function ArbitrageFeed(props: Props) {
               <span><span className="block">{item.dataSource === 'demo' ? 'DEMO · ' : ''}{item.grossSpreadBps.toFixed(1)} bps</span><span className="mt-1 block h-1 w-20 rounded bg-slate-800"><span className={`block h-full rounded ${effectiveNetUsd > 0 ? 'bg-gradient-to-r from-red-400 via-amber-400 to-emerald-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, item.grossSpreadBps * 2)}%` }} /></span></span>
               <span className="text-slate-400">{item.dataSource === 'demo' ? 'DEMO · ' : ''}${item.estGasUsd.toFixed(2)}</span>
               <span className={effectiveNetUsd > 0 ? 'text-emerald-400' : 'text-red-400'}>{item.dataSource === 'demo' ? 'DEMO · ' : ''}{effectiveNetUsd > 0 ? '+' : effectiveNetUsd < 0 ? '-' : ''}${Math.abs(effectiveNetUsd).toFixed(2)}</span>
-              <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}><button type="button" onClick={() => simulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-amber-400 hover:text-amber-300 cursor-pointer">Simulate</button></span>
+              <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} className="flex items-center gap-1">
+                <button type="button" onClick={() => simulate(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0)} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-amber-400 hover:text-amber-300 cursor-pointer">Simulate</button>
+                {canFastExec && props.onFastExec && (
+                  <button
+                    type="button"
+                    disabled={fastExecPendingId === item.id}
+                    onClick={() => void fastExec(item, loanSolutions.get(item.id)?.optimalLoanUsd ?? 0, effectiveNetUsd)}
+                    className="rounded border border-emerald-500/50 bg-emerald-500/10 px-2 py-1 font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+                  >
+                    {fastExecPendingId === item.id ? 'Running...' : 'Fast Exec ⚡'}
+                  </button>
+                )}
+              </span>
             </div>
             );
           })}
@@ -318,6 +382,7 @@ export function ArbitrageFeed(props: Props) {
         </div> : <div className="absolute inset-x-3 bottom-3 top-9 grid place-items-center text-[10px] text-slate-500">No live realized P&amp;L series available.</div>}
       </section>
 
+      {fastExecMessage && <div role="alert" className="fixed bottom-5 right-5 z-50 max-w-sm rounded-md border border-amber-500/40 bg-[#111A27] p-3 text-[10px] text-amber-200 shadow-2xl">{fastExecMessage}</div>}
       {feedMode === 'demo' && toastVisible && <div className="fixed bottom-5 right-5 z-50 max-w-xs rounded-md border border-slate-700 bg-[#111A27] p-3 shadow-2xl">
         <div className="flex items-start justify-between gap-2"><div><div className="text-amber-300">DEMO SAMPLE route</div><div className="mt-1 text-[9px] text-slate-400">Illustrative WAVAX/USDC prices and profit; not a live opportunity.</div></div><button type="button" aria-label="Dismiss" onClick={() => setToastVisible(false)} className="text-slate-500"><X className="h-3.5 w-3.5" /></button></div>
         <div className="mt-2 flex gap-2"><button type="button" onClick={() => simulate(demoRows[0], loanSolutions.get(demoRows[0].id)?.optimalLoanUsd ?? 0)} className="rounded vektor-tricolor-btn px-3 py-1.5 text-[9px] cursor-pointer">Simulate</button><button type="button" onClick={() => setToastVisible(false)} className="text-[9px] text-slate-400">Dismiss</button></div>
