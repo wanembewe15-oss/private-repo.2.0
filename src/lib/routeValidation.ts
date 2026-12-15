@@ -35,15 +35,22 @@ export const CHAIN_DEX_ROUTERS: Partial<Record<ChainKey, DexRouterEntry[]>> = {
     { dexName: 'Balancer V2', routerAddress: '0xBA12222222228d8Ba445958a75a0704d566BF2C8', kind: 'balancer_vault' },
     { dexName: 'Curve', routerAddress: '0x16C6521Dff6baB339122a0FE25a9116693265353', kind: 'curve_router' },
   ],
-  base: [
+   base: [
     { dexName: 'Uniswap V3', routerAddress: '0x2626664c2603336E57B271c5C0b26F421741e481', kind: 'uniswap_v3_router' },
     { dexName: 'Uniswap V2', routerAddress: '0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24', kind: 'uniswap_v2_router' },
     { dexName: 'PancakeSwap V3', routerAddress: '0x1b81D678ffb9C0263b24A97847620C99d213eB14', kind: 'uniswap_v3_v1_router' },
+    { dexName: 'PancakeSwap V2', routerAddress: '0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb', kind: 'uniswap_v2_router' },
     { dexName: 'Aerodrome', routerAddress: '0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43', kind: 'solidly_router' },
+    { dexName: 'BaseSwap', routerAddress: '0x327Df1E6de05895d2ab08513aaDD9313Fe505d86', kind: 'uniswap_v2_router' },
+    { dexName: 'BaseSwap V3', routerAddress: '0x1B8eea9315bE495187D873DA7773a874545D9D48', kind: 'uniswap_v3_v1_router' },
+    { dexName: 'Alien Base', routerAddress: '0x8c1A3cF8f83074169FE5D7aD50B978e1cD6b37c7', kind: 'uniswap_v2_router' },
+    { dexName: 'Alien Base V3', routerAddress: '0xB20C411FC84FBB27e78608C24d0056D974ea9411', kind: 'uniswap_v3_router' },
+    { dexName: 'RocketSwap', routerAddress: '0x4cf76043B3f97ba06917cBd90F9e3A2AAC1B306e', kind: 'uniswap_v2_router' },
     { dexName: 'SushiSwap V3', routerAddress: '0xFB7eF66a7e61224DD6FcD0D7d9C3be5C8B049b9f', kind: 'uniswap_v3_v1_router' },
     { dexName: 'SushiSwap', routerAddress: '0x6BDED42c6DA8FBf0d2bA55B2fa120C5e0c8D7891', kind: 'uniswap_v2_router' },
     { dexName: 'Balancer V2', routerAddress: '0xBA12222222228d8Ba445958a75a0704d566BF2C8', kind: 'balancer_vault' },
   ],
+
   optimism: [
     { dexName: 'Uniswap V3', routerAddress: '0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45', kind: 'uniswap_v3_router' },
     { dexName: 'Uniswap V2', routerAddress: '0x4A7b5Da61326A6379179b40d00F57E5bbDC962c2', kind: 'uniswap_v2_router' },
