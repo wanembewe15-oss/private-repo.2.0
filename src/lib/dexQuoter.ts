@@ -21,16 +21,17 @@ export const PANCAKE_V3_QUOTER_V2: Partial<Record<ChainKey, string>> = {
 
 export const SUSHI_V3_QUOTER_V2: Partial<Record<ChainKey, string>> = {
   arbitrum: '0x0524E833cCD057e4d7A296e3aaAb9f7675964Ce1',
+  base: '0xb1E835Dc2785b52265711e17fCCb0fd018226a6e',
 };
 
-export const ALGEBRA_CAMELOT_QUOTER: Partial<Record<ChainKey, string>> = {
-  arbitrum: '0x0Fc73040b26E9bC8514fA028D998E73A254Fa76E',
+export const BASESWAP_V3_QUOTER_V2: Partial<Record<ChainKey, string>> = {
+  base: '0x222cA98F00eD15B1faE10B61c277703a194cf5d2',
 };
 
-export const SOLIDLY_FACTORIES: Partial<Record<ChainKey, string>> = {
-  base: '0x420DD381b31aEf6683db6B902084cB0FFECe40Da',
-  optimism: '0xF1046053aa5682b4F9a81b5481394DA16BE5FF5a',
+export const ALIENBASE_V3_QUOTER_V2: Partial<Record<ChainKey, string>> = {
+  base: '0xd9820a17053d6314B20642E465a84Bf01a3D64f5',
 };
+
 
 const quoterV2Iface = new ethers.Interface([
   'function quoteExactInputSingle(tuple(address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)',
@@ -190,16 +191,23 @@ export async function quoteDexLegOnChain(params: {
   const tokenOut = ethers.getAddress(params.tokenOut);
   if (tokenIn === tokenOut) return null;
 
-  const lowerDex = params.dexName.toLowerCase();
+    const lowerDex = params.dexName.toLowerCase();
   const isPancake = lowerDex.includes('pancake');
   const isSushi = lowerDex.includes('sushi');
+  const isBaseSwap = lowerDex.includes('baseswap');
+  const isAlienBase = lowerDex.includes('alien');
 
   if (params.routerKind === 'uniswap_v3_router' || params.routerKind === 'uniswap_v3_v1_router') {
     const quoterAddress = isPancake
       ? PANCAKE_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId]
       : isSushi
         ? SUSHI_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId]
-        : UNISWAP_V3_QUOTER_V2[params.chainId];
+        : isBaseSwap
+          ? BASESWAP_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId]
+          : isAlienBase
+            ? ALIENBASE_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId]
+            : UNISWAP_V3_QUOTER_V2[params.chainId];
+
     if (!quoterAddress) return null;
 
     const poolFee =
