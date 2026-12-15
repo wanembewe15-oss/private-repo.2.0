@@ -32,6 +32,15 @@ export const ALIENBASE_V3_QUOTER_V2: Partial<Record<ChainKey, string>> = {
   base: '0xd9820a17053d6314B20642E465a84Bf01a3D64f5',
 };
 
+export const ALGEBRA_CAMELOT_QUOTER: Partial<Record<ChainKey, string>> = {
+  arbitrum: '0x0Fc73040b26E9bC8514fA028D998E73A254Fa76E',
+};
+
+export const SOLIDLY_FACTORIES: Partial<Record<ChainKey, string>> = {
+  base: '0x420DD381b31aEf6683db6B902084cB0FFECe40Da',
+  optimism: '0xF1046053aa5682b4F9a81b5481394DA16BE5FF5a',
+};
+
 
 const quoterV2Iface = new ethers.Interface([
   'function quoteExactInputSingle(tuple(address tokenIn, address tokenOut, uint256 amountIn, uint24 fee, uint160 sqrtPriceLimitX96) params) external returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate)',
