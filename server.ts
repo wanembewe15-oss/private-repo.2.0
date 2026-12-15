@@ -1637,11 +1637,21 @@ async function jsonRpcWithFallback(
   try {
     return await Promise.any(primaryBatch.map((url) => jsonRpcCall(url, method, params)));
   } catch (err) {
-    let lastErr: unknown = err;
+    const primaryErrors = err instanceof AggregateError ? err.errors : [err];
+    const primaryRpcRevert = primaryErrors.find(
+      (e): e is JsonRpcCallError => e instanceof JsonRpcCallError && e.kind === "json_rpc"
+    );
+    if (primaryRpcRevert) {
+      throw primaryRpcRevert;
+    }
+    let lastErr: unknown = primaryErrors[0] ?? err;
     for (const url of rpcUrls.slice(2)) {
       try {
         return await jsonRpcCall(url, method, params);
       } catch (fallbackErr) {
+        if (fallbackErr instanceof JsonRpcCallError && fallbackErr.kind === "json_rpc") {
+          throw fallbackErr;
+        }
         lastErr = fallbackErr;
       }
     }
