@@ -5979,8 +5979,9 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
         ethCallResult = 'passed';
       } catch (err) {
         ethCallResult = 'reverted';
+        const rawData = err instanceof JsonRpcCallError ? err.data : undefined;
         const msg = err instanceof Error ? err.message : '';
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
+        const hexMatch = (rawData || msg).match(/0x[a-fA-F0-9]{8,}/);
         onChainRevertHex = hexMatch ? hexMatch[0] : encodeErrorString(msg || 'Execution reverted');
       }
     }

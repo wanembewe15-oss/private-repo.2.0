@@ -3,7 +3,8 @@ export type JsonRpcCallErrorKind = 'transport' | 'json_rpc' | 'malformed';
 export class JsonRpcCallError extends Error {
   constructor(
     readonly kind: JsonRpcCallErrorKind,
-    message: string
+    message: string,
+    readonly data?: string
   ) {
     super(message);
     this.name = 'JsonRpcCallError';
@@ -82,7 +83,8 @@ export async function jsonRpcCallResult(
       typeof rpcError.code === 'number' &&
       typeof rpcError.message === 'string'
     ) {
-      throw new JsonRpcCallError('json_rpc', 'RPC endpoint returned a JSON-RPC error.');
+      const revertData = typeof rpcError.data === 'string' && rpcError.data.startsWith('0x') ? rpcError.data : undefined;
+      throw new JsonRpcCallError('json_rpc', 'RPC endpoint returned a JSON-RPC error.', revertData);
     }
     throw new JsonRpcCallError('malformed', 'RPC returned an invalid JSON-RPC error.');
   }
