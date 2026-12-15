@@ -863,6 +863,67 @@ async function getVerifiedBalancerVaultLiquidityUsd(params: {
   return resolvedLiquidity;
 }
 
+const aaveReserveStatusCache = new Map<string, { flashLoanEnabled: boolean; liquidityUsd: number | null; fetchedAt: number }>();
+
+async function getVerifiedAaveFlashLoanStatus(params: {
+  chainId: ChainKey;
+  assetAddress: string;
+  assetDecimals: number;
+  assetPriceUsd: number;
+}): Promise<{ flashLoanEnabled: boolean; liquidityUsd: number | null }> {
+  const cfg = CHAIN_CONFIGS[params.chainId];
+  if (
+    cfg.aavePoolAddress === ZERO_ADDR ||
+    !ethers.isAddress(params.assetAddress) ||
+    params.assetAddress === ZERO_ADDR
+  ) {
+    return { flashLoanEnabled: false, liquidityUsd: 0 };
+  }
+
+  const cacheKey = `${params.chainId}:${cfg.chainIdNum}:${params.assetAddress.toLowerCase()}`;
+  const now = Date.now();
+  const cached = aaveReserveStatusCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < 60_000) {
+    return { flashLoanEnabled: cached.flashLoanEnabled, liquidityUsd: cached.liquidityUsd };
+  }
+
+  const paddedAsset = params.assetAddress.toLowerCase().replace("0x", "").padStart(64, "0");
+  // getReserveData(address) selector = 0x35ea6a75
+  const reserveCallData = `0x35ea6a75${paddedAsset}`;
+
+  for (const rpcUrl of cfg.rpcUrls.slice(0, 2)) {
+    try {
+      const reserveHex = await Promise.race([
+        jsonRpcCall(rpcUrl, "eth_call", [{ to: cfg.aavePoolAddress, data: reserveCallData }, "latest"]),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Aave reserve timeout")), 1500)),
+      ]);
+      if (!reserveHex || reserveHex === "0x") continue;
+      const decoded = decodeAaveReserveData(reserveHex);
+      const clean = reserveHex.startsWith("0x") ? reserveHex.slice(2) : reserveHex;
+      const configMap = BigInt("0x" + clean.slice(0, 64));
+      const explicitFlashBit = ((configMap >> 63n) & 1n) === 1n;
+      const enabled = decoded.aTokenAddress !== ZERO_ADDR && decoded.isActive && !decoded.isPaused && explicitFlashBit;
+      if (!enabled) {
+        aaveReserveStatusCache.set(cacheKey, { flashLoanEnabled: false, liquidityUsd: 0, fetchedAt: now });
+        return { flashLoanEnabled: false, liquidityUsd: 0 };
+      }
+      const paddedAToken = decoded.aTokenAddress.toLowerCase().replace("0x", "").padStart(64, "0");
+      const balHex = await Promise.race([
+        jsonRpcCall(rpcUrl, "eth_call", [{ to: params.assetAddress, data: `0x70a08231${paddedAToken}` }, "latest"]),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Aave balance timeout")), 1500)),
+      ]);
+      const tokens = balHex && balHex !== "0x" ? Number(ethers.formatUnits(BigInt(balHex), params.assetDecimals)) : 0;
+      const liquidityUsd = Number.isFinite(tokens) && tokens >= 0 ? Number((tokens * params.assetPriceUsd).toFixed(2)) : null;
+      aaveReserveStatusCache.set(cacheKey, { flashLoanEnabled: true, liquidityUsd, fetchedAt: now });
+      return { flashLoanEnabled: true, liquidityUsd };
+    } catch {
+      // try next RPC
+    }
+  }
+
+  return { flashLoanEnabled: true, liquidityUsd: null };
+}
+
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 3500): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1204,27 +1265,38 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
     });
   }
 
-  // Zero-Fee Balancer-First: batch-verify Balancer Vault token liquidity in parallel (cached, 1.5s cap)
-  const balancerDepthEntries = await Promise.all(
+  // Zero-Fee Balancer-First + Aave V3 Reserve Check: batch-verify on-chain flash-loan eligibility in parallel (cached, 1.5s cap)
+  const lenderDepthEntries = await Promise.all(
     candidatePairs.map(async (cand) => {
-      const liq = await getVerifiedBalancerVaultLiquidityUsd({
-        chainId: cand.chainKey,
-        assetAddress: cand.baseAddr,
-        assetDecimals: cand.baseMeta?.decimals ?? 18,
-        assetPriceUsd: cand.buyPriceUsd,
-      });
-      return [`${cand.chainKey}:${cand.baseAddr.toLowerCase()}`, liq] as const;
+      const [balLiq, aaveStatus] = await Promise.all([
+        getVerifiedBalancerVaultLiquidityUsd({
+          chainId: cand.chainKey,
+          assetAddress: cand.baseAddr,
+          assetDecimals: cand.baseMeta?.decimals ?? 18,
+          assetPriceUsd: cand.buyPriceUsd,
+        }),
+        getVerifiedAaveFlashLoanStatus({
+          chainId: cand.chainKey,
+          assetAddress: cand.baseAddr,
+          assetDecimals: cand.baseMeta?.decimals ?? 18,
+          assetPriceUsd: cand.buyPriceUsd,
+        }),
+      ]);
+      return [`${cand.chainKey}:${cand.baseAddr.toLowerCase()}`, { balLiq, aaveStatus }] as const;
     })
   );
-  const balancerDepthByAsset = new Map<string, number | null>(balancerDepthEntries);
+  const lenderDepthByAsset = new Map(lenderDepthEntries);
 
   for (const cand of candidatePairs) {
     const { chainKey, pairLabel, buyDex, sellDex, buyPool, sellPool, buyPriceUsd, sellPriceUsd, spreadBps, baseAddr, quoteAddr, baseMeta, quoteMeta } = cand;
     const chainCfg = CHAIN_CONFIGS[chainKey];
     const chainTele = telemetryMap.get(chainKey);
     const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 2.5;
-    const balancerLiquidityUsd =
-      balancerDepthByAsset.get(`${chainKey}:${baseAddr.toLowerCase()}`) ?? null;
+    const assetDepth = lenderDepthByAsset.get(`${chainKey}:${baseAddr.toLowerCase()}`);
+    const balancerLiquidityUsd = assetDepth?.balLiq ?? null;
+    const aaveEnabledForAsset =
+      chainCfg.aavePoolAddress !== ZERO_ADDR && (assetDepth?.aaveStatus.flashLoanEnabled ?? true);
+    const aaveLiquidityUsd = assetDepth?.aaveStatus.liquidityUsd ?? null;
     const lenderRouting = selectOptimalFlashLoanProvider({
       spreadBps,
       dexFeeBps: getDexFeeBps(buyDex) + getDexFeeBps(sellDex),
@@ -1233,7 +1305,8 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       gasCostUsd: estGasUsd,
       balancerConfigured: chainCfg.balancerVaultAddress !== ZERO_ADDR,
       balancerLiquidityUsd,
-      aaveConfigured: chainCfg.aavePoolAddress !== ZERO_ADDR,
+      aaveConfigured: aaveEnabledForAsset,
+      aaveLiquidityUsd,
       uniswapV3Configured: chainCfg.uniswapV3Factory !== ZERO_ADDR,
     });
     const safeFlashProvider: FlashLoanProviderKey = lenderRouting.provider;
