@@ -88,6 +88,7 @@ const RPC_MAP: Record<number, string> = {
   42161: 'https://arbitrum-one-rpc.publicnode.com',
   10: 'https://optimism-rpc.publicnode.com',
   8453: 'https://base-rpc.publicnode.com',
+  84532: 'https://sepolia.base.org',
   137: 'https://polygon-bor-rpc.publicnode.com',
   56: 'https://bsc-rpc.publicnode.com',
   43114: 'https://avalanche-c-chain-rpc.publicnode.com',
@@ -125,6 +126,13 @@ const CHAIN_ADD_PARAMS: Record<
     nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 },
     rpcUrls: [RPC_MAP[11155111]],
     blockExplorerUrls: ['https://sepolia.etherscan.io'],
+  },
+  84532: {
+    chainId: '0x14a34',
+    chainName: 'Base Sepolia',
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    rpcUrls: [RPC_MAP[84532]],
+    blockExplorerUrls: ['https://sepolia.basescan.org'],
   },
   42161: {
     chainId: '0xa4b1',
@@ -256,9 +264,15 @@ export function getExplorerUrl(chainId: ChainKey, chainIdNum?: number): string {
   if (chainIdNum === 11155111) {
     return 'https://sepolia.etherscan.io';
   }
+  if (chainIdNum === 84532 || chainId === 'base_sepolia') {
+    return 'https://sepolia.basescan.org';
+  }
   switch (chainId) {
     case 'ethereum':
-      return 'https://etherscan.io';
+    case 'ethereum_sepolia':
+      return chainId === 'ethereum_sepolia'
+        ? 'https://sepolia.etherscan.io'
+        : 'https://etherscan.io';
     case 'arbitrum':
       return 'https://arbiscan.io';
     case 'optimism':
@@ -288,6 +302,7 @@ export function getExplorerUrl(chainId: ChainKey, chainIdNum?: number): string {
     case 'ink':
       return 'https://explorer.inkonchain.com';
   }
+  return 'https://etherscan.io';
 }
 
 export interface DiscoveredInjectedWallet {

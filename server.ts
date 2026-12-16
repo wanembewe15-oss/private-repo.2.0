@@ -386,6 +386,29 @@ const CHAIN_CONFIGS: Record<
     dexScreenerSlug: 'ethereum',
     defaultAsset: { symbol: 'WETH', address: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', decimals: 18 },
   },
+  ethereum_sepolia: {
+    id: 'ethereum_sepolia',
+    chainIdNum: 11155111,
+    name: 'Ethereum Sepolia',
+    shortName: 'SEP',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 12,
+    explorerUrl: 'https://sepolia.etherscan.io',
+    isL2: false,
+    usdcAddress: '0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8',
+    usdcDecimals: 6,
+    uniswapV3Factory: '0x0227628f3F023bb0B980b67D528571c95c6DaC1c',
+    aavePoolAddress: '0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951',
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: [
+      'https://ethereum-sepolia-rpc.publicnode.com',
+      'https://sepolia.gateway.tenderly.co',
+      'https://rpc.sepolia.ethpandaops.io',
+    ],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'sepolia',
+    defaultAsset: { symbol: 'WETH', address: '0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c', decimals: 18 },
+  },
   arbitrum: {
     id: 'arbitrum',
     chainIdNum: 42161,
@@ -432,6 +455,25 @@ const CHAIN_CONFIGS: Record<
     ],
     llamaNativeId: 'coingecko:ethereum',
     dexScreenerSlug: 'base',
+    defaultAsset: { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006', decimals: 18 },
+  },
+  base_sepolia: {
+    id: 'base_sepolia',
+    chainIdNum: 84532,
+    name: 'Base Sepolia',
+    shortName: 'BASE-SEP',
+    nativeSymbol: 'ETH',
+    blockTimeSec: 2,
+    explorerUrl: 'https://sepolia.basescan.org',
+    isL2: true,
+    usdcAddress: '0x036CBD53842c5426634e7929541EC2318f3dCF7c',
+    usdcDecimals: 6,
+    uniswapV3Factory: ZERO_ADDR,
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ['https://sepolia.base.org', 'https://base-sepolia-rpc.publicnode.com'],
+    llamaNativeId: 'coingecko:ethereum',
+    dexScreenerSlug: 'base-sepolia',
     defaultAsset: { symbol: 'WETH', address: '0x4200000000000000000000000000000000000006', decimals: 18 },
   },
   optimism: {
@@ -1096,9 +1138,11 @@ async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<stri
   const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
   const fallbackGasGwei: Record<ChainKey, number> = {
     ethereum: 14.2,
+    ethereum_sepolia: 0.1,
     arbitrum: 0.015,
     optimism: 0.008,
     base: 0.012,
+    base_sepolia: 0.01,
     polygon: 34.0,
     bsc: 1.1,
     avalanche: 26.5,
@@ -5611,6 +5655,7 @@ const dexPoolMethodIface = new ethers.Interface([
   'function fee() view returns (uint24)',
   'function globalState() view returns (uint160,int24,uint16,uint16,uint16,uint8,bool)',
   'function getPoolId() view returns (bytes32)',
+  'function stable() view returns (bool)',
 ]);
 const balancerPoolTokensIface = new ethers.Interface([
   'function getPoolTokens(bytes32 poolId) view returns (address[] tokens,uint256[] balances,uint256 lastChangeBlock)',
@@ -5769,12 +5814,17 @@ async function resolveForkPool(params: {
       if (dexType === 0) {
         await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('getReserves'));
       } else if (dexType === 1) {
-        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('fee'));
+        const feeResult = await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('fee'));
+        const [feePpm] = dexPoolMethodIface.decodeFunctionResult('fee', feeResult);
+        if (![100, 500, 2500, 3000, 10000].includes(Number(feePpm))) {
+          throw new Error(`Pool fee tier ${String(feePpm)} is not supported.`);
+        }
       } else if (dexType === 3) {
         await ethCall(
           poolAddress,
           aerodromeGetAmountOutIface.encodeFunctionData('getAmountOut', [1n, params.tokenIn])
         );
+        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('stable')).catch(() => undefined);
       } else if (dexType === 5) {
         await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('globalState'));
       }
@@ -5855,8 +5905,13 @@ app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
         }),
       ]);
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith('No verified ')) {
-        res.status(200).json({ pools: [], fallbackSpot: true });
+      if (
+        error instanceof Error &&
+        (error.message.startsWith('No verified ') ||
+          error.message.endsWith('pool could not be verified.') ||
+          error.message.includes('Pool fee tier'))
+      ) {
+        res.status(200).json({ found: false, pools: [], fallbackSpot: true });
         return;
       }
       throw error;

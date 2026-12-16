@@ -27,9 +27,11 @@ export interface SendMevProtectedTransactionParams {
 
 const CHAIN_IDS: Record<ChainKey, number> = {
   ethereum: 1,
+  ethereum_sepolia: 11155111,
   arbitrum: 42161,
   optimism: 10,
   base: 8453,
+  base_sepolia: 84532,
   polygon: 137,
   bsc: 56,
   avalanche: 43114,
@@ -47,7 +49,7 @@ const CHAIN_KEYS = Object.fromEntries(
   Object.entries(CHAIN_IDS).map(([key, id]) => [id, key as ChainKey])
 ) as Partial<Record<number, ChainKey>>;
 
-const LOCAL_OR_TEST_CHAIN_IDS = new Set([5, 1337, 31337, 11155111]);
+const LOCAL_OR_TEST_CHAIN_IDS = new Set([5, 1337, 31337, 84532, 11155111]);
 
 const DIRECT_RPC_URLS: Partial<Record<number, string>> = {
   1: 'https://ethereum-rpc.publicnode.com',
@@ -55,6 +57,7 @@ const DIRECT_RPC_URLS: Partial<Record<number, string>> = {
   56: 'https://bsc-dataseed.binance.org',
   137: 'https://polygon-rpc.com',
   8453: 'https://mainnet.base.org',
+  84532: 'https://sepolia.base.org',
   42161: 'https://arb1.arbitrum.io/rpc',
   43114: 'https://api.avax.network/ext/bc/C/rpc',
   11155111: 'https://rpc.sepolia.org',
@@ -137,7 +140,7 @@ export function resolveMevRoute(
   const chainIdNum = normalizeChainId(chainId);
   const configuredRpc = resolveConfiguredRpc(chainIdNum, customPrivateRpcUrls);
 
-  if (chainIdNum === 10 || chainIdNum === 8453 || chainIdNum === 42161) {
+  if (chainIdNum === 10 || chainIdNum === 8453 || chainIdNum === 84532 || chainIdNum === 42161) {
     return {
       protected: true,
       status: 'sequencer_direct',

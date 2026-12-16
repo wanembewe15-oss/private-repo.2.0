@@ -20,6 +20,15 @@ export interface TokenMetadata {
  * Prevents assuming 18 decimals for 6-decimal stables (USDC/USDT) or 8-decimal assets (WBTC).
  */
 export const CANONICAL_TOKENS: Partial<Record<ChainKey, Record<string, TokenMetadata>>> = {
+  ethereum_sepolia: {
+    '0x94a9d9ac8a22534e3faca9f4e7f2e2cf85d5e4c8': { symbol: 'USDC', decimals: 6 },
+    '0xfff9976782d46cc05630d1f6ebab18b2324d6b14': { symbol: 'WETH', decimals: 18 },
+    '0xc558dbdd856501fcd9aaf1e62eae57a9f0629a3c': { symbol: 'WETH', decimals: 18 },
+  },
+  base_sepolia: {
+    '0x4200000000000000000000000000000000000006': { symbol: 'WETH', decimals: 18 },
+    '0x036cbd53842c5426634e7929541ec2318f3dcf7c': { symbol: 'USDC', decimals: 6 },
+  },
   ethereum: {
     '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2': { symbol: 'WETH', decimals: 18 },
     '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599': { symbol: 'WBTC', decimals: 8 },

@@ -79,7 +79,7 @@ const REFERENCE_SOLIDITY = `// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
 interface IFlashArbitrageExecutor {
-    // LenderType: AaveV3=0, BalancerV2=1, UniswapV3=2, UniswapV2=3.
+    // LenderType: AaveV3=0, BalancerV2=1, UniswapV3=2.
     function executeFlashArbitrage(
         uint8 lender,
         address asset,
@@ -113,7 +113,9 @@ interface IFlashArbitrageExecutor {
 const DEPLOY_CHAINS: Array<{ id: ChainKey; label: string; chainIdNum: number }> = [
   { id: 'arbitrum', label: 'Arbitrum One', chainIdNum: 42161 },
   { id: 'base', label: 'Base', chainIdNum: 8453 },
+  { id: 'base_sepolia', label: 'Base Sepolia', chainIdNum: 84532 },
   { id: 'ethereum', label: 'Ethereum', chainIdNum: 1 },
+  { id: 'ethereum_sepolia', label: 'Ethereum Sepolia', chainIdNum: 11155111 },
   { id: 'optimism', label: 'Optimism', chainIdNum: 10 },
   { id: 'polygon', label: 'Polygon PoS', chainIdNum: 137 },
   { id: 'bsc', label: 'BNB Chain', chainIdNum: 56 },

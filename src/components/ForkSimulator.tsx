@@ -25,8 +25,10 @@ const CUSTOM_ASSET = '__custom__';
 const SEPOLIA_DEFAULT_EXECUTOR = '0x275F6B0bbd83cb2B27dd39212aD3e2cA8a8A3676';
 const CHAIN_ID_NUMBERS: Record<ChainKey, number> = {
   ethereum: 1,
+  ethereum_sepolia: 11155111,
   arbitrum: 42161,
   base: 8453,
+  base_sepolia: 84532,
   optimism: 10,
   polygon: 137,
   bsc: 56,
@@ -72,6 +74,8 @@ const APPROXIMATE_ASSET_PRICES_USD: Record<string, number> = {
 };
 const ASSET_ORDER = ['WETH', 'USDC', 'USDT', 'WBTC', 'ARB', 'wstETH', 'cbBTC', 'AERO'];
 const DEX_OPTIONS_BY_CHAIN: Partial<Record<ChainKey, string[]>> = {
+  ethereum_sepolia: ['Uniswap V3'],
+  base_sepolia: ['Uniswap V3'],
   base: ['Aerodrome', 'Uniswap V3', 'BaseSwap', 'PancakeSwap V3', 'Curve'],
   arbitrum: ['Camelot V3', 'Uniswap V3', 'SushiSwap', 'Curve', 'Balancer V2'],
   ethereum: ['Uniswap V3', 'Curve', 'SushiSwap', 'Balancer V2'],
@@ -195,6 +199,7 @@ export function ForkSimulator({
 }: ForkSimulatorProps) {
   const [chainId, setChainId] = useState<ChainKey>('arbitrum');
   const [isSepolia, setIsSepolia] = useState(false);
+  const [sepoliaChainIdNum, setSepoliaChainIdNum] = useState(11155111);
   const [lender, setLender] = useState<ForkSimulationRequest['lender']>('balancer');
   const [assetAddress, setAssetAddress] = useState<string>('0x82af49447d8a07e3bd95bd0d56f35241523fbab1');
   const [assetSymbol, setAssetSymbol] = useState<string>('WETH');
@@ -310,7 +315,7 @@ export function ForkSimulator({
     if (!prefill) return;
 
     const requestedBaseAsset = prefill.baseAsset.trim();
-    const isSepoliaPrefill = prefill.chainIdNum === 11155111;
+    const isSepoliaPrefill = prefill.chainIdNum === 11155111 || prefill.chainIdNum === 84532;
     const tokenOption = getLoanAssetOptions(prefill.chainId, isSepoliaPrefill).find(
       (option) => option.symbol.toLowerCase() === requestedBaseAsset.toLowerCase()
     );
@@ -329,6 +334,7 @@ export function ForkSimulator({
 
     setChainId(prefill.chainId);
     setIsSepolia(isSepoliaPrefill);
+    if (isSepoliaPrefill) setSepoliaChainIdNum(prefill.chainIdNum);
     setSelectedAsset(baseAsset || CUSTOM_ASSET);
     setPrefillBaseAsset(baseAsset || null);
     setPrefillChainId(prefill.chainId);
@@ -439,7 +445,7 @@ export function ForkSimulator({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chainId,
-            ...(isSepolia ? { chainIdNum: 11155111 } : {}),
+            ...(isSepolia ? { chainIdNum: sepoliaChainIdNum } : {}),
             assetAddress,
             quoteAddress: quoteAssetAddress,
             buyDex,
@@ -513,7 +519,7 @@ export function ForkSimulator({
     isSepolia && isZeroOrBurnAddress(configuredExecutor)
       ? SEPOLIA_DEFAULT_EXECUTOR
       : configuredExecutor;
-  const selectedChainIdNum = isSepolia ? 11155111 : CHAIN_ID_NUMBERS[chainId];
+  const selectedChainIdNum = isSepolia ? sepoliaChainIdNum : CHAIN_ID_NUMBERS[chainId];
   useEffect(() => {
     setResult(null);
     setRawHexInput('');
@@ -528,7 +534,7 @@ export function ForkSimulator({
   const buyDexOptions = [
     ...new Set([
       ...(prefill?.chainId === chainId &&
-      (prefill.chainIdNum === 11155111) === isSepolia
+      ([11155111, 84532].includes(prefill.chainIdNum)) === isSepolia
         ? [prefill.buyDex]
         : []),
       ...getDexOptions(chainId, isSepolia),
@@ -537,13 +543,13 @@ export function ForkSimulator({
   const sellDexOptions = [
     ...new Set([
       ...(prefill?.chainId === chainId &&
-      (prefill.chainIdNum === 11155111) === isSepolia
+      ([11155111, 84532].includes(prefill.chainIdNum)) === isSepolia
         ? [prefill.sellDex]
         : []),
       ...getDexOptions(chainId, isSepolia),
     ]),
   ];
-  const mevChainId = isSepolia ? 11155111 : chainId;
+  const mevChainId = isSepolia ? sepoliaChainIdNum : chainId;
   const forkMevProtection = getMevProtectionModeForChain(
     mevChainId,
     mevProtectionDefault
@@ -602,7 +608,7 @@ export function ForkSimulator({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chainId,
-          ...(isSepolia ? { chainIdNum: 11155111 } : {}),
+          ...(isSepolia ? { chainIdNum: sepoliaChainIdNum } : {}),
           ...(prefill ? { dataSource: prefill.dataSource } : {}),
           lender,
           assetAddress: assetAddress.trim(),
@@ -709,9 +715,16 @@ export function ForkSimulator({
             ))}
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Network<select value={isSepolia ? 'sepolia' : chainId} onChange={(event) => {
-              const nextIsSepolia = event.target.value === 'sepolia';
-              const nextChainId = nextIsSepolia ? 'ethereum' : event.target.value as ChainKey;
+            <label className="text-[9px] text-slate-500">Network<select value={isSepolia ? (sepoliaChainIdNum === 84532 ? 'base-sepolia' : 'ethereum-sepolia') : chainId} onChange={(event) => {
+              const nextIsEthereumSepolia = event.target.value === 'ethereum-sepolia';
+              const nextIsBaseSepolia = event.target.value === 'base-sepolia';
+              const nextIsSepolia = nextIsEthereumSepolia || nextIsBaseSepolia;
+              const nextChainId = nextIsBaseSepolia
+                ? 'base'
+                : nextIsEthereumSepolia
+                  ? 'ethereum'
+                  : event.target.value as ChainKey;
+              setSepoliaChainIdNum(nextIsBaseSepolia ? 84532 : 11155111);
               setChainId(nextChainId);
               setIsSepolia(nextIsSepolia);
               if (!manualBuyPool) setBuyPoolAddressInput('');
@@ -722,7 +735,7 @@ export function ForkSimulator({
               const nextDexOptions = getDexOptions(nextChainId, nextIsSepolia);
               const matchingPrefill =
                 prefill?.chainId === nextChainId &&
-                (prefill.chainIdNum === 11155111) === nextIsSepolia
+                ([11155111, 84532].includes(prefill.chainIdNum)) === nextIsSepolia
                   ? prefill
                   : null;
               setBuyDex(matchingPrefill?.buyDex ?? nextDexOptions[0]);
@@ -748,7 +761,7 @@ export function ForkSimulator({
               } else {
                 selectLoanAsset(CUSTOM_ASSET, nextChainId, true, nextIsSepolia);
               }
-            }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum Mainnet</option><option value="sepolia">Sepolia (Testnet)</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="bsc">BNB Chain</option><option value="avalanche">Avalanche</option></select></label>
+            }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="ethereum">Ethereum Mainnet</option><option value="ethereum-sepolia">Ethereum Sepolia (Testnet)</option><option value="base-sepolia">Base Sepolia (Testnet)</option><option value="arbitrum">Arbitrum One</option><option value="base">Base</option><option value="optimism">Optimism</option><option value="polygon">Polygon</option><option value="bsc">BNB Chain</option><option value="avalanche">Avalanche</option></select></label>
             <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="aave">Aave V3 Pool</option><option value="balancer">Balancer V2 Vault</option><option value="uniswap">Uniswap V3 Flash</option></select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">

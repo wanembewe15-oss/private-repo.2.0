@@ -10,7 +10,7 @@ export const PRIORITY_BOOST_OPTIONS: Array<{
   { value: 1.5, shortLabel: '1.5x', label: '1.5x Aggressive' },
 ];
 
-export const L2_PRIORITY_BOOST_CHAIN_IDS = new Set<number>([8453, 42161]); // Base (8453), Arbitrum One (42161)
+export const L2_PRIORITY_BOOST_CHAIN_IDS = new Set<number>([8453, 84532, 42161]); // Base, Base Sepolia, Arbitrum One
 
 export function normalizePriorityBoost(raw: unknown): PriorityBoostTier {
   const num = Number(raw);

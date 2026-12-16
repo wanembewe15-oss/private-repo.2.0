@@ -670,8 +670,10 @@ contract FlashArbitrageExecutor {
         uint256 reserveIn = firstHop.zeroForOne ? reserve0 : reserve1;
         uint256 reserveOut = firstHop.zeroForOne ? reserve1 : reserve0;
         if (reserveIn == 0 || borrowedAmount >= reserveOut) revert InvalidSwapDelta();
-        uint256 repayAmount =
-            (reserveIn * borrowedAmount * 1000) / ((reserveOut - borrowedAmount) * 997) + 1;
+        uint256 repaymentNumerator = reserveIn * borrowedAmount * 1000;
+        uint256 repaymentDenominator = (reserveOut - borrowedAmount) * 997;
+        uint256 repayAmount = repaymentNumerator / repaymentDenominator;
+        if (repaymentNumerator % repaymentDenominator != 0) ++repayAmount;
         uint256 tradeProfit = _runFlashSwapRoute(p, borrowedAmount, repayAmount, beforeBalance);
 
         _safeTransfer(firstHop.tokenIn, msg.sender, repayAmount);

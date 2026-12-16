@@ -30,8 +30,10 @@ const CHAIN_META_MAP: Partial<
   Record<ChainKey, { label: string; short: string; color: string; bg: string }>
 > = {
   ethereum: { label: 'Ethereum', short: 'ETH', color: '#627EEA', bg: 'rgba(98,126,234,0.16)' },
+  ethereum_sepolia: { label: 'Ethereum Sepolia', short: 'SEP', color: '#627EEA', bg: 'rgba(98,126,234,0.16)' },
   arbitrum: { label: 'Arbitrum', short: 'ARB', color: '#28A0F0', bg: 'rgba(40,160,240,0.16)' },
   base: { label: 'Base', short: 'BASE', color: '#0052FF', bg: 'rgba(0,82,255,0.16)' },
+  base_sepolia: { label: 'Base Sepolia', short: 'BSEP', color: '#0052FF', bg: 'rgba(0,82,255,0.16)' },
   optimism: { label: 'Optimism', short: 'OP', color: '#FF0420', bg: 'rgba(255,4,32,0.15)' },
   polygon: { label: 'Polygon', short: 'MATIC', color: '#8247E5', bg: 'rgba(130,71,229,0.16)' },
   bsc: { label: 'BSC', short: 'BSC', color: '#F0B90B', bg: 'rgba(240,185,11,0.16)' },

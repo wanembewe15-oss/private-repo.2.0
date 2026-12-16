@@ -1,8 +1,10 @@
 export type ChainKey =
   | 'ethereum'
+  | 'ethereum_sepolia'
   | 'arbitrum'
   | 'optimism'
   | 'base'
+  | 'base_sepolia'
   | 'polygon'
   | 'bsc'
   | 'avalanche'

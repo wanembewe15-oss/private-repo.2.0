@@ -13,8 +13,9 @@ export type DexRouterKind =
 
 export interface DexRouterEntry {
   dexName: string;
-  routerAddress: string;
+  routerAddress: string | null;
   kind: DexRouterKind;
+  directOnly?: boolean;
 }
 
 export const CHAIN_DEX_ROUTERS: Partial<Record<ChainKey, DexRouterEntry[]>> = {
@@ -50,6 +51,9 @@ export const CHAIN_DEX_ROUTERS: Partial<Record<ChainKey, DexRouterEntry[]>> = {
     { dexName: 'SushiSwap V3', routerAddress: '0xFB7eF66a7e61224DD6FcD0D7d9C3be5C8B049b9f', kind: 'uniswap_v3_v1_router' },
     { dexName: 'SushiSwap', routerAddress: '0x6BDED42c6DA8FBf0d2bA55B2fa120C5e0c8D7891', kind: 'uniswap_v2_router' },
     { dexName: 'Balancer V2', routerAddress: '0xBA12222222228d8Ba445958a75a0704d566BF2C8', kind: 'balancer_vault' },
+  ],
+  base_sepolia: [
+    { dexName: 'Uniswap V3', routerAddress: null, kind: 'uniswap_v3_router', directOnly: true },
   ],
 
   optimism: [
@@ -150,10 +154,12 @@ export function resolveVerifiedDexRouter(chainId: ChainKey, dexLabel: string): R
     if (normalized === key || normalized.replace(/\s+/g, '') === key.replace(/\s+/g, '')) {
       return {
         verified: true,
-        routerAddress: ethers.getAddress(entry.routerAddress),
+        routerAddress: entry.routerAddress ? ethers.getAddress(entry.routerAddress) : null,
         matchedDex: entry.dexName,
         kind: entry.kind,
-        reason: `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`,
+        reason: entry.directOnly
+          ? `Verified ${entry.dexName} direct-pool executor handler on ${chainId}.`
+          : `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`,
       };
     }
   }
@@ -170,10 +176,12 @@ export function resolveVerifiedDexRouter(chainId: ChainKey, dexLabel: string): R
 
     return {
       verified: true,
-      routerAddress: ethers.getAddress(entry.routerAddress),
+      routerAddress: entry.routerAddress ? ethers.getAddress(entry.routerAddress) : null,
       matchedDex: entry.dexName,
       kind: entry.kind,
-      reason: `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`,
+      reason: entry.directOnly
+        ? `Verified ${entry.dexName} direct-pool executor handler on ${chainId}.`
+        : `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`,
     };
   }
 

@@ -2248,10 +2248,10 @@ test('Multi-Chain Executor Audit, Bulk Import Parser, and 7-Network Simulation S
   assert.equal(parsedJson.parsed.ethereum, '0x7777777777777777777777777777777777777777');
   assert.equal(parsedJson.invalidLines.length, 1);
 
-  // 3. buildAllSimulationExecutors populates all 7 chains & preserves existing valid entries
+  // 3. buildAllSimulationExecutors populates every configured chain & preserves existing valid entries
   const customSimEth = '0x8888888888888888888888888888888888888888';
   const simAll = buildAllSimulationExecutors({ ethereum: customSimEth });
-  assert.equal(Object.keys(simAll).length, 7);
+  assert.equal(Object.keys(simAll).length, EXECUTOR_CHAIN_KEYS.length);
   assert.equal(simAll.ethereum, customSimEth);
   for (const chainKey of EXECUTOR_CHAIN_KEYS) {
     assert.ok(simAll[chainKey] && ethers.isAddress(simAll[chainKey]!));
@@ -2877,11 +2877,34 @@ test('System Audit Fixes: uncapped failed gas P&L, Ethereum Uniswap V2 router, v
   );
   assert.ok(serverSrc.includes(".split(',')"));
   assert.match(serverSrc, /const verifiedPools = distinctPools\.filter\(/);
+  assert.match(serverSrc, /res\.status\(200\)\.json\(\{ found: false, pools: \[\], fallbackSpot: true \}\)/);
+  assert.match(serverSrc, /\[100, 500, 2500, 3000, 10000\]/);
+  assert.match(serverSrc, /dexPoolMethodIface\.encodeFunctionData\('stable'\)/);
+  assert.match(serverSrc, /84532/);
+  assert.match(serverSrc, /11155111/);
   const execHistSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/ContractExecutionHistory.tsx'),
     'utf8'
   );
   assert.match(execHistSrc, /getExecutionNetPnlUsd\(e\)/);
+
+  const contractSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'contracts/FlashArbitrageExecutor.sol'),
+    'utf8'
+  );
+  assert.match(contractSrc, /endingBal < requiredBal/);
+  assert.match(contractSrc, /beforeBalance \+ repayRequired \+ p\.minProfit/);
+  assert.match(contractSrc, /if \(afterBal < beforeBal \+ minProfit\)/);
+  assert.match(contractSrc, /uint256 tradeProfit = _runSwapsAndVerify\(params, amount, 0, beforeBal\)/);
+
+  const forkSimSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ForkSimulator.tsx'),
+    'utf8'
+  );
+  assert.match(forkSimSrc, /ethereum-sepolia/);
+  assert.match(forkSimSrc, /base-sepolia/);
+  assert.match(forkSimSrc, /84532/);
+  assert.match(forkSimSrc, /sepoliaChainIdNum/);
 });
 
 
