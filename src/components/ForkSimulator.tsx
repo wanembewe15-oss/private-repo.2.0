@@ -18,6 +18,7 @@ import type { MevProtectionMode } from '../types/arbitrage.ts';
 import { CANONICAL_TOKENS } from '../lib/tokenDecimals.ts';
 import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
 import { FORK_SIMULATION_LENDER_PROVIDER } from '../lib/forkSimulationLender.ts';
+import type { OptimalBorrowAmountResult } from '../lib/arbitrage.ts';
 import type { TradeWorkflowStepId } from '../lib/workflowPrompts.ts';
 import { TradeWorkflowPrompts } from './TradeWorkflowPrompts.tsx';
 
@@ -174,6 +175,14 @@ interface ForkSimulatorProps {
   onOpenFullGuide?: () => void;
 }
 
+type BorrowOptimizationResponse = OptimalBorrowAmountResult & {
+  minBorrowAmountUsd: number;
+  maxBorrowAmountUsd: number;
+  estimatedGasCostUsd: number;
+  flashLoanFeeBps: number;
+  quoteBlockNumber: number;
+};
+
 function bpsToPercentString(bps: number): string { return `${(Number.isFinite(bps) ? bps / 100 : 0).toFixed(2)}%`; }
 
 const MIN_SLIPPAGE_BPS = 1;
@@ -250,6 +259,13 @@ export function ForkSimulator({
   const [poolResolutionLoading, setPoolResolutionLoading] = useState(false);
   const [poolResolutionError, setPoolResolutionError] = useState<string | null>(null);
   const [poolResolutionFallback, setPoolResolutionFallback] = useState(false);
+  const [buyPoolLiquidityUsd, setBuyPoolLiquidityUsd] = useState<number | null>(null);
+  const [sellPoolLiquidityUsd, setSellPoolLiquidityUsd] = useState<number | null>(null);
+  const [buyPoolFeePpm, setBuyPoolFeePpm] = useState<number | null>(null);
+  const [sellPoolFeePpm, setSellPoolFeePpm] = useState<number | null>(null);
+  const [borrowOptimization, setBorrowOptimization] =
+    useState<BorrowOptimizationResponse | null>(null);
+  const [optimizationLoading, setOptimizationLoading] = useState(false);
   const [faultInjection, setFaultInjection] =
     useState<NonNullable<ForkSimulationRequest['faultInjection']>>('none');
 
@@ -419,6 +435,11 @@ export function ForkSimulator({
     if (!ethers.isAddress(assetAddress) || !ethers.isAddress(quoteAssetAddress)) {
       setPoolResolutionLoading(false);
       setPoolResolutionError('Select a valid base/quote token pair before resolving pools.');
+      setBorrowOptimization(null);
+      setBuyPoolLiquidityUsd(null);
+      setSellPoolLiquidityUsd(null);
+      setBuyPoolFeePpm(null);
+      setSellPoolFeePpm(null);
       if (!manualBuyPool) setBuyPoolAddressInput('');
       if (!manualSellPool) setSellPoolAddressInput('');
       return () => {
@@ -429,6 +450,11 @@ export function ForkSimulator({
     setPoolResolutionLoading(true);
     setPoolResolutionError(null);
     setPoolResolutionFallback(false);
+    setBorrowOptimization(null);
+    setBuyPoolLiquidityUsd(null);
+    setSellPoolLiquidityUsd(null);
+    setBuyPoolFeePpm(null);
+    setSellPoolFeePpm(null);
     if (!manualBuyPool) setBuyPoolAddressInput('');
     if (!manualSellPool) setSellPoolAddressInput('');
     if (!manualBuyPoolId) setBuyPoolIdInput('');
@@ -468,8 +494,22 @@ export function ForkSimulator({
           | { pools: []; fallbackSpot: true }
           | {
               fallbackSpot?: false;
-              buyPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
-              sellPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
+              buyPool: {
+                poolAddress: string;
+                poolId: string | null;
+                curveI: number | null;
+                curveJ: number | null;
+                liquidityUsd: number | null;
+                feePpm: number | null;
+              };
+              sellPool: {
+                poolAddress: string;
+                poolId: string | null;
+                curveI: number | null;
+                curveJ: number | null;
+                liquidityUsd: number | null;
+                feePpm: number | null;
+              };
             }
         >(response, '/api/fork-resolve-pools');
         if (cancelled) return;
@@ -482,6 +522,10 @@ export function ForkSimulator({
         if (!manualSellPool) setSellPoolAddressInput(resolved.sellPool.poolAddress);
         if (!manualBuyPoolId) setBuyPoolIdInput(resolved.buyPool.poolId ?? '');
         if (!manualSellPoolId) setSellPoolIdInput(resolved.sellPool.poolId ?? '');
+        setBuyPoolLiquidityUsd(resolved.buyPool.liquidityUsd);
+        setSellPoolLiquidityUsd(resolved.sellPool.liquidityUsd);
+        setBuyPoolFeePpm(resolved.buyPool.feePpm);
+        setSellPoolFeePpm(resolved.sellPool.feePpm);
         setBuyCurveIInput(resolved.buyPool.curveI === null ? '' : String(resolved.buyPool.curveI));
         setBuyCurveJInput(resolved.buyPool.curveJ === null ? '' : String(resolved.buyPool.curveJ));
         setSellCurveIInput(resolved.sellPool.curveI === null ? '' : String(resolved.sellPool.curveI));
@@ -563,6 +607,108 @@ export function ForkSimulator({
     executionMode === 'live' && liveExecutionEnabled && prefill?.dataSource !== 'demo'
       ? 'live'
       : 'simulation';
+  const knownPoolLiquidity = [buyPoolLiquidityUsd, sellPoolLiquidityUsd]
+    .filter((value): value is number => value !== null && Number.isFinite(value) && value > 0);
+  const borrowSliderMaxUsd = Math.max(
+    1,
+    Math.min(
+      1_000_000,
+      knownPoolLiquidity.length > 0
+        ? Math.min(...knownPoolLiquidity.map((liquidityUsd) => liquidityUsd * 0.1))
+        : Math.max(10_000, borrowUsd * 4)
+    )
+  );
+  const optimizationCurve = borrowOptimization?.profitCurve ?? [];
+  const curveMinProfit = Math.min(0, ...optimizationCurve.map((point) => point.netProfitUsd));
+  const curveMaxProfit = Math.max(0, ...optimizationCurve.map((point) => point.netProfitUsd));
+  const curveRange = Math.max(curveMaxProfit - curveMinProfit, 1);
+  const curvePolyline = optimizationCurve
+    .map((point, index) => {
+      const x = optimizationCurve.length > 1
+        ? (index / (optimizationCurve.length - 1)) * 220
+        : 110;
+      const y = 52 - ((point.netProfitUsd - curveMinProfit) / curveRange) * 44;
+      return `${x},${y}`;
+    })
+    .join(' ');
+
+  const setBorrowAmountUsd = (amountUsd: number) => {
+    if (!Number.isFinite(amountUsd) || amountUsd <= 0) return;
+    setBorrowUsd(amountUsd);
+    if (loanAssetPriceUsd && loanAssetPriceUsd > 0) {
+      setLoanAmountTokenInput(String(Number((amountUsd / loanAssetPriceUsd).toFixed(8))));
+    }
+  };
+
+  const optimizeBorrowSize = async () => {
+    if (!isAuthenticated) {
+      setError('Sign in with Google to quote an optimal borrow amount.');
+      onRequestAuth?.();
+      return;
+    }
+    if (
+      poolResolutionLoading ||
+      poolResolutionFallback ||
+      !ethers.isAddress(buyPoolAddressInput) ||
+      !ethers.isAddress(sellPoolAddressInput) ||
+      !loanAssetPriceUsd ||
+      loanAssetPriceUsd <= 0
+    ) {
+      setError('Resolve verified Buy and Sell pools and a base-token USD price before optimizing.');
+      return;
+    }
+    setOptimizationLoading(true);
+    setError(null);
+    try {
+      const parsedDecimals =
+        assetDecimalsInput.trim() !== '' ? Number(assetDecimalsInput.trim()) : undefined;
+      const assetDecimals =
+        parsedDecimals ??
+        ({ WETH: 18, USDC: 6, USDT: 6, WBTC: 8 } as Record<string, number>)[assetSymbol.toUpperCase()] ??
+        18;
+      const response = await authFetch('/api/fork-optimize-borrow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chainId,
+          ...(isSepolia ? { chainIdNum: sepoliaChainIdNum } : {}),
+          lender,
+          assetAddress: assetAddress.trim(),
+          assetDecimals,
+          quoteAddress: quoteAssetAddress,
+          quoteDecimals: quoteAssetDecimals,
+          assetPriceUsd: loanAssetPriceUsd,
+          borrowUsd,
+          minBorrowAmountUsd: Math.min(100, borrowSliderMaxUsd * 0.01),
+          maxBorrowUsd: borrowSliderMaxUsd,
+          buyDex,
+          sellDex,
+          buyPairAddress: buyPoolAddressInput.trim(),
+          sellPairAddress: sellPoolAddressInput.trim(),
+          ...(buyPoolIdInput.trim() ? { buyPoolId: buyPoolIdInput.trim() } : {}),
+          ...(sellPoolIdInput.trim() ? { sellPoolId: sellPoolIdInput.trim() } : {}),
+        }),
+      });
+      if (response.status === 401) {
+        onRequestAuth?.();
+        throw new Error('Sign in with Google to quote an optimal borrow amount.');
+      }
+      const optimized = await readApiJson<BorrowOptimizationResponse>(
+        response,
+        '/api/fork-optimize-borrow'
+      );
+      setBorrowOptimization(optimized);
+      setBorrowAmountUsd(optimized.optimalBorrowAmountUsd);
+    } catch (optimizationError) {
+      setError(
+        optimizationError instanceof Error
+          ? optimizationError.message
+          : 'Borrow-size optimization failed.'
+      );
+    } finally {
+      setOptimizationLoading(false);
+    }
+  };
 
   const runSimulation = async () => {
     if (poolResolutionFallback) {
@@ -852,6 +998,121 @@ export function ForkSimulator({
                 className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300 font-mono tabular-nums"
               />
             </label>
+          </div>
+          <div className="mt-2 rounded border border-slate-800 bg-[#111A27] p-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="borrow-amount-usd" className="text-[9px] text-slate-400">
+                Borrow amount · USD
+              </label>
+              <input
+                id="borrow-amount-usd"
+                aria-label="Borrow amount in USD"
+                type="number"
+                min="0.01"
+                step="any"
+                value={borrowUsd}
+                onChange={(event) => setBorrowAmountUsd(Number(event.target.value))}
+                className="w-24 rounded border border-slate-700 bg-[#090D16] px-1.5 py-1 text-right text-[10px] text-slate-200 tabular-nums"
+              />
+            </div>
+            <input
+              aria-label="Borrow amount slider"
+              type="range"
+              min="1"
+              max={borrowSliderMaxUsd}
+              step={Math.max(0.01, borrowSliderMaxUsd / 1000)}
+              value={Math.min(borrowUsd, borrowSliderMaxUsd)}
+              onChange={(event) => setBorrowAmountUsd(Number(event.target.value))}
+              className="mt-2 w-full accent-amber-400"
+            />
+            <div className="flex justify-between text-[8px] text-slate-600">
+              <span>$1</span>
+              <span>
+                {knownPoolLiquidity.length > 0 ? 'Pool-liquidity cap' : 'Sizing limit'} · max $
+                {borrowSliderMaxUsd.toLocaleString()}
+              </span>
+            </div>
+            <div className="mt-1 text-[8px] text-slate-600">
+              {buyDex} fee {buyPoolFeePpm === null ? '—' : `${(buyPoolFeePpm / 10_000).toFixed(2)}%`}
+              {' · '}
+              {sellDex} fee {sellPoolFeePpm === null ? '—' : `${(sellPoolFeePpm / 10_000).toFixed(2)}%`}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1">
+              {[
+                { label: '0.25x', multiplier: 0.25, optimalOnly: false },
+                { label: '0.5x', multiplier: 0.5, optimalOnly: false },
+                { label: 'Optimal', multiplier: 1, optimalOnly: true },
+                { label: '2x', multiplier: 2, optimalOnly: false },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={preset.optimalOnly && !borrowOptimization}
+                  onClick={() => {
+                    const base = borrowOptimization?.optimalBorrowAmountUsd ?? borrowUsd;
+                    setBorrowAmountUsd(base * preset.multiplier);
+                  }}
+                  className="rounded border border-slate-700 px-2 py-1 text-[8px] text-slate-400 enabled:hover:border-amber-400/50 enabled:hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {preset.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => void optimizeBorrowSize()}
+                disabled={optimizationLoading || poolResolutionLoading}
+                className="ml-auto rounded border border-amber-400/40 bg-amber-400/10 px-2 py-1 text-[8px] font-semibold text-amber-200 hover:bg-amber-400/20 disabled:cursor-wait disabled:opacity-50"
+              >
+                {optimizationLoading ? 'Quoting sizes…' : 'Find Optimal Borrow Size'}
+              </button>
+            </div>
+            {borrowOptimization && (
+              <div className="mt-2 border-t border-slate-800 pt-2">
+                <div className="flex items-center justify-between text-[8px] text-slate-500">
+                  <span>On-chain quote curve · block {borrowOptimization.quoteBlockNumber.toLocaleString()}</span>
+                  <span>
+                    Peak ${borrowOptimization.maxNetProfitUsd.toFixed(2)} net
+                  </span>
+                </div>
+                <svg
+                  viewBox="0 0 220 58"
+                  role="img"
+                  aria-label="Estimated net profit by borrow amount"
+                  className="mt-1 h-14 w-full overflow-visible"
+                >
+                  <line
+                    x1="0"
+                    x2="220"
+                    y1={52 - ((0 - curveMinProfit) / curveRange) * 44}
+                    y2={52 - ((0 - curveMinProfit) / curveRange) * 44}
+                    stroke="#475569"
+                    strokeDasharray="3 3"
+                  />
+                  <polyline
+                    points={curvePolyline}
+                    fill="none"
+                    stroke="#fbbf24"
+                    strokeWidth="2"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <div className="flex justify-between text-[8px] text-slate-500">
+                  <span>${borrowOptimization.minBorrowAmountUsd.toLocaleString()}</span>
+                  <span>
+                    Optimal ${borrowOptimization.optimalBorrowAmountUsd.toLocaleString(undefined, {
+                      maximumFractionDigits: 2,
+                    })}
+                  </span>
+                  <span>${borrowOptimization.maxBorrowAmountUsd.toLocaleString()}</span>
+                </div>
+                <div className="mt-1 text-[8px] text-slate-600">
+                  Pool quotes include swap fees; estimate subtracts flash-loan fee and $
+                  {borrowOptimization.estimatedGasCostUsd.toFixed(2)} gas.
+                  Net declines after the peak as price impact overtakes the spread.
+                </div>
+              </div>
+            )}
           </div>
           {selectedAsset === CUSTOM_ASSET && (
             <details open className="mt-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">

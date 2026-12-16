@@ -116,6 +116,7 @@ import {
 import { selectOptimalFlashLoanProvider } from './src/utils/optimalLoanSolver.ts';
 import { resolveMevRoute } from './src/utils/mevRouter.ts';
 import { getBuilderTipBps } from './src/lib/builderTips.ts';
+import { findOptimalBorrowAmount } from './src/lib/arbitrage.ts';
 import {
   calculateCexDexNetSpreads,
   fetchCexTopOfBookQuotes,
@@ -1741,6 +1742,85 @@ function positiveConfigValue(value: string | undefined, fallback: number): numbe
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+async function quoteWorkerOpportunityAtBorrow(
+  opportunity: ArbitrageOpportunity,
+  borrowUsd: number,
+  gasCostUsd: number
+): Promise<number> {
+  const cfg = resolveChainConfigForRequest(opportunity.chainId, opportunity.chainIdNum);
+  const sellRouter = resolveVerifiedDexRouter(opportunity.chainId, opportunity.sellDex);
+  const buyRouter = resolveVerifiedDexRouter(opportunity.chainId, opportunity.buyDex);
+  if (
+    !sellRouter.verified ||
+    !sellRouter.kind ||
+    !sellRouter.routerAddress ||
+    !buyRouter.verified ||
+    !buyRouter.kind ||
+    !buyRouter.routerAddress
+  ) {
+    throw new Error(`Verified quote handlers are unavailable for ${opportunity.pair}.`);
+  }
+  const blockNumber = await CHAIN_PROVIDERS[opportunity.chainId].getBlockNumber();
+  const blockTag = ethers.toQuantity(blockNumber);
+  const ethCall = async (to: string, data: string) =>
+    (await runPinnedEthCall(cfg.rpcUrls, to, data, blockTag)).result;
+  const baseDecimals = await resolveTokenDecimals({
+    chainId: opportunity.chainId,
+    address: opportunity.baseAddress,
+    tokenLabel: `${opportunity.baseSymbol} base`,
+    providedDecimals: opportunity.baseDecimals,
+    fetchOnChainDecimals: async (tokenAddress) => {
+      try {
+        const result = await ethCall(tokenAddress, '0x313ce567');
+        const decimals = Number(BigInt(result));
+        return Number.isInteger(decimals) ? decimals : null;
+      } catch {
+        return null;
+      }
+    },
+  });
+  const assetPriceUsd = (opportunity.buyPriceUsd + opportunity.sellPriceUsd) / 2;
+  const borrowAmount = parseUsdToTokenUnits({
+    usdAmount: borrowUsd,
+    tokenPriceUsd: assetPriceUsd,
+    decimals: baseDecimals.decimals,
+  });
+  const sellQuote = await quoteDexLegOnChain({
+    chainId: opportunity.chainId,
+    dexName: opportunity.sellDex,
+    routerKind: sellRouter.kind,
+    routerAddress: sellRouter.routerAddress,
+    tokenIn: opportunity.baseAddress,
+    tokenOut: opportunity.quoteAddress,
+    amountInRaw: borrowAmount.rawUnits,
+    poolAddress: opportunity.sellPairAddress,
+    ethCall,
+  });
+  if (!sellQuote) throw new Error(`Sell-leg eth_call quote failed for ${opportunity.pair}.`);
+  const buyQuote = await quoteDexLegOnChain({
+    chainId: opportunity.chainId,
+    dexName: opportunity.buyDex,
+    routerKind: buyRouter.kind,
+    routerAddress: buyRouter.routerAddress,
+    tokenIn: opportunity.quoteAddress,
+    tokenOut: opportunity.baseAddress,
+    amountInRaw: sellQuote.amountOutRaw,
+    poolAddress: opportunity.buyPairAddress,
+    ethCall,
+  });
+  if (!buyQuote) throw new Error(`Buy-leg eth_call quote failed for ${opportunity.pair}.`);
+
+  const outputBaseAmount = Number(
+    ethers.formatUnits(buyQuote.amountOutRaw, baseDecimals.decimals)
+  );
+  return (
+    outputBaseAmount * assetPriceUsd -
+    borrowUsd -
+    (borrowUsd * opportunity.flashLoanFeeBps) / 10_000 -
+    gasCostUsd
+  );
+}
+
 const dryRunWorker = new DryRunWorker(
   {
     ...DEFAULT_DRY_RUN_WORKER_CONFIG,
@@ -1756,14 +1836,14 @@ const dryRunWorker = new DryRunWorker(
       process.env.WORKER_MAX_DAILY_LOSS_USD,
       DEFAULT_DRY_RUN_WORKER_CONFIG.maxDailyLossUsd
     ),
+    maxBorrowUsd: positiveConfigValue(
+      process.env.WORKER_MAX_BORROW_USD,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.maxBorrowUsd
+    ),
   },
   async () => {
     const telemetry = await getAllChainTelemetry(true);
     const opportunities = await scanLiveOpportunities(telemetry, true);
-    const bestNetProfitUsd = opportunities.reduce(
-      (best, opportunity) => Math.max(best, opportunity.netProfitUsd),
-      0
-    );
     const telemetryByChain = new Map(telemetry.map((chain) => [chain.chainId, chain]));
     const bestOpportunity = opportunities.reduce<(typeof opportunities)[number] | null>(
       (best, opportunity) =>
@@ -1780,6 +1860,23 @@ const dryRunWorker = new DryRunWorker(
         Number.isFinite(liveGasGwei) &&
         (liveGasGwei ?? 0) > 0);
     const gasGwei = gasQuoteAvailable ? liveGasGwei ?? 0 : 0;
+    const workerConfig = dryRunWorker.getStatus();
+    const evaluatedBorrowUsd = bestOpportunity
+      ? Math.min(
+          workerConfig.maxBorrowUsd,
+          workerConfig.borrowSizingMode === 'auto_optimal'
+            ? bestOpportunity.optimalBorrowUsd
+            : workerConfig.manualBorrowUsd
+        )
+      : undefined;
+    const bestNetProfitUsd =
+      bestOpportunity && evaluatedBorrowUsd !== undefined && gasQuoteAvailable
+        ? await quoteWorkerOpportunityAtBorrow(
+            bestOpportunity,
+            evaluatedBorrowUsd,
+            relevantTelemetry?.estFlashSwapGasUsd ?? bestOpportunity.estGasUsd
+          )
+        : 0;
     mevShareStream.setTrackedPools(
       opportunities.flatMap((opportunity) => [
         opportunity.buyPairAddress,
@@ -1790,8 +1887,12 @@ const dryRunWorker = new DryRunWorker(
       bestNetProfitUsd,
       gasGwei,
       failed: !gasQuoteAvailable,
+      ...(bestNetProfitUsd < 0 ? { lossUsd: Math.abs(bestNetProfitUsd) } : {}),
+      ...(evaluatedBorrowUsd !== undefined ? { evaluatedBorrowUsd } : {}),
       summary: gasQuoteAvailable
-        ? `Fresh scan observed ${opportunities.length} candidate(s); selected route gas is ${gasGwei.toFixed(4)} Gwei.`
+        ? bestOpportunity
+          ? `${workerConfig.borrowSizingMode === 'auto_optimal' ? 'Auto-optimal' : 'Manual fixed'} $${evaluatedBorrowUsd?.toFixed(2)} eth_call quote on ${bestOpportunity.pair}; selected route gas is ${gasGwei.toFixed(4)} Gwei.`
+          : `Fresh scan observed ${opportunities.length} candidate(s); no route qualified for borrow-size simulation.`
         : 'Live gas quote unavailable for the selected route; worker will not evaluate it.',
     };
   }
@@ -2360,33 +2461,82 @@ app.get('/api/worker/status', (_req, res) => {
   res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
 });
 
-function configureWorkerGasLimit(req: express.Request, res: express.Response): boolean {
-  const body = req.body as { maxGasGwei?: unknown } | null;
-  if (!body || !Object.prototype.hasOwnProperty.call(body, 'maxGasGwei')) {
-    res.status(400).json({ error: 'maxGasGwei must be provided.' });
+function configureWorker(req: express.Request, res: express.Response): boolean {
+  const body = req.body as {
+    maxGasGwei?: unknown;
+    borrowSizingMode?: unknown;
+    maxBorrowUsd?: unknown;
+    manualBorrowUsd?: unknown;
+  } | null;
+  if (!body || typeof body !== 'object') {
+    res.status(400).json({ error: 'Provide worker configuration values.' });
     return false;
   }
-  const maxGasGwei = body?.maxGasGwei;
-  if (maxGasGwei === null) {
-    dryRunWorker.setMaxGasGwei(null);
+  const config: {
+    maxGasGwei?: number | null;
+    borrowSizingMode?: 'auto_optimal' | 'manual_fixed';
+    maxBorrowUsd?: number;
+    manualBorrowUsd?: number;
+  } = {};
+  if (Object.prototype.hasOwnProperty.call(body, 'maxGasGwei')) {
+    const maxGasGwei = body.maxGasGwei;
+    if (maxGasGwei === null) {
+      config.maxGasGwei = null;
+    } else if (
+      typeof maxGasGwei !== 'number' ||
+      !Number.isFinite(maxGasGwei) ||
+      maxGasGwei < 0
+    ) {
+      res.status(400).json({ error: 'maxGasGwei must be null or a finite non-negative number.' });
+      return false;
+    } else {
+      config.maxGasGwei = maxGasGwei;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'borrowSizingMode')) {
+    if (body.borrowSizingMode !== 'auto_optimal' && body.borrowSizingMode !== 'manual_fixed') {
+      res.status(400).json({ error: 'borrowSizingMode must be auto_optimal or manual_fixed.' });
+      return false;
+    }
+    config.borrowSizingMode = body.borrowSizingMode;
+  }
+  for (const key of ['maxBorrowUsd', 'manualBorrowUsd'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+    const value = body[key];
+    if (
+      typeof value !== 'number' ||
+      !Number.isFinite(value) ||
+      value <= 0 ||
+      value > 100_000_000
+    ) {
+      res.status(400).json({ error: `${key} must be greater than $0 and at most $100,000,000.` });
+      return false;
+    }
+    config[key] = value;
+  }
+  if (Object.keys(config).length === 0) {
+    res.status(400).json({ error: 'Provide at least one worker configuration value.' });
+    return false;
+  }
+  try {
+    dryRunWorker.configure(config);
     return true;
-  }
-  if (typeof maxGasGwei !== 'number' || !Number.isFinite(maxGasGwei) || maxGasGwei < 0) {
-    res.status(400).json({ error: 'maxGasGwei must be null or a finite non-negative number.' });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'Invalid worker configuration.',
+    });
     return false;
   }
-  dryRunWorker.setMaxGasGwei(maxGasGwei);
-  return true;
 }
 
 app.put('/api/worker/config', (req, res) => {
-  if (!configureWorkerGasLimit(req, res)) return;
+  if (!configureWorker(req, res)) return;
   res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
 });
 
-app.post('/api/worker/start', (_req, res) => {
-  if (_req.body && Object.prototype.hasOwnProperty.call(_req.body, 'maxGasGwei')) {
-    if (!configureWorkerGasLimit(_req, res)) return;
+app.post('/api/worker/start', (req, res) => {
+  if (req.body && Object.keys(req.body).length > 0) {
+    if (!configureWorker(req, res)) return;
   }
   res.json({ worker: dryRunWorker.start(), timestamp: Date.now() });
 });
@@ -5796,6 +5946,8 @@ interface ResolvedForkPool {
   poolId: string | null;
   curveI: number | null;
   curveJ: number | null;
+  liquidityUsd: number | null;
+  feePpm: number | null;
 }
 
 interface PoolIndexCacheEntry {
@@ -5885,11 +6037,14 @@ async function resolveForkPool(params: {
   if (manualPool && !ethers.isAddress(manualPool)) {
     throw new Error(`Invalid manual pool address for ${params.dexName}.`);
   }
-  const indexedPools = manualPool
-    ? []
-    : params.indexedPools ?? await getDexScreenerPools(params.tokenIn, params.chainId);
+  const indexedPools = params.indexedPools ??
+    (manualPool ? [] : await getDexScreenerPools(params.tokenIn, params.chainId));
   const candidates = manualPool
-    ? [{ pairAddress: ethers.getAddress(manualPool) }]
+    ? [
+        indexedPools.find(
+          (pool) => pool.pairAddress.toLowerCase() === manualPool.toLowerCase()
+        ) ?? { pairAddress: ethers.getAddress(manualPool) },
+      ]
     : findIndexedDexPoolCandidates(
         indexedPools,
         params.chainId,
@@ -5901,6 +6056,21 @@ async function resolveForkPool(params: {
 
   for (const candidate of candidates) {
     const poolAddress = ethers.getAddress(candidate.pairAddress);
+    const indexedLiquidityUsd =
+      'liquidity' in candidate ? candidate.liquidity?.usd : undefined;
+    const resolvedPool: ResolvedForkPool = {
+      poolAddress,
+      poolId: null,
+      curveI: null,
+      curveJ: null,
+      liquidityUsd:
+        typeof indexedLiquidityUsd === 'number' &&
+        Number.isFinite(indexedLiquidityUsd) &&
+        indexedLiquidityUsd > 0
+          ? indexedLiquidityUsd
+          : null,
+      feePpm: Math.round(getDexFeeBps(params.dexName) * 100),
+    };
     try {
       if (dexType === 2) {
         const suppliedPoolId = params.manualPoolId?.trim();
@@ -5935,7 +6105,7 @@ async function resolveForkPool(params: {
             !addresses.includes(params.tokenOut.toLowerCase())) {
           throw new Error('Balancer pool does not contain both requested pair tokens.');
         }
-        return { poolAddress, poolId, curveI: null, curveJ: null };
+        return { ...resolvedPool, poolId };
       }
 
       if (dexType === 4) {
@@ -5947,8 +6117,7 @@ async function resolveForkPool(params: {
         );
         if (!curveRoute) throw new Error('Curve pool does not contain the requested token pair.');
         return {
-          poolAddress,
-          poolId: null,
+          ...resolvedPool,
           curveI: curveRoute.i,
           curveJ: curveRoute.j,
         };
@@ -5971,22 +6140,31 @@ async function resolveForkPool(params: {
 
       if (dexType === 0) {
         await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('getReserves'));
+        resolvedPool.feePpm = 3000;
       } else if (dexType === 1) {
         const feeResult = await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('fee'));
         const [feePpm] = dexPoolMethodIface.decodeFunctionResult('fee', feeResult);
         if (![100, 500, 2500, 3000, 10000].includes(Number(feePpm))) {
           throw new Error(`Pool fee tier ${String(feePpm)} is not supported.`);
         }
+        resolvedPool.feePpm = Number(feePpm);
       } else if (dexType === 3) {
         await ethCall(
           poolAddress,
           aerodromeGetAmountOutIface.encodeFunctionData('getAmountOut', [1n, params.tokenIn])
         );
-        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('stable')).catch(() => undefined);
+        const stableResult = await ethCall(
+          poolAddress,
+          dexPoolMethodIface.encodeFunctionData('stable')
+        ).catch(() => null);
+        if (stableResult) {
+          const [stable] = dexPoolMethodIface.decodeFunctionResult('stable', stableResult);
+          resolvedPool.feePpm = stable ? 400 : 3000;
+        }
       } else if (dexType === 5) {
         await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('globalState'));
       }
-      return { poolAddress, poolId: null, curveI: null, curveJ: null };
+      return resolvedPool;
     } catch (error) {
       lastError = error;
     }
@@ -6034,9 +6212,7 @@ app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'Both Buy and Sell DEX selections are required.' });
       return;
     }
-    const indexedPools = body.buyPairAddress?.trim() && body.sellPairAddress?.trim()
-      ? []
-      : await getDexScreenerPoolsForPair(asset, quote, body.chainId);
+    const indexedPools = await getDexScreenerPoolsForPair(asset, quote, body.chainId);
     let buyPool: ResolvedForkPool;
     let sellPool: ResolvedForkPool;
     try {
@@ -6078,6 +6254,208 @@ app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
   } catch (error) {
     res.status(400).json({
       error: error instanceof Error ? error.message : 'Pool resolution failed.',
+    });
+  }
+});
+
+app.post('/api/fork-optimize-borrow', requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = req.body as {
+      chainId?: ChainKey;
+      chainIdNum?: number;
+      lender?: unknown;
+      assetAddress?: string;
+      assetDecimals?: number;
+      quoteAddress?: string;
+      quoteDecimals?: number;
+      assetPriceUsd?: number;
+      minBorrowAmountUsd?: number;
+      maxBorrowUsd?: number;
+      buyDex?: string;
+      sellDex?: string;
+      buyPairAddress?: string;
+      sellPairAddress?: string;
+      buyPoolId?: string;
+      sellPoolId?: string;
+    } | null;
+    if (!body?.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Invalid or unsupported chainId.' });
+      return;
+    }
+
+    const cfg = resolveChainConfigForRequest(body.chainId, body.chainIdNum);
+    const assetAddress = validateRequiredAddress(body.assetAddress, 'assetAddress');
+    const quoteAddress = validateRequiredAddress(body.quoteAddress, 'quoteAddress');
+    if (assetAddress.toLowerCase() === quoteAddress.toLowerCase()) {
+      res.status(400).json({ error: 'Pair tokens must be different.' });
+      return;
+    }
+    const assetDecimals = body.assetDecimals;
+    const quoteDecimals = body.quoteDecimals;
+    if (
+      !Number.isInteger(assetDecimals) ||
+      (assetDecimals as number) < 0 ||
+      (assetDecimals as number) > 36 ||
+      !Number.isInteger(quoteDecimals) ||
+      (quoteDecimals as number) < 0 ||
+      (quoteDecimals as number) > 36
+    ) {
+      res.status(400).json({ error: 'Token decimals must be integers between 0 and 36.' });
+      return;
+    }
+    const assetPriceUsd = body.assetPriceUsd;
+    if (!Number.isFinite(assetPriceUsd) || (assetPriceUsd as number) <= 0) {
+      res.status(400).json({ error: 'A valid positive assetPriceUsd is required.' });
+      return;
+    }
+    const lender = resolveForkSimulationLender(body.lender);
+    if (!lender) {
+      res.status(400).json({ error: 'A supported flash-loan lender is required.' });
+      return;
+    }
+    const buyDex = (body.buyDex ?? '').trim();
+    const sellDex = (body.sellDex ?? '').trim();
+    if (!buyDex || !sellDex) {
+      res.status(400).json({ error: 'Both Buy and Sell DEX selections are required.' });
+      return;
+    }
+    const requestedMaxBorrowUsd = body.maxBorrowUsd;
+    if (
+      !Number.isFinite(requestedMaxBorrowUsd) ||
+      (requestedMaxBorrowUsd as number) <= 0 ||
+      (requestedMaxBorrowUsd as number) > 100_000_000
+    ) {
+      res.status(400).json({ error: 'maxBorrowUsd must be between $0 and $100,000,000.' });
+      return;
+    }
+    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDex);
+    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDex);
+    if (
+      !buyRouter.verified ||
+      !buyRouter.kind ||
+      !buyRouter.routerAddress ||
+      !sellRouter.verified ||
+      !sellRouter.kind ||
+      !sellRouter.routerAddress
+    ) {
+      res.status(400).json({ error: 'Both selected DEX routes must have verified quote handlers.' });
+      return;
+    }
+
+    const indexedPools = await getDexScreenerPoolsForPair(
+      assetAddress,
+      quoteAddress,
+      body.chainId
+    );
+    const [buyPool, sellPool] = await Promise.all([
+      resolveForkPool({
+        chainId: body.chainId,
+        dexName: buyDex,
+        tokenIn: quoteAddress,
+        tokenOut: assetAddress,
+        rpcUrls: cfg.rpcUrls,
+        indexedPools,
+        manualPoolAddress: body.buyPairAddress,
+        manualPoolId: body.buyPoolId,
+      }),
+      resolveForkPool({
+        chainId: body.chainId,
+        dexName: sellDex,
+        tokenIn: assetAddress,
+        tokenOut: quoteAddress,
+        rpcUrls: cfg.rpcUrls,
+        indexedPools,
+        manualPoolAddress: body.sellPairAddress,
+        manualPoolId: body.sellPoolId,
+      }),
+    ]);
+
+    const liquidityCaps = [buyPool.liquidityUsd, sellPool.liquidityUsd]
+      .filter((value): value is number => typeof value === 'number' && value > 0)
+      .map((value) => value * 0.1);
+    const maxBorrowAmountUsd = Math.min(
+      requestedMaxBorrowUsd as number,
+      ...(liquidityCaps.length > 0 ? liquidityCaps : [requestedMaxBorrowUsd as number])
+    );
+    const requestedMinBorrowUsd =
+      typeof body.minBorrowAmountUsd === 'number' &&
+      Number.isFinite(body.minBorrowAmountUsd) &&
+      body.minBorrowAmountUsd > 0
+        ? body.minBorrowAmountUsd
+        : Math.min(100, maxBorrowAmountUsd);
+    const minBorrowAmountUsd = Math.min(requestedMinBorrowUsd, maxBorrowAmountUsd);
+
+    const blockNumber = await CHAIN_PROVIDERS[body.chainId].getBlockNumber();
+    const blockTag = ethers.toQuantity(blockNumber);
+    const ethCall = async (to: string, data: string) =>
+      (await runPinnedEthCall(cfg.rpcUrls, to, data, blockTag)).result;
+    const telemetry = await getAllChainTelemetry(false);
+    const chainTelemetry = telemetry.find((entry) => entry.chainId === body.chainId);
+    const estimatedGasCostUsd = chainTelemetry?.estFlashSwapGasUsd ?? 2.5;
+    const flashLoanFeeBps = FLASH_LOAN_FEES_BPS[lender];
+    const quoteGrossOutputUsd = async (borrowAmountUsd: number): Promise<number> => {
+      const tokenAmount = borrowAmountUsd / (assetPriceUsd as number);
+      const amountText = tokenAmount.toFixed(Math.min(assetDecimals as number, 12));
+      const amountInRaw = ethers.parseUnits(amountText, assetDecimals as number);
+      if (amountInRaw <= 0n) return 0;
+      const firstLegQuote = await quoteDexLegOnChain({
+        chainId: body.chainId!,
+        dexName: sellDex,
+        routerKind: sellRouter.kind!,
+        routerAddress: sellRouter.routerAddress!,
+        tokenIn: assetAddress,
+        tokenOut: quoteAddress,
+        amountInRaw,
+        poolAddress: sellPool.poolAddress,
+        rawPairAddress: sellPool.poolId ?? sellPool.poolAddress,
+        explicitFeePpm: sellPool.feePpm,
+        ethCall,
+      });
+      if (!firstLegQuote) {
+        throw new Error(`Could not quote the ${sellDex} sell leg at $${borrowAmountUsd.toFixed(2)}.`);
+      }
+      const secondLegQuote = await quoteDexLegOnChain({
+        chainId: body.chainId!,
+        dexName: buyDex,
+        routerKind: buyRouter.kind!,
+        routerAddress: buyRouter.routerAddress!,
+        tokenIn: quoteAddress,
+        tokenOut: assetAddress,
+        amountInRaw: firstLegQuote.amountOutRaw,
+        poolAddress: buyPool.poolAddress,
+        rawPairAddress: buyPool.poolId ?? buyPool.poolAddress,
+        explicitFeePpm: buyPool.feePpm,
+        ethCall,
+      });
+      if (!secondLegQuote) {
+        throw new Error(`Could not quote the ${buyDex} buy leg at $${borrowAmountUsd.toFixed(2)}.`);
+      }
+      const outputTokenAmount = Number(
+        ethers.formatUnits(secondLegQuote.amountOutRaw, assetDecimals as number)
+      );
+      return outputTokenAmount * (assetPriceUsd as number);
+    };
+
+    const result = await findOptimalBorrowAmount({
+      minBorrowAmountUsd,
+      maxBorrowAmountUsd,
+      flashLoanFeeBps,
+      estimatedGasCostUsd,
+      quoteGrossOutputUsd,
+      curvePointCount: 12,
+      iterations: 36,
+    });
+    res.json({
+      ...result,
+      minBorrowAmountUsd,
+      maxBorrowAmountUsd,
+      estimatedGasCostUsd,
+      flashLoanFeeBps,
+      quoteBlockNumber: blockNumber,
+    });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'Borrow-size optimization failed.',
     });
   }
 });

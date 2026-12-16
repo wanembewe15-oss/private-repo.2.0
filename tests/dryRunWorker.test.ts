@@ -83,3 +83,24 @@ test('uses the UI gas ceiling and preserves the live gas quote precision', async
   assert.throws(() => worker.setMaxGasGwei(-1), /finite non-negative number/);
   worker.stop();
 });
+
+test('configures auto-optimal and manual fixed sizing with a borrow cap', () => {
+  const worker = new DryRunWorker(
+    { ...DEFAULT_DRY_RUN_WORKER_CONFIG, intervalMs: 60_000 },
+    async () => ({ bestNetProfitUsd: 0, gasGwei: 1 })
+  );
+  const status = worker.configure({
+    borrowSizingMode: 'manual_fixed',
+    maxBorrowUsd: 20_000,
+    manualBorrowUsd: 7_500,
+  });
+
+  assert.equal(status.borrowSizingMode, 'manual_fixed');
+  assert.equal(status.maxBorrowUsd, 20_000);
+  assert.equal(status.manualBorrowUsd, 7_500);
+  assert.throws(
+    () => worker.configure({ borrowSizingMode: 'manual_fixed', maxBorrowUsd: 0 }),
+    /maxBorrowUsd/
+  );
+  assert.equal(worker.getStatus().maxBorrowUsd, 20_000);
+});

@@ -4,6 +4,9 @@ export interface DryRunWorkerConfig {
   maxDailyLossUsd: number;
   intervalMs: number;
   maxConsecutiveFailures: number;
+  borrowSizingMode: 'auto_optimal' | 'manual_fixed';
+  maxBorrowUsd: number;
+  manualBorrowUsd: number;
 }
 
 export interface DryRunObservation {
@@ -12,6 +15,7 @@ export interface DryRunObservation {
   lossUsd?: number;
   failed?: boolean;
   summary?: string;
+  evaluatedBorrowUsd?: number;
 }
 
 export interface DryRunWorkerLog {
@@ -20,6 +24,7 @@ export interface DryRunWorkerLog {
   message: string;
   bestNetProfitUsd?: number;
   gasGwei?: number;
+  borrowUsd?: number;
 }
 
 export interface DryRunWorkerStatus {
@@ -30,6 +35,9 @@ export interface DryRunWorkerStatus {
   minNetProfitUsd: number;
   maxGasGwei: number;
   maxDailyLossUsd: number;
+  borrowSizingMode: DryRunWorkerConfig['borrowSizingMode'];
+  maxBorrowUsd: number;
+  manualBorrowUsd: number;
   dailyLossUsd: number;
   consecutiveFailures: number;
   lastScanAt: number | null;
@@ -43,6 +51,9 @@ export const DEFAULT_DRY_RUN_WORKER_CONFIG: DryRunWorkerConfig = {
   maxDailyLossUsd: 100,
   intervalMs: 15_000,
   maxConsecutiveFailures: 3,
+  borrowSizingMode: 'auto_optimal',
+  maxBorrowUsd: 25_000,
+  manualBorrowUsd: 5_000,
 };
 
 function safeErrorMessage(error: unknown): string {
@@ -88,6 +99,45 @@ export class DryRunWorker {
     return this.getStatus();
   }
 
+  configure(params: {
+    maxGasGwei?: number | null;
+    borrowSizingMode?: DryRunWorkerConfig['borrowSizingMode'];
+    maxBorrowUsd?: number;
+    manualBorrowUsd?: number;
+  }): DryRunWorkerStatus {
+    if (
+      params.maxGasGwei !== undefined &&
+      params.maxGasGwei !== null &&
+      (!Number.isFinite(params.maxGasGwei) || params.maxGasGwei < 0)
+    ) {
+      throw new RangeError('maxGasGwei must be null or a finite non-negative number.');
+    }
+    if (
+      params.borrowSizingMode !== undefined &&
+      params.borrowSizingMode !== 'auto_optimal' &&
+      params.borrowSizingMode !== 'manual_fixed'
+    ) {
+      throw new RangeError('borrowSizingMode must be auto_optimal or manual_fixed.');
+    }
+    for (const [label, value] of [
+      ['maxBorrowUsd', params.maxBorrowUsd],
+      ['manualBorrowUsd', params.manualBorrowUsd],
+    ] as const) {
+      if (value !== undefined && (!Number.isFinite(value) || value <= 0 || value > 100_000_000)) {
+        throw new RangeError(`${label} must be greater than $0 and at most $100,000,000.`);
+      }
+    }
+    if (params.maxGasGwei !== undefined) {
+      this.config.maxGasGwei = params.maxGasGwei ?? this.defaultMaxGasGwei;
+    }
+    if (params.borrowSizingMode !== undefined) {
+      this.config.borrowSizingMode = params.borrowSizingMode;
+    }
+    if (params.maxBorrowUsd !== undefined) this.config.maxBorrowUsd = params.maxBorrowUsd;
+    if (params.manualBorrowUsd !== undefined) this.config.manualBorrowUsd = params.manualBorrowUsd;
+    return this.getStatus();
+  }
+
   getStatus(): DryRunWorkerStatus {
     this.resetDailyLossIfNeeded();
     return {
@@ -98,6 +148,9 @@ export class DryRunWorker {
       minNetProfitUsd: this.config.minNetProfitUsd,
       maxGasGwei: this.config.maxGasGwei,
       maxDailyLossUsd: this.config.maxDailyLossUsd,
+      borrowSizingMode: this.config.borrowSizingMode,
+      maxBorrowUsd: this.config.maxBorrowUsd,
+      manualBorrowUsd: this.config.manualBorrowUsd,
       dailyLossUsd: this.dailyLossUsd,
       consecutiveFailures: this.consecutiveFailures,
       lastScanAt: this.lastScanAt,
@@ -198,6 +251,9 @@ export class DryRunWorker {
         ? {
             bestNetProfitUsd: observation.bestNetProfitUsd,
             gasGwei: observation.gasGwei,
+            ...(observation.evaluatedBorrowUsd !== undefined
+              ? { borrowUsd: observation.evaluatedBorrowUsd }
+              : {}),
           }
         : {}),
     });

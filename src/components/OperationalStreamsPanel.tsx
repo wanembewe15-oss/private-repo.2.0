@@ -22,6 +22,8 @@ export function OperationalStreamsPanel({ maxGasGwei }: OperationalStreamsPanelP
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionPending, setActionPending] = useState(false);
+  const [maxBorrowUsdInput, setMaxBorrowUsdInput] = useState('25000');
+  const [manualBorrowUsdInput, setManualBorrowUsdInput] = useState('5000');
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -51,6 +53,8 @@ export function OperationalStreamsPanel({ maxGasGwei }: OperationalStreamsPanelP
         quoteErrors: marketPayload.quoteErrors,
         updatedAt: marketPayload.timestamp,
       });
+      setMaxBorrowUsdInput(String(workerPayload.worker.maxBorrowUsd));
+      setManualBorrowUsdInput(String(workerPayload.worker.manualBorrowUsd));
       setError(null);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : String(requestError));
@@ -90,6 +94,23 @@ export function OperationalStreamsPanel({ maxGasGwei }: OperationalStreamsPanelP
       active = false;
     };
   }, [maxGasGwei]);
+
+  const updateWorkerConfig = async (config: {
+    borrowSizingMode?: DryRunWorkerStatus['borrowSizingMode'];
+    maxBorrowUsd?: number;
+    manualBorrowUsd?: number;
+  }) => {
+    const response = await fetch('/api/worker/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const payload = await readApiJson<{ worker: DryRunWorkerStatus }>(
+      response,
+      '/api/worker/config'
+    );
+    setData((current) => current ? { ...current, worker: payload.worker } : current);
+  };
 
   const controlWorker = async () => {
     setActionPending(true);
@@ -198,6 +219,67 @@ export function OperationalStreamsPanel({ maxGasGwei }: OperationalStreamsPanelP
           <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
             Min net ${data?.worker.minNetProfitUsd ?? '—'} · max gas {data?.worker.maxGasGwei ?? '—'} Gwei · paper loss cap ${data?.worker.maxDailyLossUsd ?? '—'}
           </p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-[9px] text-slate-500">
+              Borrow sizing
+              <select
+                aria-label="Worker borrow sizing mode"
+                value={data?.worker.borrowSizingMode ?? 'auto_optimal'}
+                onChange={(event) => {
+                  void updateWorkerConfig({
+                    borrowSizingMode: event.target.value as DryRunWorkerStatus['borrowSizingMode'],
+                  }).catch((requestError: unknown) => {
+                    setError(requestError instanceof Error ? requestError.message : String(requestError));
+                  });
+                }}
+                className="mt-1 w-full rounded border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1.5 text-[10px] text-slate-700 dark:text-slate-300"
+              >
+                <option value="auto_optimal">Auto-Optimal</option>
+                <option value="manual_fixed">Manual Fixed</option>
+              </select>
+            </label>
+            <label className="text-[9px] text-slate-500">
+              Max borrow USD
+              <input
+                aria-label="Worker maximum borrow USD"
+                type="number"
+                min="1"
+                step="any"
+                value={maxBorrowUsdInput}
+                onChange={(event) => setMaxBorrowUsdInput(event.target.value)}
+                onBlur={() => {
+                  const value = Number(maxBorrowUsdInput);
+                  if (Number.isFinite(value) && value > 0) {
+                    void updateWorkerConfig({ maxBorrowUsd: value }).catch((requestError: unknown) => {
+                      setError(requestError instanceof Error ? requestError.message : String(requestError));
+                    });
+                  }
+                }}
+                className="mt-1 w-full rounded border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1.5 text-[10px] text-slate-700 dark:text-slate-300"
+              />
+            </label>
+            <label className="col-span-2 text-[9px] text-slate-500">
+              Manual fixed USD
+              <input
+                aria-label="Worker manual fixed borrow USD"
+                type="number"
+                min="1"
+                step="any"
+                value={manualBorrowUsdInput}
+                disabled={data?.worker.borrowSizingMode !== 'manual_fixed'}
+                onChange={(event) => setManualBorrowUsdInput(event.target.value)}
+                onBlur={() => {
+                  const value = Number(manualBorrowUsdInput);
+                  if (Number.isFinite(value) && value > 0) {
+                    void updateWorkerConfig({ manualBorrowUsd: value }).catch((requestError: unknown) => {
+                      setError(requestError instanceof Error ? requestError.message : String(requestError));
+                    });
+                  }
+                }}
+                className="mt-1 w-full rounded border border-slate-200 dark:border-slate-700 bg-transparent px-2 py-1.5 text-[10px] text-slate-700 dark:text-slate-300 disabled:opacity-50"
+              />
+            </label>
+          </div>
           {data?.worker.pauseReason && (
             <p className="mt-1 text-[10px] text-red-500">{data.worker.pauseReason}</p>
           )}
@@ -251,7 +333,7 @@ export function OperationalStreamsPanel({ maxGasGwei }: OperationalStreamsPanelP
             <p key={`${entry.at}-${index}`} className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
               {new Date(entry.at).toLocaleTimeString()} [{entry.level}] {entry.message}
               {entry.bestNetProfitUsd !== undefined
-                ? ` · best $${entry.bestNetProfitUsd.toFixed(2)} / ${entry.gasGwei?.toFixed(4)} Gwei`
+                ? ` · best $${entry.bestNetProfitUsd.toFixed(2)} / ${entry.gasGwei?.toFixed(4)} Gwei${entry.borrowUsd !== undefined ? ` · $${entry.borrowUsd.toFixed(2)} size` : ''}`
                 : ''}
             </p>
           ))}
