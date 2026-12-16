@@ -1,6 +1,6 @@
 export const CEX_TAKER_FEE_BPS = 10;
 
-export type CexVenue = 'Binance' | 'Bybit' | 'Coinbase';
+export type CexVenue = 'Coinbase' | 'Kraken' | 'Binance.US';
 export type CexDexDirection = 'DEX_TO_CEX' | 'CEX_TO_DEX';
 
 export interface CexTopOfBook {
@@ -44,9 +44,9 @@ interface PairDefinition {
   displayPair: string;
   normalizedBase: string;
   normalizedQuote: string;
-  binanceSymbol: string;
-  bybitSymbol: string;
-  coinbaseProduct: string;
+  coinbaseProducts: string[];
+  krakenPairs: string[];
+  binanceSymbols: string[];
 }
 
 const PAIRS: PairDefinition[] = [
@@ -54,29 +54,29 @@ const PAIRS: PairDefinition[] = [
     displayPair: 'WETH/USDC',
     normalizedBase: 'ETH',
     normalizedQuote: 'USDC',
-    binanceSymbol: 'ETHUSDC',
-    bybitSymbol: 'ETHUSDC',
-    coinbaseProduct: 'ETH-USDC',
+    coinbaseProducts: ['ETH-USD', 'ETH-USDC'],
+    krakenPairs: ['ETHUSD', 'ETHUSDC'],
+    binanceSymbols: ['ETHUSDC', 'ETHUSDT'],
   },
   {
     displayPair: 'WBTC/USDC',
     normalizedBase: 'BTC',
     normalizedQuote: 'USDC',
-    binanceSymbol: 'BTCUSDC',
-    bybitSymbol: 'BTCUSDC',
-    coinbaseProduct: 'BTC-USDC',
+    coinbaseProducts: ['BTC-USD', 'BTC-USDC'],
+    krakenPairs: ['XBTUSD', 'XXBTZUSD'],
+    binanceSymbols: ['BTCUSDC', 'BTCUSDT'],
   },
   {
     displayPair: 'AERO/USD',
     normalizedBase: 'AERO',
     normalizedQuote: 'USD',
-    binanceSymbol: 'AEROUSDT',
-    bybitSymbol: 'AEROUSDT',
-    coinbaseProduct: 'AERO-USD',
+    coinbaseProducts: ['AERO-USD'],
+    krakenPairs: [],
+    binanceSymbols: [],
   },
 ];
 
-const VENUES: CexVenue[] = ['Binance', 'Bybit', 'Coinbase'];
+const VENUES: CexVenue[] = ['Coinbase', 'Kraken', 'Binance.US'];
 
 function positivePrice(value: unknown): number | null {
   const number = typeof value === 'number' ? value : Number(value);
@@ -102,38 +102,142 @@ function findPair(baseSymbol: string, quoteSymbol: string): PairDefinition | nul
 
 async function fetchJson(url: string, fetcher: typeof fetch): Promise<unknown> {
   const response = await fetcher(url, { signal: AbortSignal.timeout(4_000) });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw new HttpStatusError(response.status);
   return response.json() as Promise<unknown>;
 }
 
-function parseBinance(payload: unknown): { bid: number; ask: number } {
-  if (!payload || typeof payload !== 'object') throw new Error('Invalid Binance response.');
+class HttpStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
+function parseOrderBookLevels(
+  bids: unknown,
+  asks: unknown,
+  label: string
+): { bid: number; ask: number } {
+  const firstPrice = (levels: unknown): number | null => {
+    if (!Array.isArray(levels) || !levels[0]) return null;
+    const level = levels[0];
+    if (Array.isArray(level)) return positivePrice(level[0]);
+    if (typeof level === 'object') {
+      return positivePrice((level as Record<string, unknown>).price);
+    }
+    return null;
+  };
+  const bid = firstPrice(bids);
+  const ask = firstPrice(asks);
+  if (!bid || !ask || ask < bid) throw new Error(`${label} returned an invalid order book.`);
+  return { bid, ask };
+}
+
+function parseCoinbaseOrderBook(payload: unknown): { bid: number; ask: number } {
+  if (!payload || typeof payload !== 'object') throw new Error('Invalid Coinbase response.');
+  const row = payload as Record<string, unknown>;
+  const pricebook =
+    row.pricebook && typeof row.pricebook === 'object'
+      ? (row.pricebook as Record<string, unknown>)
+      : row;
+  return parseOrderBookLevels(pricebook.bids, pricebook.asks, 'Coinbase');
+}
+
+function parseKrakenOrderBook(payload: unknown): { bid: number; ask: number } {
+  if (!payload || typeof payload !== 'object') throw new Error('Invalid Kraken response.');
+  const response = payload as Record<string, unknown>;
+  if (Array.isArray(response.error) && response.error.length > 0) {
+    throw new Error(`Kraken returned ${String(response.error[0])}.`);
+  }
+  const result = response.result;
+  if (!result || typeof result !== 'object') throw new Error('Kraken returned no order book.');
+  const orderBook = Object.values(result as Record<string, unknown>).find(
+    (value) => value && typeof value === 'object' && 'b' in value && 'a' in value
+  );
+  if (!orderBook || typeof orderBook !== 'object') {
+    throw new Error('Kraken returned no order book.');
+  }
+  const book = orderBook as Record<string, unknown>;
+  return parseOrderBookLevels(book.b, book.a, 'Kraken');
+}
+
+function parseBinanceUsBook(payload: unknown): { bid: number; ask: number } {
+  if (!payload || typeof payload !== 'object') throw new Error('Invalid Binance.US response.');
   const row = payload as Record<string, unknown>;
   const bid = positivePrice(row.bidPrice);
   const ask = positivePrice(row.askPrice);
-  if (!bid || !ask || ask < bid) throw new Error('Binance returned an invalid book.');
+  if (!bid || !ask || ask < bid) throw new Error('Binance.US returned an invalid book.');
   return { bid, ask };
 }
 
-function parseBybit(payload: unknown): { bid: number; ask: number } {
-  if (!payload || typeof payload !== 'object') throw new Error('Invalid Bybit response.');
-  const result = (payload as Record<string, unknown>).result;
-  const rows = result && typeof result === 'object' ? (result as Record<string, unknown>).list : null;
-  const row = Array.isArray(rows) ? rows[0] : null;
-  if (!row || typeof row !== 'object') throw new Error('Bybit returned no ticker.');
-  const bid = positivePrice((row as Record<string, unknown>).bid1Price);
-  const ask = positivePrice((row as Record<string, unknown>).ask1Price);
-  if (!bid || !ask || ask < bid) throw new Error('Bybit returned an invalid book.');
-  return { bid, ask };
+async function fetchCoinbaseQuote(
+  pair: PairDefinition,
+  fetcher: typeof fetch
+): Promise<CexTopOfBook> {
+  let lastError: unknown = new Error('Coinbase endpoints are unavailable.');
+  for (const product of pair.coinbaseProducts) {
+    const requests = [
+      `https://api.exchange.coinbase.com/products/${encodeURIComponent(product)}/book?level=1`,
+      `https://api.coinbase.com/api/v3/brokerage/market/product_book?product_id=${encodeURIComponent(product)}&limit=1`,
+    ];
+    for (const url of requests) {
+      try {
+        const book = parseCoinbaseOrderBook(await fetchJson(url, fetcher));
+        return { venue: 'Coinbase', pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+      } catch (error) {
+        lastError = error;
+      }
+    }
+  }
+  throw new Error(`Coinbase quote unavailable: ${formatFetchError(lastError)}`);
 }
 
-function parseCoinbase(payload: unknown): { bid: number; ask: number } {
-  if (!payload || typeof payload !== 'object') throw new Error('Invalid Coinbase response.');
-  const row = payload as Record<string, unknown>;
-  const bid = positivePrice(row.bid);
-  const ask = positivePrice(row.ask);
-  if (!bid || !ask || ask < bid) throw new Error('Coinbase returned an invalid book.');
-  return { bid, ask };
+async function fetchKrakenQuote(
+  pair: PairDefinition,
+  fetcher: typeof fetch
+): Promise<CexTopOfBook> {
+  let lastError: unknown = new Error('Kraken endpoints are unavailable.');
+  for (const krakenPair of pair.krakenPairs) {
+    const url = `https://api.kraken.com/0/public/Depth?pair=${encodeURIComponent(krakenPair)}&count=1`;
+    try {
+      const book = parseKrakenOrderBook(await fetchJson(url, fetcher));
+      return { venue: 'Kraken', pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`Kraken quote unavailable: ${formatFetchError(lastError)}`);
+}
+
+async function fetchBinanceUsQuote(
+  pair: PairDefinition,
+  fetcher: typeof fetch
+): Promise<CexTopOfBook> {
+  let lastError: unknown = new Error('Binance.US endpoints are unavailable.');
+  for (const symbol of pair.binanceSymbols) {
+    const query = `symbol=${encodeURIComponent(symbol)}`;
+    const usUrl = `https://api.binance.us/api/v3/ticker/bookTicker?${query}`;
+    try {
+      const book = parseBinanceUsBook(await fetchJson(usUrl, fetcher));
+      return { venue: 'Binance.US', pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+    } catch (error) {
+      lastError = error;
+      if (error instanceof HttpStatusError && error.status === 451) break;
+    }
+
+    const globalUrl = `https://api.binance.com/api/v3/ticker/bookTicker?${query}`;
+    try {
+      const book = parseBinanceUsBook(await fetchJson(globalUrl, fetcher));
+      return { venue: 'Binance.US', pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+    } catch (error) {
+      lastError = error;
+      if (error instanceof HttpStatusError && error.status === 451) break;
+    }
+  }
+  throw new Error(`Binance.US quote unavailable: ${formatFetchError(lastError)}`);
+}
+
+function formatFetchError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function fetchVenueQuote(
@@ -141,40 +245,9 @@ async function fetchVenueQuote(
   pair: PairDefinition,
   fetcher: typeof fetch
 ): Promise<CexTopOfBook> {
-  const requests: Array<{ url: string; parse: (payload: unknown) => { bid: number; ask: number } }> =
-    venue === 'Binance'
-      ? ['api.binance.com', 'api1.binance.com', 'api2.binance.com'].map((host) => ({
-          url: `https://${host}/api/v3/ticker/bookTicker?symbol=${pair.binanceSymbol}`,
-          parse: parseBinance,
-        }))
-      : venue === 'Bybit'
-        ? ['api.bybit.com', 'api.bytick.com'].map((host) => ({
-            url: `https://${host}/v5/market/tickers?category=spot&symbol=${pair.bybitSymbol}`,
-            parse: parseBybit,
-          }))
-        : [
-            'api.exchange.coinbase.com',
-            'api.coinbase.com',
-          ].map((host) => ({
-            url: `https://${host}/products/${pair.coinbaseProduct}/ticker`,
-            parse: parseCoinbase,
-          }));
-
-  let lastError: unknown = new Error(`${venue} endpoints are unavailable.`);
-  for (const request of requests) {
-    try {
-      const book = request.parse(await fetchJson(request.url, fetcher));
-      return {
-        venue,
-        pair: pair.displayPair,
-        ...book,
-        fetchedAt: Date.now(),
-      };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw new Error(`${venue} quote unavailable: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
+  if (venue === 'Coinbase') return fetchCoinbaseQuote(pair, fetcher);
+  if (venue === 'Kraken') return fetchKrakenQuote(pair, fetcher);
+  return fetchBinanceUsQuote(pair, fetcher);
 }
 
 export async function fetchCexTopOfBookQuotes(
