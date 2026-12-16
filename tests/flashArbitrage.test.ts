@@ -190,6 +190,10 @@ test('Contract ABI: canonical flash-loan callback selectors and authoritative ex
     flashExecutorInterface.getFunction('uniswapV3SwapCallback')?.selector,
     ethers.id('uniswapV3SwapCallback(int256,int256,bytes)').slice(0, 10)
   );
+  assert.equal(
+    flashExecutorInterface.getFunction('pancakeV3SwapCallback')?.selector,
+    ethers.id('pancakeV3SwapCallback(int256,int256,bytes)').slice(0, 10)
+  );
   assert.equal(flashExecutorInterface.getFunction('uniswapV3FlashCallback'), null);
   assert.equal(ethers.id('getProtocolFeesCollector()').slice(0, 10), '0xd2946c2b');
   assert.equal(ethers.id('getFlashLoanFeePercentage()').slice(0, 10), '0xd877845c');
@@ -775,6 +779,30 @@ test('Solidity contract audit: FlashArbitrageExecutor enforces access control, a
     '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
   ]);
   assert.equal(decodeEvmRevertData(invalidPoolHex).name, 'InvalidPoolAsset');
+});
+
+test('Pancake V3 callback shares active-pool authentication and pays positive token deltas', () => {
+  const source = fs.readFileSync(
+    path.resolve(process.cwd(), 'contracts/FlashArbitrageExecutor.sol'),
+    'utf8'
+  );
+  assert.match(
+    source,
+    /function pancakeV3SwapCallback\([\s\S]*?\)\s*external\s*\{\s*_handleV3SwapCallback\(amount0Delta, amount1Delta, data, false\);/
+  );
+  const handlerStart = source.indexOf('function _handleV3SwapCallback');
+  const handlerEnd = source.indexOf('function _decodeBool', handlerStart);
+  assert.ok(handlerStart >= 0 && handlerEnd > handlerStart);
+  const handler = source.slice(handlerStart, handlerEnd);
+  assert.match(handler, /if \(msg\.sender != activePool\) revert UnauthorizedSwapCallback/);
+  assert.match(
+    handler,
+    /amount0Delta > 0 && amount1Delta <= 0[\s\S]*?_safeTransfer\(pool\.token0\(\), msg\.sender, uint256\(amount0Delta\)\)/
+  );
+  assert.match(
+    handler,
+    /amount1Delta > 0 && amount0Delta <= 0[\s\S]*?_safeTransfer\(pool\.token1\(\), msg\.sender, uint256\(amount1Delta\)\)/
+  );
 });
 
 test('Route & WalletConnect Guards: version-strict router matching and project ID sanitization', async () => {

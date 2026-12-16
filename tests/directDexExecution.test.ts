@@ -29,6 +29,7 @@ interface IMockToken {
 interface IExecutorSwapCallback {
     function uniswapV2Call(address sender, uint256 amount0, uint256 amount1, bytes calldata data) external;
     function uniswapV3SwapCallback(int256 amount0Delta, int256 amount1Delta, bytes calldata data) external;
+    function pancakeV3SwapCallback(int256 amount0Delta, int256 amount1Delta, bytes calldata data) external;
     function algebraSwapCallback(int256 amount0Delta, int256 amount1Delta, bytes calldata data) external;
 }
 
@@ -88,12 +89,14 @@ contract MockV3StylePool {
     address public immutable token0;
     address public immutable token1;
     bool public immutable algebra;
+    bool public immutable pancake;
     uint256 public swapCalls;
 
-    constructor(address token0_, address token1_, bool algebra_) {
+    constructor(address token0_, address token1_, bool algebra_, bool pancake_) {
         token0 = token0_;
         token1 = token1_;
         algebra = algebra_;
+        pancake = pancake_;
     }
     function fee() external pure returns (uint24) { return 500; }
     function globalState() external pure returns (uint160,int24,uint16,uint16,uint16,uint8,bool) {
@@ -102,14 +105,20 @@ contract MockV3StylePool {
     function swap(address recipient, bool zeroForOne, int256 amountSpecified, uint160, bytes calldata data)
         external returns (int256 amount0, int256 amount1)
     {
-        require(algebra ? amountSpecified > 0 : amountSpecified < 0, "amount");
-        uint256 amountIn = algebra ? uint256(amountSpecified) : uint256(-amountSpecified);
+        require(amountSpecified != 0 && (!algebra || amountSpecified > 0), "amount");
+        uint256 amountIn = uint256(amountSpecified > 0 ? amountSpecified : -amountSpecified);
         uint256 amountOut = algebra ? amountIn * 10 : amountIn;
         address input = zeroForOne ? token0 : token1;
         address output = zeroForOne ? token1 : token0;
         require(IMockToken(output).transfer(recipient, amountOut), "output");
         if (algebra) {
             IExecutorSwapCallback(msg.sender).algebraSwapCallback(
+                zeroForOne ? int256(amountIn) : -int256(amountOut),
+                zeroForOne ? -int256(amountOut) : int256(amountIn),
+                data
+            );
+        } else if (pancake) {
+            IExecutorSwapCallback(msg.sender).pancakeV3SwapCallback(
                 zeroForOne ? int256(amountIn) : -int256(amountOut),
                 zeroForOne ? -int256(amountOut) : int256(amountIn),
                 data
@@ -264,13 +273,16 @@ test(
     const amountOutLiquidity = ethers.parseEther('100000');
 
     const scenarios = [
-      { name: 'PancakeSwap V3', dexType: 1, pool: 'MockV3StylePool', algebra: false },
-      { name: 'SushiSwap', dexType: 0, pool: 'MockV2Pool', algebra: false },
-      { name: 'Curve', dexType: 4, pool: 'MockCurvePool', algebra: false },
-      { name: 'Camelot V3', dexType: 5, pool: 'MockV3StylePool', algebra: true },
+      { name: 'PancakeSwap V3 flash hop', dexType: 1, pool: 'MockV3StylePool', algebra: false, pancake: true },
+      { name: 'SushiSwap', dexType: 0, pool: 'MockV2Pool', algebra: false, pancake: false },
+      { name: 'Curve', dexType: 4, pool: 'MockCurvePool', algebra: false, pancake: false },
+      { name: 'Camelot V3', dexType: 5, pool: 'MockV3StylePool', algebra: true, pancake: false },
+      { name: 'PancakeSwap V3 route hop', dexType: 0, pool: 'MockV2Pool', algebra: false, pancake: false, secondHopPancake: true },
     ] as const;
 
     for (const scenario of scenarios) {
+      const hasSecondPancakeHop =
+        'secondHopPancake' in scenario && scenario.secondHopPancake;
       const executor = await new ethers.ContractFactory(
         FLASH_EXECUTOR_ARTIFACT.abi,
         FLASH_EXECUTOR_ARTIFACT.bytecode,
@@ -278,6 +290,26 @@ test(
       ).deploy(ethers.ZeroAddress, ethers.ZeroAddress);
       await executor.waitForDeployment();
       const executorAddress = await executor.getAddress();
+      if (scenario.name === 'PancakeSwap V3 flash hop') {
+        await assert.rejects(
+          executor
+            .getFunction('pancakeV3SwapCallback')
+            .staticCall(1n, 0n, '0x'),
+          (error: unknown) => {
+            if (
+              typeof error !== 'object' ||
+              error === null ||
+              !('revert' in error) ||
+              typeof error.revert !== 'object' ||
+              error.revert === null ||
+              !('name' in error.revert)
+            ) {
+              return false;
+            }
+            return error.revert.name === 'UnauthorizedSwapCallback';
+          }
+        );
+      }
       let firstPool: ethers.BaseContract;
       let firstPoolAddress: string;
 
@@ -289,14 +321,21 @@ test(
       } else if (scenario.pool === 'MockCurvePool') {
         firstPool = await deploy('MockCurvePool', [assetAddress, quoteAddress]);
       } else {
-        firstPool = await deploy('MockV3StylePool', [token0, token1, scenario.algebra]);
+        firstPool = await deploy('MockV3StylePool', [
+          token0,
+          token1,
+          scenario.algebra,
+          scenario.pancake,
+        ]);
       }
       firstPoolAddress = await firstPool.getAddress();
 
       const secondPoolReserves = assetIsToken0
         ? [ethers.parseEther('10000'), ethers.parseEther('1000')]
         : [ethers.parseEther('1000'), ethers.parseEther('10000')];
-      const secondPool = await deploy('MockV2Pool', [token0, token1, ...secondPoolReserves]);
+      const secondPool = hasSecondPancakeHop
+        ? await deploy('MockV3StylePool', [token0, token1, false, true])
+        : await deploy('MockV2Pool', [token0, token1, ...secondPoolReserves]);
       const secondPoolAddress = await secondPool.getAddress();
       await (await quote.getFunction('mint')(firstPoolAddress, amountOutLiquidity)).wait();
       await (await asset.getFunction('mint')(firstPoolAddress, amountOutLiquidity)).wait();
@@ -319,7 +358,7 @@ test(
           firstHop,
           {
             pool: secondPoolAddress,
-            dexType: 0,
+            dexType: hasSecondPancakeHop ? 1 : 0,
             zeroForOne: zeroForOneQuoteToAsset,
           },
         ],

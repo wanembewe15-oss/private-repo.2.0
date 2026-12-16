@@ -1061,7 +1061,15 @@ contract FlashArbitrageExecutor {
         int256 amount1Delta,
         bytes calldata data
     ) external {
-        _handleV3StyleSwapCallback(amount0Delta, amount1Delta, data, false);
+        _handleV3SwapCallback(amount0Delta, amount1Delta, data, false);
+    }
+
+    function pancakeV3SwapCallback(
+        int256 amount0Delta,
+        int256 amount1Delta,
+        bytes calldata data
+    ) external {
+        _handleV3SwapCallback(amount0Delta, amount1Delta, data, false);
     }
 
     function algebraSwapCallback(
@@ -1069,10 +1077,10 @@ contract FlashArbitrageExecutor {
         int256 amount1Delta,
         bytes calldata data
     ) external {
-        _handleV3StyleSwapCallback(amount0Delta, amount1Delta, data, true);
+        _handleV3SwapCallback(amount0Delta, amount1Delta, data, true);
     }
 
-    function _handleV3StyleSwapCallback(
+    function _handleV3SwapCallback(
         int256 amount0Delta,
         int256 amount1Delta,
         bytes calldata data,

@@ -101,6 +101,29 @@ test('JSON-RPC distinguishes transport, JSON-RPC, and malformed responses', asyn
   );
 });
 
+test('JSON-RPC errors preserve nested EVM revert data, including empty reverts', async () => {
+  const customErrorData = `0x${'a1b2c3d4'}${'00'.repeat(32)}`;
+  for (const data of [
+    customErrorData,
+    { originalError: { data: customErrorData } },
+    '0x',
+  ]) {
+    await assert.rejects(
+      jsonRpcCall('https://rpc.invalid', 'eth_call', [], async () =>
+        new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          error: { code: -32000, message: 'execution reverted', data },
+        }))
+      ),
+      (error: unknown) =>
+        error instanceof JsonRpcCallError &&
+        error.kind === 'json_rpc' &&
+        error.data === (data === '0x' ? '0x' : customErrorData)
+    );
+  }
+});
+
 test('receipt verification marks null as pending and accepts a mined successful receipt', async () => {
   await assert.rejects(
     verifyConfirmedTransactionOnChain(['rpc'], txHash, target, async () => null),

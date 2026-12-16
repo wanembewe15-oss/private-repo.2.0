@@ -33,6 +33,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function extractRevertData(value: unknown): string | undefined {
+  const pending: unknown[] = [value];
+  const visited = new Set<object>();
+  const nestedErrorKeys = ['data', 'error', 'info', 'originalError', 'cause', 'result', 'return'];
+
+  while (pending.length > 0) {
+    const current = pending.shift();
+    if (typeof current === 'string') {
+      const text = current.trim();
+      if (/^0x(?:[a-fA-F0-9]{2})*$/.test(text)) return text;
+      const embeddedHex = text.match(/0x(?:[a-fA-F0-9]{2}){4,}/);
+      if (embeddedHex) return embeddedHex[0];
+      continue;
+    }
+    if (!isRecord(current) || visited.has(current)) continue;
+    visited.add(current);
+    for (const key of nestedErrorKeys) {
+      if (key in current) pending.push(current[key]);
+    }
+  }
+  return undefined;
+}
+
 export async function jsonRpcCallResult(
   rpcUrl: string,
   method: string,
@@ -83,7 +106,7 @@ export async function jsonRpcCallResult(
       typeof rpcError.code === 'number' &&
       typeof rpcError.message === 'string'
     ) {
-      const revertData = typeof rpcError.data === 'string' && rpcError.data.startsWith('0x') ? rpcError.data : undefined;
+      const revertData = extractRevertData(rpcError);
       throw new JsonRpcCallError('json_rpc', 'RPC endpoint returned a JSON-RPC error.', revertData);
     }
     throw new JsonRpcCallError('malformed', 'RPC returned an invalid JSON-RPC error.');

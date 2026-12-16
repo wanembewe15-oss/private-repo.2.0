@@ -2545,6 +2545,50 @@ app.post('/api/worker/stop', (_req, res) => {
   res.json({ worker: dryRunWorker.stop(), timestamp: Date.now() });
 });
 
+function extractRevertDataFromError(error: unknown): string | null {
+  const pending: Array<{ value: unknown; depth: number }> = [{ value: error, depth: 0 }];
+  const visited = new Set<object>();
+  const nestedErrorKeys = ['data', 'error', 'info', 'originalError', 'cause', 'result', 'return'];
+
+  while (pending.length > 0) {
+    const current = pending.shift()!;
+    if (typeof current.value === 'string') {
+      const text = current.value.trim();
+      if (/^0x(?:[a-fA-F0-9]{2})*$/.test(text)) return text;
+      const embeddedHex = text.match(/0x(?:[a-fA-F0-9]{2}){4,}/);
+      if (embeddedHex) return embeddedHex[0];
+      continue;
+    }
+    if (
+      current.depth >= 5 ||
+      typeof current.value !== 'object' ||
+      current.value === null ||
+      visited.has(current.value)
+    ) {
+      continue;
+    }
+    visited.add(current.value);
+    const record = current.value as Record<string, unknown>;
+    for (const key of nestedErrorKeys) {
+      if (key in record) {
+        pending.push({ value: record[key], depth: current.depth + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+function getRpcRevertReason(error: unknown, fallbackMessage: string): string {
+  const revertData = extractRevertDataFromError(error);
+  if (revertData === '0x') return 'Missing callback / fallback revert';
+  const message = error instanceof Error ? error.message : fallbackMessage;
+  const rawHex = revertData ?? extractRevertDataFromError(message);
+  const decoded = rawHex
+    ? decodeEvmRevertData(rawHex)
+    : decodeEvmRevertData(encodeErrorString(message || fallbackMessage));
+  return `${decoded.name}: ${decoded.reason}`;
+}
+
 app.get('/api/scanner/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -2709,12 +2753,7 @@ app.post('/api/live-preflight', requireFirebaseAuth, async (req, res) => {
         }
       } catch (err) {
         ethCallPassed = false;
-        const msg = err instanceof Error ? err.message : 'Execution reverted';
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-        const decoded = hexMatch
-          ? decodeEvmRevertData(hexMatch[0])
-          : decodeEvmRevertData(encodeErrorString(msg));
-        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+        ethCallRevertReason = getRpcRevertReason(err, 'Execution reverted');
       }
     }
 
@@ -4233,10 +4272,7 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
         ethCallPassed = true;
       } catch (err) {
         ethCallPassed = false;
-        const msg = err instanceof Error ? err.message : 'Execution reverted';
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-        const decoded = hexMatch ? decodeEvmRevertData(hexMatch[0]) : decodeEvmRevertData(encodeErrorString(msg));
-        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+        ethCallRevertReason = getRpcRevertReason(err, 'Execution reverted');
       }
     }
 
@@ -4952,12 +4988,7 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         }
       } catch (err) {
         ethCallPassed = false;
-        const msg = err instanceof Error ? err.message : 'Batch execution reverted';
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-        const decoded = hexMatch
-          ? decodeEvmRevertData(hexMatch[0])
-          : decodeEvmRevertData(encodeErrorString(msg));
-        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+        ethCallRevertReason = getRpcRevertReason(err, 'Batch execution reverted');
       }
     }
 
@@ -5046,12 +5077,10 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
           ]);
         } catch (err) {
           ethCallPassed = false;
-          const msg = err instanceof Error ? err.message : 'Gas-adjusted batch execution reverted';
-          const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-          const decoded = hexMatch
-            ? decodeEvmRevertData(hexMatch[0])
-            : decodeEvmRevertData(encodeErrorString(msg));
-          ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+          ethCallRevertReason = getRpcRevertReason(
+            err,
+            'Gas-adjusted batch execution reverted'
+          );
         }
       }
     }
@@ -7280,10 +7309,12 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
         ethCallResult = 'passed';
       } catch (err) {
         ethCallResult = 'reverted';
-        const rawData = err instanceof JsonRpcCallError ? err.data : undefined;
+        const revertData = extractRevertDataFromError(err);
         const msg = err instanceof Error ? err.message : '';
-        const hexMatch = (rawData || msg).match(/0x[a-fA-F0-9]{8,}/);
-        onChainRevertHex = hexMatch ? hexMatch[0] : encodeErrorString(msg || 'Execution reverted');
+        onChainRevertHex =
+          revertData ??
+          (extractRevertDataFromError(msg) ??
+            encodeErrorString(msg || 'Execution reverted'));
       }
     }
 
@@ -7371,7 +7402,15 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       failedAtStep = 2;
     }
 
-    const revertInfo = rawRevertHex ? decodeEvmRevertData(rawRevertHex) : null;
+    const decodedRevertInfo = rawRevertHex ? decodeEvmRevertData(rawRevertHex) : null;
+    const revertInfo =
+      rawRevertHex === '0x' && decodedRevertInfo
+        ? {
+            ...decodedRevertInfo,
+            name: 'MissingCallbackOrFallbackRevert',
+            reason: 'Missing callback / fallback revert',
+          }
+        : decodedRevertInfo;
     const validationSummary = buildValidationStageSummary({
       quoteDataSource: 'live_dex',
       quoteValid: sellPriceUsd > buyPriceUsd,
