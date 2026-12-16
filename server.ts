@@ -117,6 +117,15 @@ import { selectOptimalFlashLoanProvider } from './src/utils/optimalLoanSolver.ts
 import { resolveMevRoute } from './src/utils/mevRouter.ts';
 import { getBuilderTipBps } from './src/lib/builderTips.ts';
 import {
+  calculateCexDexNetSpreads,
+  fetchCexTopOfBookQuotes,
+} from './src/lib/cexDexScanner.ts';
+import { MevShareStreamClient } from './src/lib/mevShareStream.ts';
+import {
+  DEFAULT_DRY_RUN_WORKER_CONFIG,
+  DryRunWorker,
+} from './src/lib/dryRunWorker.ts';
+import {
   buildL2ExecutionGasPlan,
   isL2PriorityBoostChain,
   normalizePriorityBoost,
@@ -1720,6 +1729,58 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
 
 const app = express();
 app.use(express.json({ limit: '768kb' }));
+
+const mevShareStream = new MevShareStreamClient({
+  onHint: () => undefined,
+});
+
+function positiveConfigValue(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+const dryRunWorker = new DryRunWorker(
+  {
+    ...DEFAULT_DRY_RUN_WORKER_CONFIG,
+    minNetProfitUsd: positiveConfigValue(
+      process.env.WORKER_MIN_NET_PROFIT_USD,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.minNetProfitUsd
+    ),
+    maxGasGwei: positiveConfigValue(
+      process.env.WORKER_MAX_GAS_GWEI,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.maxGasGwei
+    ),
+    maxDailyLossUsd: positiveConfigValue(
+      process.env.WORKER_MAX_DAILY_LOSS_USD,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.maxDailyLossUsd
+    ),
+  },
+  async () => {
+    const telemetry = await getAllChainTelemetry(false);
+    const opportunities = await scanLiveOpportunities(telemetry, false);
+    const bestNetProfitUsd = opportunities.reduce(
+      (best, opportunity) => Math.max(best, opportunity.netProfitUsd),
+      0
+    );
+    const telemetryByChain = new Map(telemetry.map((chain) => [chain.chainId, chain]));
+    const gasGwei = opportunities.reduce(
+      (highest, opportunity) =>
+        Math.max(highest, telemetryByChain.get(opportunity.chainId)?.totalGasGwei ?? 0),
+      0
+    );
+    mevShareStream.setTrackedPools(
+      opportunities.flatMap((opportunity) => [
+        opportunity.buyPairAddress,
+        opportunity.sellPairAddress,
+      ])
+    );
+    return {
+      bestNetProfitUsd,
+      gasGwei,
+      summary: `Read-only market scan observed ${opportunities.length} candidate(s).`,
+    };
+  }
+);
 app.use(
   (
     err: unknown,
@@ -2213,6 +2274,12 @@ app.get('/api/opportunities', async (req, res) => {
     const force = req.query.force === '1';
     const telemetry = await getAllChainTelemetry(force);
     const opportunities = await scanLiveOpportunities(telemetry, force);
+    mevShareStream.setTrackedPools(
+      opportunities.flatMap((opportunity) => [
+        opportunity.buyPairAddress,
+        opportunity.sellPairAddress,
+      ])
+    );
     const teleMap = new Map(telemetry.map((t) => [t.chainId, t]));
     const enriched = opportunities.map((opp) => {
       const t = teleMap.get(opp.chainId);
@@ -2235,6 +2302,55 @@ app.get('/api/opportunities', async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to scan opportunities' });
   }
+});
+
+app.get('/api/cex-dex/opportunities', async (_req, res) => {
+  try {
+    const telemetry = await getAllChainTelemetry(false);
+    const opportunities = await scanLiveOpportunities(telemetry, false);
+    const { quotes, errors } = await fetchCexTopOfBookQuotes();
+    const cexDexOpportunities = calculateCexDexNetSpreads(
+      opportunities.map((opportunity) => ({
+        pair: opportunity.pair,
+        baseSymbol: opportunity.baseSymbol,
+        quoteSymbol: opportunity.quoteSymbol,
+        buyPriceUsd: opportunity.buyPriceUsd,
+        sellPriceUsd: opportunity.sellPriceUsd,
+        buyDex: opportunity.buyDex,
+        sellDex: opportunity.sellDex,
+        notionalUsd: opportunity.optimalBorrowUsd,
+        estimatedGasUsd: opportunity.estGasUsd,
+      })),
+      quotes,
+      getDexFeeBps
+    );
+    res.json({
+      opportunities: cexDexOpportunities,
+      quoteErrors: errors,
+      quoteCount: quotes.length,
+      timestamp: Date.now(),
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Failed to scan CEX-DEX spreads.',
+    });
+  }
+});
+
+app.get('/api/streams/status', (_req, res) => {
+  res.json({ mevShare: mevShareStream.getStatus(), timestamp: Date.now() });
+});
+
+app.get('/api/worker/status', (_req, res) => {
+  res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
+});
+
+app.post('/api/worker/start', (_req, res) => {
+  res.json({ worker: dryRunWorker.start(), timestamp: Date.now() });
+});
+
+app.post('/api/worker/stop', (_req, res) => {
+  res.json({ worker: dryRunWorker.stop(), timestamp: Date.now() });
 });
 
 app.get('/api/scanner/stream', (req, res) => {
@@ -7696,6 +7812,7 @@ app.delete('/api/executions/:id', requireFirebaseAuth, (req: AuthenticatedReques
 
 async function startServer() {
   const httpServer = http.createServer(app);
+  mevShareStream.start();
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(serverDir, 'dist');

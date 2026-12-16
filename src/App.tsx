@@ -69,6 +69,7 @@ import { ContractsAndImport } from './components/ContractsAndImport.tsx';
 import { ContractTestsAndManual } from './components/ContractTestsAndManual.tsx';
 import { WalletConnectModal } from './components/WalletConnectModal.tsx';
 import { WalletFunds } from './components/WalletFunds.tsx';
+import { OperationalStreamsPanel } from './components/OperationalStreamsPanel.tsx';
 import {
   DEFAULT_PROFIT_ALERT_CONFIG,
   evaluateChainGasAlerts,
@@ -2447,6 +2448,7 @@ export default function App() {
 
         {activeTab === 'opportunities' && oppSubTab === 'feed' && (
           <>
+            <OperationalStreamsPanel />
             <ArbitrageFeed
               opportunities={opportunities}
               chains={chains}
