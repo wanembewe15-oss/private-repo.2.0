@@ -22,7 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { resolveMevRoute } from './utils/mevRouter.ts';
+import { getMevProtectionModeForChain, resolveMevRoute } from './utils/mevRouter.ts';
 import { evaluateCircuitBreakers } from './utils/circuitBreaker.ts';
 import type {
   ArbitrageOpportunity,
@@ -1632,8 +1632,25 @@ export default function App() {
     ? `${wallet.address.slice(0, 6)}...${wallet.address.slice(-4)}`
     : null;
 
+  const activeMevChainId = liveBalance?.activeChainIdNum ?? wallet.chainIdNum ?? 1;
+  const mevModesByChainRef = useRef(new Map<number, MevProtectionMode>());
+  const lastMevChainIdRef = useRef(activeMevChainId);
+  useEffect(() => {
+    const previousChainId = lastMevChainIdRef.current;
+    if (previousChainId === activeMevChainId) return;
+
+    mevModesByChainRef.current.set(previousChainId, mevProtectionDefault);
+    lastMevChainIdRef.current = activeMevChainId;
+    setMevProtectionDefault(
+      getMevProtectionModeForChain(
+        activeMevChainId,
+        mevModesByChainRef.current.get(activeMevChainId) ?? mevProtectionDefault
+      )
+    );
+  }, [activeMevChainId, mevProtectionDefault]);
+
   const activeMevRoute = resolveMevRoute(
-    liveBalance?.activeChainIdNum ?? wallet.chainIdNum ?? 1,
+    activeMevChainId,
     customPrivateRpcUrls,
     mevProtectionDefault
   );
@@ -1803,11 +1820,19 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setMevProtectionDefault((mode) => mode === 'public_mempool' ? 'flashbots_fast' : 'public_mempool')}
+              disabled={activeMevChainId !== 1 && activeMevChainId !== 11155111}
+              onClick={() =>
+                setMevProtectionDefault((mode) =>
+                  getMevProtectionModeForChain(
+                    activeMevChainId,
+                    mode === 'public_mempool' ? 'flashbots_fast' : 'public_mempool'
+                  )
+                )
+              }
               title={`${activeMevRoute.providerLabel}${activeMevRoute.warning ? ` · ${activeMevRoute.warning}` : ` · ${activeMevRoute.endpointUrl}`}`}
-              aria-label={`MEV Shield ${activeMevRoute.protected ? 'protected' : 'unprotected'}: ${activeMevRoute.providerLabel}. Click to toggle default protection.`}
-              aria-pressed={activeMevRoute.protected}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-bold cursor-pointer ${activeMevRoute.protected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}`}
+              aria-label={`MEV route ${activeMevRoute.status.replace('_', ' ')}: ${activeMevRoute.providerLabel}.`}
+              aria-pressed={activeMevRoute.status !== 'public_mempool'}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 font-bold cursor-pointer disabled:cursor-not-allowed disabled:opacity-70 ${activeMevRoute.protected ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}`}
             >
               <ShieldCheck className="h-3 w-3" />
               <span>MEV Shield</span>

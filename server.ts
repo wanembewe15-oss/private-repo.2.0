@@ -108,7 +108,7 @@ import {
   getDexFeeBps,
 } from './src/lib/economics.ts';
 import { selectOptimalFlashLoanProvider } from './src/utils/optimalLoanSolver.ts';
-import { assertLiveMevRoute, resolveMevRoute } from './src/utils/mevRouter.ts';
+import { resolveMevRoute } from './src/utils/mevRouter.ts';
 import { getBuilderTipBps } from './src/lib/builderTips.ts';
 import {
   buildL2ExecutionGasPlan,
@@ -3673,21 +3673,6 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
     const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
     const effectiveMode: 'simulation' | 'live' =
       serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
-    if (effectiveMode === 'live') {
-      try {
-        assertLiveMevRoute(
-          mevRoute,
-          cfg.chainIdNum,
-          mevProtection
-        );
-      } catch (error) {
-        res.status(400).json({
-          error: error instanceof Error ? error.message : 'Live MEV routing is not private.',
-        });
-        return;
-      }
-    }
-
     const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
       chainId: body.chainId,
       rpcUrls: cfg.rpcUrls,
@@ -4112,21 +4097,6 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
     const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
     const effectiveMode: 'simulation' | 'live' =
       serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
-    if (effectiveMode === 'live') {
-      try {
-        assertLiveMevRoute(
-          resolveMevRoute(cfg.chainIdNum, {}, mevProtection),
-          cfg.chainIdNum,
-          mevProtection
-        );
-      } catch (error) {
-        res.status(400).json({
-          error: error instanceof Error ? error.message : 'Live MEV routing is not private.',
-        });
-        return;
-      }
-    }
-
     const [telemetry, nativePrices] = await Promise.all([
       getAllChainTelemetry(false),
       fetchNativeUsdPrices(),
@@ -6136,21 +6106,6 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       body.mevProtection === 'public_mempool'
         ? body.mevProtection
         : 'flashbots_fast';
-    if (effectiveMode === 'live') {
-      try {
-        assertLiveMevRoute(
-          resolveMevRoute(cfg.chainIdNum, {}, mevProtection),
-          cfg.chainIdNum,
-          mevProtection
-        );
-      } catch (error) {
-        res.status(400).json({
-          error: error instanceof Error ? error.message : 'Live MEV routing is not private.',
-        });
-        return;
-      }
-    }
-
     const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
       chainId: body.chainId,
       chainIdNum: cfg.chainIdNum,

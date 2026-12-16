@@ -2560,7 +2560,10 @@ test('ExecutionService State Transitions: traces simulating -> ready cleanly and
     path.resolve(process.cwd(), 'src/components/PreTradeSimulator.tsx'),
     'utf8'
   );
-  assert.match(simUiSrc, /\[opportunity\.id,\s*mevProtectionDefault\]/);
+  assert.match(
+    simUiSrc,
+    /\[opportunity\.id,\s*opportunity\.chainIdNum,\s*mevProtectionDefault\]/
+  );
   assert.match(simUiSrc, /executionService\.traceTransition/);
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');

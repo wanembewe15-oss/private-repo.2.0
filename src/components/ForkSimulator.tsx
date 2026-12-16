@@ -12,7 +12,7 @@ import type {
 import { decodeEvmRevertData } from '../lib/revertDecoder.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
 import { authFetch } from '../utils/wallet.ts';
-import { resolveMevRoute } from '../utils/mevRouter.ts';
+import { getMevProtectionModeForChain, resolveMevRoute } from '../utils/mevRouter.ts';
 import type { MevProtectionMode } from '../types/arbitrage.ts';
 import { CANONICAL_TOKENS } from '../lib/tokenDecimals.ts';
 import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
@@ -366,10 +366,15 @@ export function ForkSimulator({
       ...getDexOptions(chainId, isSepolia),
     ]),
   ];
-  const mevRoute = resolveMevRoute(
-    isSepolia ? 11155111 : chainId,
-    customPrivateRpcUrls,
+  const mevChainId = isSepolia ? 11155111 : chainId;
+  const forkMevProtection = getMevProtectionModeForChain(
+    mevChainId,
     mevProtectionDefault
+  );
+  const mevRoute = resolveMevRoute(
+    mevChainId,
+    customPrivateRpcUrls,
+    forkMevProtection
   );
   const effectiveMode: 'simulation' | 'live' =
     executionMode === 'live' && liveExecutionEnabled && prefill?.dataSource !== 'demo'
@@ -423,6 +428,7 @@ export function ForkSimulator({
           minProfitUsd,
           executorAddress: activeExecutor,
           executionMode: effectiveMode,
+          mevProtection: forkMevProtection,
           ...(buyCalldataOverride.trim() ? { buyCalldata: buyCalldataOverride.trim() } : {}),
           ...(sellCalldataOverride.trim() ? { sellCalldata: sellCalldataOverride.trim() } : {}),
           faultInjection,

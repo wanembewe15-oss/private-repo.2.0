@@ -75,6 +75,18 @@ function normalizeProtectionSetting(setting: MevProtectionSetting): MevProtectio
   return setting;
 }
 
+export function getMevProtectionModeForChain(
+  chainId: number | ChainKey,
+  preferredMode: MevProtectionMode
+): MevProtectionMode {
+  const chainIdNum = normalizeChainId(chainId);
+  if (chainIdNum === 1) return preferredMode;
+  if (chainIdNum === 11155111) {
+    return preferredMode === 'mev_blocker' ? 'flashbots_fast' : preferredMode;
+  }
+  return 'public_mempool';
+}
+
 function resolveConfiguredRpc(
   chainId: number,
   customPrivateRpcUrls: Partial<Record<ChainKey, string>>
@@ -151,7 +163,10 @@ export function resolveMevRoute(
     };
   }
 
-  const mode = normalizeProtectionSetting(mevProtectionDefault);
+  const mode = getMevProtectionModeForChain(
+    chainIdNum,
+    normalizeProtectionSetting(mevProtectionDefault)
+  );
   if (chainIdNum === 1 || chainIdNum === 11155111) {
     if (mode === 'mev_blocker' && chainIdNum === 1) {
       return {

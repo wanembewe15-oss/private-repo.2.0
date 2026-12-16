@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   assertLiveMevRoute,
+  getMevProtectionModeForChain,
   resolveMevRoute,
   sendMevProtectedTransaction,
 } from '../src/utils/mevRouter.ts';
@@ -9,6 +12,29 @@ import {
 const noCustomRpc = {};
 const signedTx = `0x${'ab'.repeat(32)}`;
 const txHash = `0x${'cd'.repeat(32)}`;
+
+test('selects a chain-compatible MEV default when changing networks', () => {
+  assert.equal(getMevProtectionModeForChain(1, 'flashbots_fast'), 'flashbots_fast');
+  assert.equal(getMevProtectionModeForChain(11155111, 'mev_blocker'), 'flashbots_fast');
+  for (const chainId of [56, 137, 42161, 8453]) {
+    assert.equal(getMevProtectionModeForChain(chainId, 'flashbots_fast'), 'public_mempool');
+    assert.equal(resolveMevRoute(chainId, noCustomRpc, 'flashbots_fast').status,
+      chainId === 42161 || chainId === 8453 ? 'sequencer_direct' : 'public_mempool');
+  }
+  assert.equal(
+    resolveMevRoute(56, { bsc: 'https://private-rpc.example.test' }, 'flashbots_fast').providerLabel,
+    'Custom Private RPC'
+  );
+});
+
+test('fork simulation does not require a live private relay', () => {
+  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const routeStart = serverSource.indexOf("app.post('/api/fork-simulate'");
+  assert.notEqual(routeStart, -1);
+  const nextRoute = serverSource.indexOf('\napp.', routeStart + 1);
+  const routeSource = serverSource.slice(routeStart, nextRoute === -1 ? undefined : nextRoute);
+  assert.doesNotMatch(routeSource, /assertLiveMevRoute/);
+});
 
 test('resolves Ethereum Flashbots and MEV Blocker routes', () => {
   const flashbots = resolveMevRoute(1, noCustomRpc, 'flashbots_fast');

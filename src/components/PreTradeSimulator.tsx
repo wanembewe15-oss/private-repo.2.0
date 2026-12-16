@@ -37,6 +37,7 @@ import {
   type WalletState,
 } from '../utils/wallet.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
+import { getMevProtectionModeForChain } from '../utils/mevRouter.ts';
 import {
   ChainIcon,
   DexIcon,
@@ -142,7 +143,7 @@ export function PreTradeSimulator({
   );
   const [highSlippageConfirmed, setHighSlippageConfirmed] = useState<boolean>(false);
   const [mevProtection, setMevProtection] = useState<MevProtectionMode>(
-    opportunity.chainId === 'ethereum' ? mevProtectionDefault : 'mev_blocker'
+    getMevProtectionModeForChain(opportunity.chainIdNum, mevProtectionDefault)
   );
   const [priorityBoost, setPriorityBoost] = useState<PriorityBoostTier>(() =>
     normalizePriorityBoost(priorityBoostDefault)
@@ -214,7 +215,7 @@ export function PreTradeSimulator({
     executionService.clearContext('PreTradeSimulator');
     setBorrowUsd(nextOpp.optimalBorrowUsd);
     setFlashLoanProvider(nextOpp.flashLoanProvider);
-    setMevProtection(nextOpp.chainId === 'ethereum' ? mevProtectionDefault : 'mev_blocker');
+    setMevProtection(getMevProtectionModeForChain(nextOpp.chainIdNum, mevProtectionDefault));
     setManualBuyCalldata('');
     setManualSellCalldata('');
     setSimulation(null);
@@ -233,7 +234,7 @@ export function PreTradeSimulator({
     setHighSlippageConfirmed(false);
     setAutoArmSniper(false);
     armedTriggeredRef.current = false;
-  }, [opportunity.id, mevProtectionDefault]);
+  }, [opportunity.id, opportunity.chainIdNum, mevProtectionDefault]);
 
   useEffect(() => {
     setPriorityBoost(normalizePriorityBoost(priorityBoostDefault));
@@ -1529,14 +1530,12 @@ export function PreTradeSimulator({
                       <span>{slippageRisk.warnings[0].message}</span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {mevProtection === 'public_mempool' && slippageRisk.frontRunRisk !== 'low' && (
+                      {mevProtection === 'public_mempool' &&
+                        (opportunity.chainIdNum === 1 || opportunity.chainIdNum === 11155111) &&
+                        slippageRisk.frontRunRisk !== 'low' && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setMevProtection(
-                              opportunity.chainId === 'ethereum' ? 'flashbots_fast' : 'mev_blocker'
-                            )
-                          }
+                          onClick={() => setMevProtection('flashbots_fast')}
                           className="px-2 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold text-[10px] cursor-pointer"
                         >
                           Switch to Private MEV RPC
@@ -1869,11 +1868,15 @@ export function PreTradeSimulator({
               )}
 
               <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
-                {opportunity.chainId === 'ethereum'
-                  ? mevProtection === 'public_mempool' && !customPrivateRpcUrl.trim()
-                    ? 'Warning: Public mempool broadcasts raw calldata to searchers. Enable Flashbots Protect or set a custom private HTTPS RPC.'
-                    : 'Private orderflow via Flashbots Protect / MEV Blocker / Custom Private RPC (bypasses public mempools; reverted txs drop at 0 gas).'
-                  : 'Routed via private L2 sequencer orderflow with fresh-block eth_call revert guard & 45s swap deadline.'}
+                {[10, 8453, 42161].includes(opportunity.chainIdNum)
+                  ? 'Sequencer-direct ordering relies on priority gas and latency; it is not private builder orderflow.'
+                  : opportunity.chainIdNum === 1 || opportunity.chainIdNum === 11155111
+                    ? mevProtection === 'public_mempool' && !customPrivateRpcUrl.trim()
+                      ? 'Warning: Public mempool broadcasts raw calldata to searchers. Enable Flashbots Protect or set a custom private HTTPS RPC.'
+                      : 'Private orderflow via the selected Flashbots or custom private RPC route.'
+                    : customPrivateRpcUrl.trim()
+                      ? 'Submitting through the configured custom private RPC.'
+                      : 'No private relay is configured for this chain; live public-mempool execution is blocked.'}
               </div>
 
               {(opportunity.chainId === 'ethereum' || executionMode === 'live') && (
@@ -2094,10 +2097,23 @@ export function PreTradeSimulator({
                       }
                       className="w-full px-2 py-1.5 text-xs rounded-md bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                     >
-                      <option value="flashbots_fast">Flashbots Protect Fast</option>
-                      <option value="flashbots">Flashbots Protect Standard</option>
-                      <option value="mev_blocker">MEV Blocker No-Reverts</option>
-                      <option value="public_mempool">Public Mempool</option>
+                      {(opportunity.chainIdNum === 1 ||
+                        opportunity.chainIdNum === 11155111) && (
+                        <>
+                          <option value="flashbots_fast">Flashbots Protect Fast</option>
+                          <option value="flashbots">Flashbots Protect Standard</option>
+                        </>
+                      )}
+                      {opportunity.chainIdNum === 1 && (
+                        <option value="mev_blocker">MEV Blocker No-Reverts</option>
+                      )}
+                      <option value="public_mempool">
+                        {[10, 8453, 42161].includes(opportunity.chainIdNum)
+                          ? 'Sequencer Direct'
+                          : customPrivateRpcUrl.trim()
+                            ? 'Custom Private RPC'
+                            : 'Public RPC (Unprotected)'}
+                      </option>
                     </select>
                   </div>
 
