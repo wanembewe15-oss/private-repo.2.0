@@ -370,6 +370,7 @@ export interface ForkSimulationResult {
   pinnedBlock: number;
   rpcEndpoint: string;
   rpcLatencyMs: number;
+  executorAddress?: string;
   executorHasCode: boolean;
   isSimulatedExecutor?: boolean;
   ethCallResult: 'passed' | 'reverted' | 'no_deployed_executor';

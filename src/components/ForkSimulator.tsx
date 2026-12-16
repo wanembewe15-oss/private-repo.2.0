@@ -22,6 +22,23 @@ import { TradeWorkflowPrompts } from './TradeWorkflowPrompts.tsx';
 
 const CUSTOM_ASSET = '__custom__';
 const SEPOLIA_DEFAULT_EXECUTOR = '0x275F6B0bbd83cb2B27dd39212aD3e2cA8a8A3676';
+const CHAIN_ID_NUMBERS: Record<ChainKey, number> = {
+  ethereum: 1,
+  arbitrum: 42161,
+  base: 8453,
+  optimism: 10,
+  polygon: 137,
+  bsc: 56,
+  avalanche: 43114,
+  celo: 42220,
+  linea: 59144,
+  zksync: 324,
+  sonic: 146,
+  unichain: 130,
+  world: 480,
+  xlayer: 196,
+  ink: 57073,
+};
 const DEFAULT_LOAN_TOKEN_AMOUNTS: Partial<Record<string, number>> = {
   WETH: 1,
   WBTC: 0.05,
@@ -118,6 +135,10 @@ interface ForkSimulatorPrefill {
   baseAssetAddress: string;
   baseAssetDecimals?: number;
   quoteAsset: string;
+  quoteAssetAddress?: string;
+  quoteAssetDecimals?: number;
+  buyPairAddress?: string;
+  sellPairAddress?: string;
   optimalLoanUsd: number;
   assetPriceUsd: number | null;
   buyPriceUsd?: number;
@@ -348,6 +369,18 @@ export function ForkSimulator({
     isSepolia && isZeroOrBurnAddress(configuredExecutor)
       ? SEPOLIA_DEFAULT_EXECUTOR
       : configuredExecutor;
+  const selectedChainIdNum = isSepolia ? 11155111 : CHAIN_ID_NUMBERS[chainId];
+  useEffect(() => {
+    setResult(null);
+    setRawHexInput('');
+  }, [chainId, isSepolia, activeExecutor]);
+  const currentResult =
+    result &&
+    result.chainId === chainId &&
+    result.chainIdNum === selectedChainIdNum &&
+    result.executorAddress?.toLowerCase() === activeExecutor.toLowerCase()
+      ? result
+      : null;
   const buyDexOptions = [
     ...new Set([
       ...(prefill?.chainId === chainId &&
@@ -415,11 +448,24 @@ export function ForkSimulator({
           assetAddress: assetAddress.trim(),
           assetSymbol: assetSymbol.trim(),
           assetDecimals: explicitAssetDecimals,
-          quoteAddress: isSepolia ? SEPOLIA_ASSETS[1].address : '',
-          quoteDecimals: 6,
+          quoteAddress: isSepolia
+            ? SEPOLIA_ASSETS[1].address
+            : prefill?.chainId === chainId
+              ? prefill.quoteAssetAddress ?? ''
+              : '',
+          quoteDecimals:
+            prefill?.chainId === chainId && prefill.quoteAssetDecimals !== undefined
+              ? prefill.quoteAssetDecimals
+              : 6,
           borrowUsd,
           buyDex,
           sellDex,
+          ...(prefill?.chainId === chainId && prefill.buyPairAddress
+            ? { buyPairAddress: prefill.buyPairAddress }
+            : {}),
+          ...(prefill?.chainId === chainId && prefill.sellPairAddress
+            ? { sellPairAddress: prefill.sellPairAddress }
+            : {}),
           buyPriceUsd,
           sellPriceUsd,
           buyLiquidityUsd: 8_000_000,
@@ -458,10 +504,10 @@ export function ForkSimulator({
     { step: 5, operation: '5. RepayLender', detail: 'Return principal + flash-loan fee', gasUsed: 28_100, status: 'pending' as const },
     { step: 6, operation: '6. MinProfitInvariant', detail: `Require net profit >= $${minProfitUsd.toFixed(2)}`, gasUsed: 13_400, status: 'pending' as const },
   ];
-  const displayedSteps = result?.trace ?? defaultTraceSteps;
-  const revertedStep = result?.trace.find((step) => step.status === 'reverted');
+  const displayedSteps = currentResult?.trace ?? defaultTraceSteps;
+  const revertedStep = currentResult?.trace.find((step) => step.status === 'reverted');
   const estimatedGrossSpreadUsd = (borrowUsd * Math.max(0, sellPriceUsd - buyPriceUsd)) / Math.max(buyPriceUsd, 0.0001);
-  const activeRevert = decodedCustomHex ?? result?.revertInfo ?? null;
+  const activeRevert = decodedCustomHex ?? currentResult?.revertInfo ?? null;
   const formattedRevertReason = activeRevert
     ? activeRevert.reason.startsWith(`${activeRevert.name}:`)
       ? activeRevert.reason
@@ -725,7 +771,7 @@ export function ForkSimulator({
               <Play className="h-3.5 w-3.5" />
               <span>{loading ? 'Running fork simulation...' : 'Run fork simulation'}</span>
             </button>
-            {result?.success && onQueueExecution && prefill?.dataSource !== 'demo' && (
+            {currentResult?.success && onQueueExecution && prefill?.dataSource !== 'demo' && (
               <button
                 type="button"
                 onClick={async () => {
@@ -735,15 +781,15 @@ export function ForkSimulator({
                     route: `${buyDex} -> ${sellDex}`,
                     flashLoanProvider: FORK_SIMULATION_LENDER_PROVIDER[lender],
                     targetContract: activeExecutor,
-                    calldataHex: result.calldataHex,
+                    calldataHex: currentResult.calldataHex,
                     borrowUsd,
-                    expectedNetProfitUsd: result.netProfitUsd,
-                    estimatedGasUnits: result.estimatedGasUsed,
+                    expectedNetProfitUsd: currentResult.netProfitUsd,
+                    estimatedGasUnits: currentResult.estimatedGasUsed,
                     maxFeePerGasGwei: 1.5,
                     maxPriorityFeeGwei: 0.1,
                     status: 'waiting',
                     mode: 'queued',
-                    detail: `Queued from Fork Sim (Block #${result.pinnedBlock.toLocaleString()}).`,
+                    detail: `Queued from Fork Sim (Block #${currentResult.pinnedBlock.toLocaleString()}).`,
                     walletAddress: null,
                   });
                   setQueuedOk(true);
@@ -776,23 +822,27 @@ export function ForkSimulator({
             <div>
               <span className="font-sans text-sm font-semibold text-slate-200">Execution trace</span>
               <span className="ml-2 text-[9px] text-slate-500">
-                {result
-                  ? `pinned block #${result.pinnedBlock.toLocaleString()} · ${result.rpcEndpoint}`
+                {currentResult
+                  ? `pinned block #${currentResult.pinnedBlock.toLocaleString()} · ${currentResult.rpcEndpoint}`
                   : 'Ready to simulate against pinned chain state'}
               </span>
             </div>
-            {result ? (
-              result.success ? (
+            {currentResult ? (
+              currentResult.success ? (
                 <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[9px] text-emerald-300">
-                  Passed · {result.ethCallResult}
+                  Passed · {currentResult.ethCallResult}
                 </span>
-              ) : result.revertInfo ? (
+              ) : currentResult.revertInfo ? (
                 <span className="rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[9px] text-red-300">
                   Reverted at frame {revertedStep?.step ?? 1}
                 </span>
               ) : (
                 <span className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[9px] text-amber-300">
-                  {result.isSimulatedExecutor ? 'Simulated (no on-chain executor)' : 'Deployment unverified'}
+                  {isZeroOrBurnAddress(activeExecutor)
+                    ? 'No executor configured for this network'
+                    : currentResult.executorHasCode
+                      ? 'Deployment detected; execution unverified'
+                      : 'No deployment at the selected executor'}
                 </span>
               )
             ) : (
@@ -850,24 +900,24 @@ export function ForkSimulator({
             <div>
               <span className="text-[9px] text-slate-500">Gas used</span>
               <span className="mt-1 block text-slate-100">
-                {prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}{result ? `${result.estimatedGasUsed.toLocaleString()} gas` : '—'}
+                {prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}{currentResult ? `${currentResult.estimatedGasUsed.toLocaleString()} gas` : '—'}
               </span>
             </div>
             <div>
               <span className="text-[9px] text-slate-500">Loan fee</span>
               <span className="mt-1 block text-slate-100">
-                {prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}${result ? ((borrowUsd * result.lenderFeeBps) / 10000).toFixed(2) : '0.00'}
+                {prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}${currentResult ? ((borrowUsd * currentResult.lenderFeeBps) / 10000).toFixed(2) : '0.00'}
               </span>
             </div>
             <div>
               <span className="text-[9px] text-slate-500">Net result</span>
-              <span className={`mt-1 block ${result?.success ? 'text-emerald-300' : result?.revertInfo ? 'text-red-400' : 'text-slate-300'}`}>
+              <span className={`mt-1 block ${currentResult?.success ? 'text-emerald-300' : currentResult?.revertInfo ? 'text-red-400' : 'text-slate-300'}`}>
                 {prefill?.dataSource === 'demo' ? 'DEMO · ' : ''}
-                {!result
+                {!currentResult
                   ? '—'
-                  : result.revertInfo
+                  : currentResult.revertInfo
                     ? 'Reverted · $0 loss'
-                    : `${result.netProfitUsd >= 0 ? '+' : '-'}$${Math.abs(result.netProfitUsd).toFixed(2)}`}
+                    : `${currentResult.netProfitUsd >= 0 ? '+' : '-'}$${Math.abs(currentResult.netProfitUsd).toFixed(2)}`}
               </span>
             </div>
           </div>
@@ -898,10 +948,10 @@ export function ForkSimulator({
                   : 'No revert payload — run a simulation or paste EVM revert hex (0x...) above to decode.'}
               </div>
             )}
-            {result?.calldataHex && (
+            {currentResult?.calldataHex && (
               <div className="mt-3 rounded border border-slate-800 bg-[#090D16] px-3 py-2">
                 <div className="text-[9px] text-slate-500">Generated executeFlashArbitrage calldata</div>
-                <div className="mt-1 break-all text-[9px] text-slate-300 max-h-20 overflow-y-auto">{result.calldataHex}</div>
+                <div className="mt-1 break-all text-[9px] text-slate-300 max-h-20 overflow-y-auto">{currentResult.calldataHex}</div>
               </div>
             )}
           </div>

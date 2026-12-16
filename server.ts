@@ -6153,6 +6153,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
 
     let calldataHex = '0x';
     let calldataEncoded = false;
+    let builderTipBps = 0;
     const firstHop = directPoolHops[0];
     const hasDirectFlashSwap = Boolean(
       firstHop &&
@@ -6166,6 +6167,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       (hasDirectFlashSwap || lender !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)
     ) {
       try {
+        builderTipBps = getBuilderTipBps(cfg.chainIdNum, assetAddress, mevProtection);
         calldataHex = encodeExecuteFlashArbitrage({
           lender,
           asset: assetAddress,
@@ -6177,7 +6179,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
             directPoolHops
           ),
           minProfit: minProfitWei,
-          builderTipBps: getBuilderTipBps(cfg.chainIdNum, assetAddress, mevProtection),
+          builderTipBps,
           hops: directPoolHops,
         });
         calldataEncoded = true;
@@ -6186,6 +6188,50 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
         calldataEncoded = false;
       }
     }
+    const packedRouteByteLength = calldataEncoded
+      ? ethers.getBytes(
+          String(flashExecutorInterface.decodeFunctionData('executeFlashArbitrage', calldataHex)[3])
+        ).length
+      : 0;
+    const directFlashSwap = calldataEncoded && hasDirectFlashSwap;
+    const routeHopsToTrace = calldataEncoded
+      ? directPoolHops
+          .map((hop, index) => ({ hop, routeHop: index + 1 }))
+          .slice(directFlashSwap ? 1 : 0)
+      : [];
+    const traceSwapSteps = routeHopsToTrace.length
+      ? routeHopsToTrace.map(({ hop, routeHop }, index) => {
+          const dexLabel =
+            hop.dexType === 0 ? 'Uniswap V2' : hop.dexType === 1 ? 'Uniswap V3' : 'Balancer V2';
+          const tokenLabel = (token: string | undefined) =>
+            token?.toLowerCase() === assetAddress.toLowerCase()
+              ? lenderReport.assetSymbol
+              : token?.toLowerCase() === quoteAddress.toLowerCase()
+                ? 'quote asset'
+                : token ?? 'unknown token';
+          return {
+            op: `${3 + index}. Packed Hop #${routeHop} (${dexLabel})`,
+            contract: hop.pool,
+            gas: hop.dexType === 0 ? 72_000 : hop.dexType === 1 ? 96_000 : 110_000,
+            okDetail: `Executed packed route hop ${routeHop}/${directPoolHops.length}: ${tokenLabel(hop.tokenIn)} -> ${tokenLabel(hop.tokenOut)} via ${dexLabel} pool ${hop.pool}; packed route ${packedRouteByteLength} bytes with builder tip ${builderTipBps} bps.`,
+          };
+        })
+      : [
+          {
+            op: `3. Leg 1 SellBase (${sellDexName})`,
+            contract: sellRouter.routerAddress ?? ZERO_ADDR,
+            gas: 112_800,
+            okDetail: `Swapped ${lenderReport.assetSymbol} -> quote via ${sellRouter.matchedDex ?? sellDexName} (${buyCalldata.length > 2 ? `${(buyCalldata.length - 2) / 2}B router calldata` : 'no router calldata generated; no packed route encoded'}).`,
+          },
+          {
+            op: `4. Leg 2 BuyBase (${buyDexName})`,
+            contract: buyRouter.routerAddress ?? ZERO_ADDR,
+            gas: 108_500,
+            okDetail: `Swapped quote -> ${lenderReport.assetSymbol} via ${buyRouter.matchedDex ?? buyDexName} (${sellCalldata.length > 2 ? `${(sellCalldata.length - 2) / 2}B router calldata` : 'no router calldata generated; no packed route encoded'}).`,
+          },
+        ];
+    const repayStepNum = 3 + traceSwapSteps.length;
+    const profitStepNum = repayStepNum + 1;
 
     // 4. If user supplied a real deployed executor contract, run eth_call directly on-chain
     let ethCallResult: ForkSimulationResult['ethCallResult'] = 'no_deployed_executor';
@@ -6248,10 +6294,10 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
         lenderItem?.contractAddress || cfg.aavePoolAddress,
       ]);
     } else if (faultInjection === 'slippage_exceeded') {
-      failedAtStep = 4;
+      failedAtStep = directFlashSwap ? 3 : 4;
       rawRevertHex = encodeErrorString('Too little received (Uniswap V3 ST)');
     } else if (faultInjection === 'insufficient_profit') {
-      failedAtStep = 6;
+      failedAtStep = profitStepNum;
       const ratio = 1 + Math.max(-0.05, netProfitUsd / borrowUsd);
       const finalRaw = scaleBigIntByRatio(amountWei, ratio) || 1n;
       const requiredRaw = amountWei + (amountWei * BigInt(Math.round(lenderFeeBps))) / 10_000n + minProfitWei;
@@ -6279,10 +6325,10 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
         !buyRouter.verified ? buyRouter.reason : sellRouter.reason
       );
     } else if (priceImpactBps > slippageBps) {
-      failedAtStep = 4;
+      failedAtStep = directFlashSwap ? 3 : 4;
       rawRevertHex = encodeErrorString('Too little received (Uniswap V3 ST)');
     } else if (netProfitUsd < minProfitUsd) {
-      failedAtStep = 6;
+      failedAtStep = profitStepNum;
       const ratio = 1 + Math.max(-0.05, netProfitUsd / borrowUsd);
       const finalRaw = scaleBigIntByRatio(amountWei, ratio) || 1n;
       const requiredRaw = amountWei + (amountWei * BigInt(Math.round(lenderFeeBps))) / 10_000n + minProfitWei;
@@ -6299,7 +6345,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       quoteDataSource: 'live_dex',
       quoteValid: sellPriceUsd > buyPriceUsd,
       tokensValid: true,
-      lenderValid: lenderVerified,
+      lenderValid: lenderVerified || directFlashSwap,
       routersValid,
       economicProfitable: netProfitUsd >= minProfitUsd && netProfitUsd > 0,
       slippageWithinCap: priceImpactBps <= slippageBps,
@@ -6315,37 +6361,38 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
 
     const baseSteps: Array<{ op: string; contract: string; gas: number; okDetail: string }> = [
       {
-        op: '1. FlashBorrow',
-        contract: lenderItem?.contractAddress || cfg.balancerVaultAddress,
-        gas: 64_200,
-        okDetail: `Borrowed $${borrowUsd.toLocaleString()} (${borrowTokens.toFixed(4)} ${lenderReport.assetSymbol}, ${assetDecimals} dec) at ${lenderFeeBps} bps fee.`,
+        op: directFlashSwap
+          ? `1. ${firstHop?.dexType === 0 ? 'Uniswap V2' : 'Uniswap V3'} Flash Swap`
+          : '1. FlashBorrow',
+        contract: directFlashSwap
+          ? firstHop?.pool ?? ZERO_ADDR
+          : lenderItem?.contractAddress || cfg.balancerVaultAddress,
+        gas: directFlashSwap ? 92_000 : 64_200,
+        okDetail: directFlashSwap
+          ? `Borrowed directly from pool ${firstHop?.pool} through packed route hop 1; callback executes the remaining ${directPoolHops.length - 1} hop(s) and repays hop 1. Packed route: ${directPoolHops.length} hops, ${packedRouteByteLength} bytes, builder tip ${builderTipBps} bps.`
+          : `Borrowed $${borrowUsd.toLocaleString()} (${borrowTokens.toFixed(4)} ${lenderReport.assetSymbol}, ${assetDecimals} dec) from ${lender.toUpperCase()} at ${lenderFeeBps} bps fee.`,
       },
       {
         op: '2. CallbackAuth',
         contract: executorAddress,
         gas: 18_400,
-        okDetail: `Verified msg.sender == ${lender.toUpperCase()} lender contract & nonReentrant lock.`,
+        okDetail: directFlashSwap
+          ? `Verified callback sender is first-hop pool ${firstHop?.pool} and the transient execution hash matches the packed route.`
+          : `Verified msg.sender == ${lender.toUpperCase()} lender contract & nonReentrant lock.`,
       },
+      ...traceSwapSteps,
       {
-        op: `3. Leg 1 SellBase (${sellDexName})`,
-        contract: sellRouter.routerAddress ?? ZERO_ADDR,
-        gas: 112_800,
-        okDetail: `Swapped ${lenderReport.assetSymbol} -> quote via ${sellRouter.matchedDex ?? sellDexName} (out ${quoteData.expectedQuoteOut}, min ${quoteData.minQuoteOut}; ${buyCalldata.length > 2 ? `${(buyCalldata.length - 2) / 2}B calldata` : 'unencoded'}).`,
-      },
-      {
-        op: `4. Leg 2 BuyBase (${buyDexName})`,
-        contract: buyRouter.routerAddress ?? ZERO_ADDR,
-        gas: 108_500,
-        okDetail: `Swapped quote -> ${lenderReport.assetSymbol} via ${buyRouter.matchedDex ?? buyDexName} (out ${quoteData.expectedBaseBack}, min ${quoteData.minBaseBack}; ${sellCalldata.length > 2 ? `${(sellCalldata.length - 2) / 2}B calldata` : 'unencoded'}).`,
-      },
-      {
-        op: '5. RepayLender',
-        contract: lenderItem?.contractAddress || cfg.balancerVaultAddress,
+        op: `${repayStepNum}. Repay${directFlashSwap ? 'FirstHopPool' : 'Lender'}`,
+        contract: directFlashSwap
+          ? firstHop?.pool ?? ZERO_ADDR
+          : lenderItem?.contractAddress || cfg.balancerVaultAddress,
         gas: 28_100,
-        okDetail: `Repaid principal + $${flashFeeUsd.toFixed(2)} flash-loan fee.`,
+        okDetail: directFlashSwap
+          ? `Repaid first-hop pool ${firstHop?.pool} using the calculated flash-swap amount.`
+          : `Repaid principal + $${flashFeeUsd.toFixed(2)} flash-loan fee.`,
       },
       {
-        op: '6. MinProfitInvariant',
+        op: `${profitStepNum}. MinProfitInvariant`,
         contract: executorAddress,
         gas: 13_400,
         okDetail: `Post-repay net profit +$${netProfitUsd.toFixed(2)} >= $${minProfitUsd.toFixed(2)} threshold.`,
@@ -6396,6 +6443,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       pinnedBlock: lenderReport.blockNumber,
       rpcEndpoint: lenderReport.rpcEndpoint,
       rpcLatencyMs: Math.max(8, Math.round(performance.now() - startT)),
+      executorAddress,
       executorHasCode,
       isSimulatedExecutor: executorAddressValid && !executorHasCode,
       ethCallResult,

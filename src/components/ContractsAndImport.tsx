@@ -79,26 +79,35 @@ const REFERENCE_SOLIDITY = `// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
 interface IFlashArbitrageExecutor {
-    enum LenderType { AaveV3, BalancerV2, UniswapV3 }
-
-    struct ArbParams {
-        LenderType lender;
-        address asset;
-        address quoteAsset;
-        address buyRouter;
-        address sellRouter;
-        bytes buyCalldata;
-        bytes sellCalldata;
-        uint256 minProfit;
-        address expectedPool;
-    }
-
+    // LenderType: AaveV3=0, BalancerV2=1, UniswapV3=2, UniswapV2=3.
     function executeFlashArbitrage(
-        LenderType lender,
+        uint8 lender,
         address asset,
         uint256 amount,
-        ArbParams calldata params
+        bytes calldata packedRoute
     ) external returns (uint256 netProfit);
+
+    error UnauthorizedOwner();
+    error UnauthorizedCallback(address caller, address expected);
+    error InvalidInitiator(address initiator);
+    error InactiveFlashLoan();
+    error ZeroAmount();
+    error InvalidZeroAddress();
+    error InvalidArbParams();
+    error InvalidPoolAsset(address pool, address asset);
+    error ReentrancyBlocked();
+    error SafeTransferFailed(address token);
+    error SafeApproveFailed(address token, address spender);
+    error SafeEthTransferFailed(address to);
+    error SwapLegFailed(uint8 legIndex, bytes reason);
+    error InsufficientArbitrageProfit(uint256 finalBalance, uint256 requiredAmount);
+    error InvalidBatchLength();
+    error InvalidHopLength();
+    error InvalidHopCount(uint256 hopCount);
+    error UnauthorizedSwapCallback(address caller, address expected);
+    error InvalidSwapDelta();
+    error NativeBuilderTipUnavailable(address asset);
+    error BuilderTipPaymentFailed(address coinbase, uint256 amount);
 }`;
 
 const DEPLOY_CHAINS: Array<{ id: ChainKey; label: string; chainIdNum: number }> = [

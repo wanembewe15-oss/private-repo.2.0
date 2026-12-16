@@ -360,6 +360,10 @@ export default function App() {
     baseAssetAddress: string;
     baseAssetDecimals?: number;
     quoteAsset: string;
+    quoteAssetAddress?: string;
+    quoteAssetDecimals?: number;
+    buyPairAddress?: string;
+    sellPairAddress?: string;
     optimalLoanUsd: number;
     assetPriceUsd: number | null;
     buyPriceUsd?: number;
@@ -2496,6 +2500,12 @@ export default function App() {
                     ? { baseAssetDecimals: opportunity.baseDecimals }
                     : {}),
                   quoteAsset: opportunity.quoteSymbol,
+                  quoteAssetAddress: opportunity.quoteAddress,
+                  ...(opportunity.quoteDecimals !== undefined
+                    ? { quoteAssetDecimals: opportunity.quoteDecimals }
+                    : {}),
+                  buyPairAddress: opportunity.buyPairAddress,
+                  sellPairAddress: opportunity.sellPairAddress,
                   optimalLoanUsd,
                   assetPriceUsd,
                   buyPriceUsd: opportunity.buyPriceUsd,
