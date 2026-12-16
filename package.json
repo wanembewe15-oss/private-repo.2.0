@@ -16,7 +16,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 \"tests/*.test.ts\" \"src/utils/*.test.ts\"",
-    "test:integration": "tsx --test --test-concurrency=1 \"tests/integration/*.test.ts\" 2>/dev/null || echo \"Integration tests skipped: configure FIRESTORE_EMULATOR_HOST or EVM RPC.\""
+    "test:integration": "tsx --test --test-concurrency=1 \"tests/integration/*.test.ts\""
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
