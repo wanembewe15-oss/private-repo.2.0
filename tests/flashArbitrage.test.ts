@@ -192,12 +192,13 @@ test('Contract ABI: canonical flash-loan callback selectors and authoritative ex
   assert.equal(ethers.id('getReserveData(address)').slice(0, 10), '0x35ea6a75');
 });
 
-test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer hop layouts', () => {
+test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer/Aerodrome hop layouts', () => {
   const asset = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
   const quoteAsset = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
   const v2Pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
   const v3Pool = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
   const balancerPool = '0x1234567890123456789012345678901234567890';
+  const aerodromePool = '0x2222222222222222222222222222222222222222';
   const poolId = `${balancerPool}${'12'.repeat(12)}`;
   const amount = ethers.parseEther('25');
   const minProfit = ethers.parseEther('0.05');
@@ -212,6 +213,7 @@ test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer ho
       tokenIn: quoteAsset,
       tokenOut: asset,
     },
+    { pool: aerodromePool, dexType: 3 as const, zeroForOne: false },
   ];
   const packedRoute = encodePackedRoute({
     flags: 0,
@@ -219,7 +221,7 @@ test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer ho
     builderTipBps: 125,
     hops,
   });
-  assert.equal(ethers.getBytes(packedRoute).length, 36 + 22 + 22 + 94);
+  assert.equal(ethers.getBytes(packedRoute).length, 36 + 22 + 22 + 94 + 22);
   const validSingleHop = encodePackedRoute({
     flags: 0,
     minProfit,
@@ -263,8 +265,21 @@ test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer ho
         tokenIn: ethers.getAddress(quoteAsset),
         tokenOut: ethers.getAddress(asset),
       },
+      { pool: ethers.getAddress(aerodromePool), dexType: 3, zeroForOne: false },
     ],
   });
+
+  assert.throws(
+    () =>
+      encodeExecuteFlashArbitrage({
+        lender: 'uniswap_v3',
+        asset,
+        amount,
+        minProfit,
+        hops: [{ pool: aerodromePool, dexType: 3, zeroForOne: false }],
+      }),
+    /Aerodrome-first routes require an Aave V3 or Balancer V2 fallback lender/
+  );
 
   const calldata = encodeExecuteFlashArbitrage({
     lender: 'aave_v3',
@@ -782,6 +797,7 @@ test('Quote Data & Pool Parsing: extracts Curve/Balancer compound pool IDs and s
   assert.equal(resolveVerifiedDexRouter('arbitrum', 'PancakeSwap V3').verified, true);
   assert.equal(resolveVerifiedDexRouter('base', 'PancakeSwap V3').kind, 'uniswap_v3_v1_router');
   assert.equal(resolveVerifiedDexRouter('arbitrum', 'Camelot V3').kind, 'algebra_v3_router');
+  assert.equal(resolveVerifiedDexRouter('base', 'Aerodrome').kind, 'aerodrome_router');
 
   // 2 WETH (18 dec) at $3200 -> 6400 USDC (6 dec)
   const usdcOut = scaleTokenUnitsAcrossDecimals({
@@ -865,6 +881,24 @@ test('Swap Calldata: encodes direct pool hops instead of router calldata', () =>
     v2.calldata
   )[0];
   assert.equal(v2Decoded.dexType, 0n);
+
+  const aerodrome = encodeDexLegSwapCalldata({
+    chainId: 'base',
+    routerKind: 'aerodrome_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 3_150_000_000n,
+    poolAddress: pool,
+  });
+  assert.equal(aerodrome.ok, true);
+  const aerodromeDecoded = ethers.AbiCoder.defaultAbiCoder().decode(
+    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)'],
+    aerodrome.calldata
+  )[0];
+  assert.equal(aerodromeDecoded.dexType, 3n);
+  assert.equal(getDirectPoolDexType('aerodrome_router'), 'aerodrome');
 
   for (const routerKind of ['solidly_router', 'algebra_v3_router'] as const) {
     const unsupported = encodeDexLegSwapCalldata({

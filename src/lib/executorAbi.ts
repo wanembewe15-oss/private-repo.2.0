@@ -34,7 +34,7 @@ export interface EncodeFlashArbitrageParams {
 
 export interface EncodeDirectPoolHop {
   pool: string;
-  dexType: 0 | 1 | 2;
+  dexType: 0 | 1 | 2 | 3;
   zeroForOne: boolean;
   poolId?: string;
   tokenIn?: string;
@@ -44,7 +44,7 @@ export interface EncodeDirectPoolHop {
 /**
  * Packs flags:uint8, minProfit:uint256, builderTipBps:uint16, hopCount:uint8, then
  * 22-byte hops (dexType:uint8, direction:uint8, pool:address). Balancer hops append
- * poolId:bytes32, tokenIn:address, and tokenOut:address.
+ * poolId:bytes32, tokenIn:address, and tokenOut:address. Aerodrome uses the standard 22-byte layout.
  */
 export function encodePackedRoute(params: Pick<
   EncodeFlashArbitrageParams,
@@ -76,7 +76,7 @@ export function encodePackedRoute(params: Pick<
     if (!ethers.isAddress(hop.pool) || ethers.getAddress(hop.pool) === ethers.ZeroAddress) {
       throw new Error(`Hop #${index + 1}: invalid or zero pool address.`);
     }
-    if (hop.dexType !== 0 && hop.dexType !== 1 && hop.dexType !== 2) {
+    if (hop.dexType !== 0 && hop.dexType !== 1 && hop.dexType !== 2 && hop.dexType !== 3) {
       throw new Error(`Hop #${index + 1}: unsupported DEX type.`);
     }
 
@@ -123,7 +123,7 @@ export interface DecodedPackedRoute {
   minProfit: bigint;
   builderTipBps: number;
   hops: Array<{
-    dexType: 0 | 1 | 2;
+    dexType: 0 | 1 | 2 | 3;
     zeroForOne: boolean;
     pool: string;
     poolId?: string;
@@ -152,7 +152,7 @@ export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
     if (cursor + 22 > bytes.length) throw new Error(`Packed route hop #${i + 1} is truncated.`);
     const dexType = bytes[cursor]!;
     const direction = bytes[cursor + 1]!;
-    if (dexType > 2 || direction > 1) throw new Error(`Packed route hop #${i + 1} is invalid.`);
+    if (dexType > 3 || direction > 1) throw new Error(`Packed route hop #${i + 1} is invalid.`);
     const pool = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 2, cursor + 22)));
     if (pool === ethers.ZeroAddress) throw new Error(`Packed route hop #${i + 1} has a zero pool.`);
     const hop = {
@@ -198,8 +198,11 @@ function validateFlashCall(
     throw new Error(`${prefix}invalid or zero borrowed asset address.`);
   }
   if (params.amount <= 0n) throw new Error(`${prefix}flash borrow amount must be greater than 0.`);
-  if (params.lender === 'uniswap_v3' && params.hops[0]?.dexType === 2) {
-    throw new Error(`${prefix}Balancer-first routes require an Aave V3 or Balancer V2 fallback lender.`);
+  if (
+    params.lender === 'uniswap_v3' &&
+    (params.hops[0]?.dexType === 2 || params.hops[0]?.dexType === 3)
+  ) {
+    throw new Error(`${prefix}Balancer- or Aerodrome-first routes require an Aave V3 or Balancer V2 fallback lender.`);
   }
   return {
     lender: params.lender,

@@ -3,12 +3,13 @@ import type { ChainKey } from '../types/arbitrage.ts';
 import type { DexRouterKind } from './routeValidation.ts';
 import type { CurveRouteParams } from './dexQuoter.ts';
 
-export type DirectDexType = 'uniswap_v2' | 'uniswap_v3' | 'balancer';
+export type DirectDexType = 'uniswap_v2' | 'uniswap_v3' | 'balancer' | 'aerodrome';
 
 export function getDirectPoolDexType(routerKind: DexRouterKind): DirectDexType | null {
   if (routerKind === 'uniswap_v2_router') return 'uniswap_v2';
   if (routerKind === 'uniswap_v3_router') return 'uniswap_v3';
   if (routerKind === 'balancer_vault') return 'balancer';
+  if (routerKind === 'aerodrome_router') return 'aerodrome';
   return null;
 }
 
@@ -34,6 +35,13 @@ const uniswapV3PoolIface = new ethers.Interface([
   'function token0() view returns (address)',
   'function token1() view returns (address)',
   'function swap(address recipient, bool zeroForOne, int256 amountSpecified, uint160 sqrtPriceLimitX96, bytes data)',
+]);
+
+const aerodromePoolIface = new ethers.Interface([
+  'function token0() view returns (address)',
+  'function token1() view returns (address)',
+  'function getAmountOut(uint256 amountIn,address tokenIn) view returns (uint256 amountOut)',
+  'function swap(uint256 amount0Out,uint256 amount1Out,address to,bytes data)',
 ]);
 
 const balancerVaultIface = new ethers.Interface([
@@ -95,7 +103,14 @@ export function encodeDirectPoolHop(hop: DirectPoolHop): string {
   const recipient = ethers.getAddress(hop.recipient);
   const tokenIn = ethers.getAddress(hop.tokenIn);
   const tokenOut = ethers.getAddress(hop.tokenOut);
-  const dexType = hop.dexType === 'uniswap_v2' ? 0 : hop.dexType === 'uniswap_v3' ? 1 : 2;
+  const dexType =
+    hop.dexType === 'uniswap_v2'
+      ? 0
+      : hop.dexType === 'uniswap_v3'
+        ? 1
+        : hop.dexType === 'balancer'
+          ? 2
+          : 3;
   const poolId = hop.poolId && /^0x[0-9a-fA-F]{64}$/.test(hop.poolId)
     ? hop.poolId
     : ethers.ZeroHash;
@@ -209,12 +224,32 @@ export function encodeDexLegSwapCalldata(params: SwapLegEncodeParams): SwapLegEn
     };
   }
 
+  if (dexType === 'aerodrome') {
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType,
+      zeroForOne: tokenIn < tokenOut,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId: ethers.ZeroHash,
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      reason: `Encoded direct Aerodrome volatile/stable pool hop (${pool.slice(0, 10)}...).`,
+    };
+  }
+
   return { ok: false, calldata: '0x', methodSignature: null, reason: 'Unsupported direct pool hop.' };
 }
 
 export const DIRECT_POOL_INTERFACES = {
   uniswapV2PairIface,
   uniswapV3PoolIface,
+  aerodromePoolIface,
   balancerVaultIface,
 };
 

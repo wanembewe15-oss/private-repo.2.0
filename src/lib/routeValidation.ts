@@ -8,7 +8,8 @@ export type DexRouterKind =
   | 'uniswap_v2_router'
   | 'balancer_vault'
   | 'curve_router'
-  | 'solidly_router';
+  | 'solidly_router'
+  | 'aerodrome_router';
 
 export interface DexRouterEntry {
   dexName: string;
@@ -40,7 +41,7 @@ export const CHAIN_DEX_ROUTERS: Partial<Record<ChainKey, DexRouterEntry[]>> = {
     { dexName: 'Uniswap V2', routerAddress: '0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24', kind: 'uniswap_v2_router' },
     { dexName: 'PancakeSwap V3', routerAddress: '0x1b81D678ffb9C0263b24A97847620C99d213eB14', kind: 'uniswap_v3_v1_router' },
     { dexName: 'PancakeSwap V2', routerAddress: '0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb', kind: 'uniswap_v2_router' },
-    { dexName: 'Aerodrome', routerAddress: '0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43', kind: 'solidly_router' },
+    { dexName: 'Aerodrome', routerAddress: '0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43', kind: 'aerodrome_router' },
     { dexName: 'BaseSwap', routerAddress: '0x327Df1E6de05895d2ab08513aaDD9313Fe505d86', kind: 'uniswap_v2_router' },
     { dexName: 'BaseSwap V3', routerAddress: '0x1B8eea9315bE495187D873DA7773a874545D9D48', kind: 'uniswap_v3_v1_router' },
     { dexName: 'Alien Base', routerAddress: '0x8c1A3cF8f83074169FE5D7aD50B978e1cD6b37c7', kind: 'uniswap_v2_router' },

@@ -325,7 +325,7 @@ export async function quoteDexLegOnChain(params: {
     return null;
   }
 
-  if (params.routerKind === 'solidly_router') {
+  if (params.routerKind === 'solidly_router' || params.routerKind === 'aerodrome_router') {
     const factory = SOLIDLY_FACTORIES[params.chainId];
     if (!factory) return null;
     let bestOut = 0n;

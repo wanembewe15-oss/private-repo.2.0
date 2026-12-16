@@ -224,6 +224,8 @@ export function ForkSimulator({
   const [minProfitUsd, setMinProfitUsd] = useState<number>(0.5);
   const [buyCalldataOverride, setBuyCalldataOverride] = useState<string>('');
   const [sellCalldataOverride, setSellCalldataOverride] = useState<string>('');
+  const [buyPoolAddressInput, setBuyPoolAddressInput] = useState<string>('');
+  const [sellPoolAddressInput, setSellPoolAddressInput] = useState<string>('');
   const [faultInjection, setFaultInjection] =
     useState<NonNullable<ForkSimulationRequest['faultInjection']>>('none');
 
@@ -313,6 +315,8 @@ export function ForkSimulator({
     setAssetSymbol(baseAsset);
     setBuyDex(prefill.buyDex);
     setSellDex(prefill.sellDex);
+    setBuyPoolAddressInput(prefill.buyPairAddress ?? '');
+    setSellPoolAddressInput(prefill.sellPairAddress ?? '');
     if (
       typeof prefill.buyPriceUsd === "number" &&
       Number.isFinite(prefill.buyPriceUsd) &&
@@ -460,12 +464,8 @@ export function ForkSimulator({
           borrowUsd,
           buyDex,
           sellDex,
-          ...(prefill?.chainId === chainId && prefill.buyPairAddress
-            ? { buyPairAddress: prefill.buyPairAddress }
-            : {}),
-          ...(prefill?.chainId === chainId && prefill.sellPairAddress
-            ? { sellPairAddress: prefill.sellPairAddress }
-            : {}),
+          ...(buyPoolAddressInput.trim() ? { buyPairAddress: buyPoolAddressInput.trim() } : {}),
+          ...(sellPoolAddressInput.trim() ? { sellPairAddress: sellPoolAddressInput.trim() } : {}),
           buyPriceUsd,
           sellPriceUsd,
           buyLiquidityUsd: 8_000_000,
@@ -551,6 +551,8 @@ export function ForkSimulator({
               const nextChainId = nextIsSepolia ? 'ethereum' : event.target.value as ChainKey;
               setChainId(nextChainId);
               setIsSepolia(nextIsSepolia);
+              setBuyPoolAddressInput('');
+              setSellPoolAddressInput('');
               setLender(nextIsSepolia ? 'aave' : 'balancer');
               const nextDexOptions = getDexOptions(nextChainId, nextIsSepolia);
               const matchingPrefill =
@@ -732,6 +734,26 @@ export function ForkSimulator({
                   value={minProfitUsd}
                   onChange={(e) => setMinProfitUsd(Number(e.target.value) || 0)}
                   className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 text-[9px] text-slate-200"
+                />
+              </label>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <label className="text-[8px] text-slate-500">
+                Sell pool (base to quote)
+                <input
+                  value={sellPoolAddressInput}
+                  onChange={(event) => setSellPoolAddressInput(event.target.value)}
+                  placeholder="Pool address (0x...)"
+                  className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-[9px] text-slate-200"
+                />
+              </label>
+              <label className="text-[8px] text-slate-500">
+                Buy pool (quote to base)
+                <input
+                  value={buyPoolAddressInput}
+                  onChange={(event) => setBuyPoolAddressInput(event.target.value)}
+                  placeholder="Pool address (0x...)"
+                  className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-[9px] text-slate-200"
                 />
               </label>
             </div>

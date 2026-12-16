@@ -79,6 +79,13 @@ interface IUniswapV3DirectPool {
     ) external returns (int256 amount0, int256 amount1);
 }
 
+interface IAerodromePool {
+    function token0() external view returns (address);
+    function token1() external view returns (address);
+    function getAmountOut(uint256 amountIn, address tokenIn) external view returns (uint256 amountOut);
+    function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes calldata data) external;
+}
+
 /**
  * @title FlashArbitrageExecutor
  * @notice Atomic multi-lender arbitrage receiver supporting Uniswap V2/V3 flash swaps,
@@ -118,7 +125,8 @@ contract FlashArbitrageExecutor {
     enum DexType {
         UniswapV2,
         UniswapV3,
-        Balancer
+        Balancer,
+        Aerodrome
     }
 
     struct Hop {
@@ -265,7 +273,7 @@ contract FlashArbitrageExecutor {
                 direction := byte(1, header)
                 poolAddress := shr(96, calldataload(add(start, 2)))
             }
-            if (dexType > uint8(DexType.Balancer) || direction > 1 || poolAddress == address(0)) {
+            if (dexType > uint8(DexType.Aerodrome) || direction > 1 || poolAddress == address(0)) {
                 revert InvalidArbParams();
             }
 
@@ -305,6 +313,9 @@ contract FlashArbitrageExecutor {
                 if (hop.dexType == DexType.UniswapV2) {
                     token0 = IUniswapV2Pair(poolAddress).token0();
                     token1 = IUniswapV2Pair(poolAddress).token1();
+                } else if (hop.dexType == DexType.Aerodrome) {
+                    token0 = IAerodromePool(poolAddress).token0();
+                    token1 = IAerodromePool(poolAddress).token1();
                 } else {
                     token0 = IUniswapV3DirectPool(poolAddress).token0();
                     token1 = IUniswapV3DirectPool(poolAddress).token1();
@@ -710,6 +721,8 @@ contract FlashArbitrageExecutor {
                 amountIn = _executeV3Hop(hop, inputToken, amountIn, recipient);
             } else if (hop.dexType == DexType.Balancer) {
                 amountIn = _executeBalancerHop(hop, amountIn, recipient);
+            } else if (hop.dexType == DexType.Aerodrome) {
+                amountIn = _executeAerodromeHop(hop, inputToken, amountIn, recipient);
             } else {
                 revert InvalidArbParams();
             }
@@ -836,6 +849,38 @@ contract FlashArbitrageExecutor {
         }
         uint256 balanceAfter = IERC20Minimal(hop.tokenOut).balanceOf(recipient);
         amountOut = balanceAfter > balanceBefore ? balanceAfter - balanceBefore : 0;
+    }
+
+    function _executeAerodromeHop(
+        Hop memory hop,
+        address inputToken,
+        uint256 amountIn,
+        address recipient
+    ) internal returns (uint256 amountOut) {
+        IAerodromePool pool = IAerodromePool(hop.pool);
+        address token0 = pool.token0();
+        address token1 = pool.token1();
+        bool isZeroForOne = inputToken == token0;
+        if (
+            (inputToken != token0 && inputToken != token1) ||
+            isZeroForOne != hop.zeroForOne
+        ) {
+            revert InvalidArbParams();
+        }
+
+        amountOut = pool.getAmountOut(amountIn, inputToken);
+        if (amountOut == 0) revert InvalidSwapDelta();
+        uint256 balanceBefore = IERC20Minimal(hop.tokenOut).balanceOf(recipient);
+        _safeTransfer(inputToken, hop.pool, amountIn);
+        if (isZeroForOne) {
+            pool.swap(0, amountOut, recipient, "");
+        } else {
+            pool.swap(amountOut, 0, recipient, "");
+        }
+        uint256 balanceAfter = IERC20Minimal(hop.tokenOut).balanceOf(recipient);
+        if (balanceAfter < balanceBefore || balanceAfter - balanceBefore != amountOut) {
+            revert InvalidSwapDelta();
+        }
     }
 
     function _executeBalancerHop(

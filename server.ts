@@ -248,11 +248,12 @@ const UNI3_FACTORY = '0x1F98431c8aD98523631AE4a59f267346ea31F984';
 const BALANCER_VAULT = '0xBA12222222228d8Ba445958a75a0704d566BF2C8';
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
 
-function directHopDexType(routerKind: RouterResolution['kind']): 0 | 1 | 2 | null {
+function directHopDexType(routerKind: RouterResolution['kind']): 0 | 1 | 2 | 3 | null {
   const dexType = getDirectPoolDexType(routerKind);
   if (dexType === 'uniswap_v2') return 0;
   if (dexType === 'uniswap_v3') return 1;
   if (dexType === 'balancer') return 2;
+  if (dexType === 'aerodrome') return 3;
   return null;
 }
 
@@ -317,7 +318,7 @@ function getExecutorBorrowAmount(
   if (
     firstHop &&
     firstHop.tokenIn &&
-    firstHop.dexType !== 2 &&
+    (firstHop.dexType === 0 || firstHop.dexType === 1) &&
     firstHop.tokenIn.toLowerCase() === asset.toLowerCase()
   ) {
     return ethers.parseUnits(expectedQuoteOut, quoteDecimals);
@@ -3535,6 +3536,9 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
 
     const buyDexName = body.buyDex || 'Uniswap V3';
     const sellDexName = body.sellDex || 'SushiSwap';
+    const aerodromeFirstHop =
+      Boolean(extractPoolAddress(body.sellPairAddress)) &&
+      directHopDexType(resolveConfiguredDexRouter(body.chainId, sellDexName).kind) === 3;
     const buyFeeBps = getDexFeeBps(buyDexName);
     const sellFeeBps = getDexFeeBps(sellDexName);
     const dexFeeUsd = (borrowUsd * (buyFeeBps + sellFeeBps)) / 10_000;
@@ -3566,11 +3570,15 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
           ? verifiedBalancerDepthUsd
           : verifiedBalancerDepthUsd,
       aaveConfigured: cfg.aavePoolAddress !== ZERO_ADDR,
-      uniswapV3Configured: cfg.uniswapV3Factory !== ZERO_ADDR,
+      uniswapV3Configured: !aerodromeFirstHop && cfg.uniswapV3Factory !== ZERO_ADDR,
     });
-    const flashLoanProvider: FlashLoanProviderKey = explicitProviderSelected
+    const requestedFlashLoanProvider: FlashLoanProviderKey = explicitProviderSelected
       ? (requestedFlashLoanProviderRaw as FlashLoanProviderKey)
       : balancerRouting.provider;
+    const flashLoanProvider: FlashLoanProviderKey =
+      aerodromeFirstHop && requestedFlashLoanProvider === 'uniswap_v3'
+        ? balancerRouting.provider
+        : requestedFlashLoanProvider;
     const flashLoanFeeUsd = (borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000;
 
     const requestedPriorityBoost: PriorityBoostTier = normalizePriorityBoost(body.priorityBoost);
@@ -4081,10 +4089,25 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
     const slippageBps = clampSlippageBps(rawSlippageBps, 30);
     const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
 
-    const flashLoanProvider: FlashLoanProviderKey =
+    const requestedBatchFlashLoanProvider: FlashLoanProviderKey =
       body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS
         ? body.flashLoanProvider
         : 'balancer_v2';
+    const batchHasAerodromeFirstHop = body.items.some(
+      (item) =>
+        Boolean(extractPoolAddress(item.sellPairAddress)) &&
+        directHopDexType(
+          resolveConfiguredDexRouter(chainId, item.sellDex || 'SushiSwap').kind
+        ) === 3
+    );
+    const flashLoanProvider: FlashLoanProviderKey =
+      batchHasAerodromeFirstHop && requestedBatchFlashLoanProvider === 'uniswap_v3'
+        ? cfg.balancerVaultAddress !== ZERO_ADDR
+          ? 'balancer_v2'
+          : cfg.aavePoolAddress !== ZERO_ADDR
+            ? 'aave_v3'
+            : requestedBatchFlashLoanProvider
+        : requestedBatchFlashLoanProvider;
     const mevProtection: MevProtectionMode =
       body.mevProtection === 'flashbots_fast' ||
       body.mevProtection === 'flashbots' ||
@@ -4331,10 +4354,13 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         (firstHop.dexType === 0 || firstHop.dexType === 1)
       );
       const lenderValid = lenderConfiguredValid || hasDirectFlashSwap;
+      const incompatibleAerodromeFlashLender =
+        flashLoanProvider === 'uniswap_v3' && firstHop?.dexType === 3;
 
       let itemEncoded = false;
       let itemError: string | null = null;
       if (
+        !incompatibleAerodromeFlashLender &&
         directPoolHops.length >= 2 &&
         lenderValid &&
         routersValid &&
@@ -4360,9 +4386,11 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         });
         itemEncoded = true;
       } else {
-        itemError = !lenderValid
-          ? `${flashLoanProvider} unavailable on ${cfg.name}`
-          : `${!buyRouter.verified ? buyRouter.reason : ''} ${!sellRouter.verified ? sellRouter.reason : ''}`.trim();
+        itemError = incompatibleAerodromeFlashLender
+          ? 'Aerodrome-first routes require an Aave V3 or Balancer V2 fallback lender.'
+          : !lenderValid
+            ? `${flashLoanProvider} unavailable on ${cfg.name}`
+            : `${!buyRouter.verified ? buyRouter.reason : ''} ${!sellRouter.verified ? sellRouter.reason : ''}`.trim();
       }
 
       const itemLiqBlock =
@@ -6035,7 +6063,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       });
       lender = autoRouting.provider;
     }
-    const lenderItem = lenderReport.lenders.find((l) => l.provider === lender);
+    let lenderItem = lenderReport.lenders.find((l) => l.provider === lender);
 
     // 2. Check deployed executor bytecode & owner() via eth_getCode / eth_call at pinned block
     const blockTag = lenderReport.blockNumber > 0 ? `0x${lenderReport.blockNumber.toString(16)}` : 'latest';
@@ -6136,10 +6164,6 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     });
     const { buyCalldata, sellCalldata, hasSwapCalldata, quoteData } = legQuoteAndCalldata;
 
-    const expectedPool =
-      lender === 'uniswap_v3'
-        ? lenderItem?.contractAddress ?? ZERO_ADDR
-        : lenderItem?.contractAddress ?? cfg.aavePoolAddress;
     const directPoolHops = buildDirectPoolHops(
       assetAddress,
       quoteAddress,
@@ -6150,11 +6174,25 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       body.buyPairAddress,
       body.sellPairAddress
     );
+    const firstHop = directPoolHops[0];
+    if (firstHop?.dexType === 3 && lender === 'uniswap_v3') {
+      const fallbackLender = (['balancer_v2', 'aave_v3'] as const)
+        .map((provider) => lenderReport.lenders.find((item) => item.provider === provider))
+        .find(
+          (item) =>
+            item?.status === 'verified' &&
+            (item.availableLiquidityUsd === null || item.availableLiquidityUsd >= borrowUsd)
+        );
+      if (fallbackLender) {
+        lender = fallbackLender.provider;
+        lenderItem = fallbackLender;
+      }
+    }
+    const expectedPool = lenderItem?.contractAddress ?? ZERO_ADDR;
 
     let calldataHex = '0x';
     let calldataEncoded = false;
     let builderTipBps = 0;
-    const firstHop = directPoolHops[0];
     const hasDirectFlashSwap = Boolean(
       firstHop &&
       firstHop.tokenIn &&
@@ -6202,7 +6240,13 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     const traceSwapSteps = routeHopsToTrace.length
       ? routeHopsToTrace.map(({ hop, routeHop }, index) => {
           const dexLabel =
-            hop.dexType === 0 ? 'Uniswap V2' : hop.dexType === 1 ? 'Uniswap V3' : 'Balancer V2';
+            hop.dexType === 0
+              ? 'Uniswap V2'
+              : hop.dexType === 1
+                ? 'Uniswap V3'
+                : hop.dexType === 2
+                  ? 'Balancer V2'
+                  : 'Aerodrome';
           const tokenLabel = (token: string | undefined) =>
             token?.toLowerCase() === assetAddress.toLowerCase()
               ? lenderReport.assetSymbol
@@ -6212,7 +6256,14 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
           return {
             op: `${3 + index}. Packed Hop #${routeHop} (${dexLabel})`,
             contract: hop.pool,
-            gas: hop.dexType === 0 ? 72_000 : hop.dexType === 1 ? 96_000 : 110_000,
+            gas:
+              hop.dexType === 0
+                ? 72_000
+                : hop.dexType === 1
+                  ? 96_000
+                  : hop.dexType === 2
+                    ? 110_000
+                    : 92_000,
             okDetail: `Executed packed route hop ${routeHop}/${directPoolHops.length}: ${tokenLabel(hop.tokenIn)} -> ${tokenLabel(hop.tokenOut)} via ${dexLabel} pool ${hop.pool}; packed route ${packedRouteByteLength} bytes with builder tip ${builderTipBps} bps.`,
           };
         })
