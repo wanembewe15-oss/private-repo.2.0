@@ -1179,10 +1179,12 @@ async function probeChainTelemetry(chainKey: ChainKey, nativePrices: Record<stri
     ]);
     const blockNumber = latestBlock?.number ?? 0;
     const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
-    const totalGasWei = Number(feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n);
-    const priorityWei = Number(feeData.maxPriorityFeePerGas ?? 0n);
-    const totalGasGwei = Number((totalGasWei / 1e9).toFixed(4));
-    const priorityFeeGwei = Number(Math.min(totalGasGwei, priorityWei / 1e9).toFixed(4));
+    const totalGasWei = feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n;
+    const priorityWei = feeData.maxPriorityFeePerGas ?? 0n;
+    const totalGasGwei = Number(ethers.formatUnits(totalGasWei, 'gwei'));
+    const priorityFeeGwei = Number(
+      ethers.formatUnits(priorityWei < totalGasWei ? priorityWei : totalGasWei, 'gwei')
+    );
     const baseFeeGwei = Number(Math.max(0, totalGasGwei - priorityFeeGwei).toFixed(4));
 
     // Standard flash-loan 2-hop arbitrage consumes ~340,000 gas units
@@ -1756,18 +1758,28 @@ const dryRunWorker = new DryRunWorker(
     ),
   },
   async () => {
-    const telemetry = await getAllChainTelemetry(false);
-    const opportunities = await scanLiveOpportunities(telemetry, false);
+    const telemetry = await getAllChainTelemetry(true);
+    const opportunities = await scanLiveOpportunities(telemetry, true);
     const bestNetProfitUsd = opportunities.reduce(
       (best, opportunity) => Math.max(best, opportunity.netProfitUsd),
       0
     );
     const telemetryByChain = new Map(telemetry.map((chain) => [chain.chainId, chain]));
-    const gasGwei = opportunities.reduce(
-      (highest, opportunity) =>
-        Math.max(highest, telemetryByChain.get(opportunity.chainId)?.totalGasGwei ?? 0),
-      0
+    const bestOpportunity = opportunities.reduce<(typeof opportunities)[number] | null>(
+      (best, opportunity) =>
+        !best || opportunity.netProfitUsd > best.netProfitUsd ? opportunity : best,
+      null
     );
+    const relevantTelemetry = bestOpportunity
+      ? telemetryByChain.get(bestOpportunity.chainId)
+      : undefined;
+    const liveGasGwei = relevantTelemetry?.totalGasGwei;
+    const gasQuoteAvailable =
+      !bestOpportunity ||
+      (relevantTelemetry?.rpcStatus !== 'offline' &&
+        Number.isFinite(liveGasGwei) &&
+        (liveGasGwei ?? 0) > 0);
+    const gasGwei = gasQuoteAvailable ? liveGasGwei ?? 0 : 0;
     mevShareStream.setTrackedPools(
       opportunities.flatMap((opportunity) => [
         opportunity.buyPairAddress,
@@ -1777,7 +1789,10 @@ const dryRunWorker = new DryRunWorker(
     return {
       bestNetProfitUsd,
       gasGwei,
-      summary: `Read-only market scan observed ${opportunities.length} candidate(s).`,
+      failed: !gasQuoteAvailable,
+      summary: gasQuoteAvailable
+        ? `Fresh scan observed ${opportunities.length} candidate(s); selected route gas is ${gasGwei.toFixed(4)} Gwei.`
+        : 'Live gas quote unavailable for the selected route; worker will not evaluate it.',
     };
   }
 );
@@ -2345,7 +2360,34 @@ app.get('/api/worker/status', (_req, res) => {
   res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
 });
 
+function configureWorkerGasLimit(req: express.Request, res: express.Response): boolean {
+  const body = req.body as { maxGasGwei?: unknown } | null;
+  if (!body || !Object.prototype.hasOwnProperty.call(body, 'maxGasGwei')) {
+    res.status(400).json({ error: 'maxGasGwei must be provided.' });
+    return false;
+  }
+  const maxGasGwei = body?.maxGasGwei;
+  if (maxGasGwei === null) {
+    dryRunWorker.setMaxGasGwei(null);
+    return true;
+  }
+  if (typeof maxGasGwei !== 'number' || !Number.isFinite(maxGasGwei) || maxGasGwei < 0) {
+    res.status(400).json({ error: 'maxGasGwei must be null or a finite non-negative number.' });
+    return false;
+  }
+  dryRunWorker.setMaxGasGwei(maxGasGwei);
+  return true;
+}
+
+app.put('/api/worker/config', (req, res) => {
+  if (!configureWorkerGasLimit(req, res)) return;
+  res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
+});
+
 app.post('/api/worker/start', (_req, res) => {
+  if (_req.body && Object.prototype.hasOwnProperty.call(_req.body, 'maxGasGwei')) {
+    if (!configureWorkerGasLimit(_req, res)) return;
+  }
   res.json({ worker: dryRunWorker.start(), timestamp: Date.now() });
 });
 

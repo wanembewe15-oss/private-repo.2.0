@@ -121,7 +121,7 @@ test('maps canonical assets to supported spot symbols and parses public order bo
     return Response.json({}, { status: 404 });
   };
 
-  const { quotes } = await fetchCexTopOfBookQuotes(fetcher);
+  const { quotes, errors } = await fetchCexTopOfBookQuotes(fetcher);
   const getQuote = (venue: CexTopOfBook['venue'], pair: string) =>
     quotes.find((quote) => quote.venue === venue && quote.pair === pair);
 
@@ -141,6 +141,11 @@ test('maps canonical assets to supported spot symbols and parses public order bo
   assert.equal(getQuote('Kraken', 'WBTC/USDC')?.bid, 30_002);
   assert.equal(getQuote('Binance.US', 'WETH/USDC')?.ask, 2_005);
   assert.equal(getQuote('Binance.US', 'WBTC/USDC')?.ask, 30_005);
+  assert.equal(getQuote('Coinbase', 'AERO/USD')?.venue, 'Coinbase');
+  assert.equal(getQuote('Kraken', 'AERO/USD'), undefined);
+  assert.equal(getQuote('Binance.US', 'AERO/USD'), undefined);
+  assert.equal(errors['Kraken:AERO/USD'], undefined);
+  assert.equal(errors['Binance.US:AERO/USD'], undefined);
 
   assert.ok(requestedUrls.some((url) => url.includes('/products/ETH-USD/book?level=1')));
   assert.ok(requestedUrls.some((url) => url.includes('/products/ETH-USDC/book?level=1')));
@@ -150,8 +155,11 @@ test('maps canonical assets to supported spot symbols and parses public order bo
   assert.ok(requestedUrls.some((url) => url.includes('pair=ETHUSD')));
   assert.ok(requestedUrls.some((url) => url.includes('pair=XBTUSD')));
   assert.ok(requestedUrls.some((url) => url.includes('pair=XXBTZUSD')));
+  assert.ok(requestedUrls.some((url) => url.includes('/0/public/Ticker?pair=ETHUSD')));
   assert.ok(requestedUrls.some((url) => url.includes('api.binance.us') && url.includes('symbol=ETHUSDC')));
   assert.ok(requestedUrls.some((url) => url.includes('api.binance.us') && url.includes('symbol=ETHUSDT')));
+  assert.equal(requestedUrls.some((url) => url.includes('api.kraken.com') && url.includes('AERO')), false);
+  assert.equal(requestedUrls.some((url) => url.includes('api.binance.us') && url.includes('AERO')), false);
 });
 
 test('does not use the global Binance endpoint after Binance.US returns HTTP 451', async () => {

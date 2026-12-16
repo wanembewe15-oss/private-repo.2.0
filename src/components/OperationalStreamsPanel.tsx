@@ -13,7 +13,11 @@ interface PanelData {
   updatedAt: number;
 }
 
-export function OperationalStreamsPanel() {
+interface OperationalStreamsPanelProps {
+  maxGasGwei: number | null;
+}
+
+export function OperationalStreamsPanel({ maxGasGwei }: OperationalStreamsPanelProps) {
   const [data, setData] = useState<PanelData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,11 +65,46 @@ export function OperationalStreamsPanel() {
     return () => clearInterval(timer);
   }, [refresh]);
 
+  useEffect(() => {
+    let active = true;
+    const updateGasLimit = async () => {
+      const response = await fetch('/api/worker/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ maxGasGwei }),
+      });
+      const payload = await readApiJson<{ worker: DryRunWorkerStatus }>(
+        response,
+        '/api/worker/config'
+      );
+      if (active) {
+        setData((current) => current ? { ...current, worker: payload.worker } : current);
+      }
+    };
+    void updateGasLimit().catch((requestError: unknown) => {
+      if (active) {
+        setError(requestError instanceof Error ? requestError.message : String(requestError));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [maxGasGwei]);
+
   const controlWorker = async () => {
     setActionPending(true);
     try {
-      const endpoint = data?.worker.state === 'running' ? '/api/worker/stop' : '/api/worker/start';
-      const response = await fetch(endpoint, { method: 'POST' });
+      const starting = data?.worker.state !== 'running';
+      const endpoint = starting ? '/api/worker/start' : '/api/worker/stop';
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        ...(starting
+          ? {
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ maxGasGwei }),
+            }
+          : {}),
+      });
       await readApiJson<{ worker: DryRunWorkerStatus }>(response, endpoint);
       await refresh();
     } catch (requestError) {
@@ -212,7 +251,7 @@ export function OperationalStreamsPanel() {
             <p key={`${entry.at}-${index}`} className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
               {new Date(entry.at).toLocaleTimeString()} [{entry.level}] {entry.message}
               {entry.bestNetProfitUsd !== undefined
-                ? ` · best $${entry.bestNetProfitUsd.toFixed(2)} / ${entry.gasGwei?.toFixed(2)} Gwei`
+                ? ` · best $${entry.bestNetProfitUsd.toFixed(2)} / ${entry.gasGwei?.toFixed(4)} Gwei`
                 : ''}
             </p>
           ))}

@@ -2448,7 +2448,7 @@ export default function App() {
 
         {activeTab === 'opportunities' && oppSubTab === 'feed' && (
           <>
-            <OperationalStreamsPanel />
+            <OperationalStreamsPanel maxGasGwei={maxGasGwei} />
             <ArbitrageFeed
               opportunities={opportunities}
               chains={chains}

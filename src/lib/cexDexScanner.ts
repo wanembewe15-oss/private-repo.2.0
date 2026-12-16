@@ -142,7 +142,7 @@ function parseCoinbaseOrderBook(payload: unknown): { bid: number; ask: number } 
   return parseOrderBookLevels(pricebook.bids, pricebook.asks, 'Coinbase');
 }
 
-function parseKrakenOrderBook(payload: unknown): { bid: number; ask: number } {
+function parseKrakenTicker(payload: unknown): { bid: number; ask: number } {
   if (!payload || typeof payload !== 'object') throw new Error('Invalid Kraken response.');
   const response = payload as Record<string, unknown>;
   if (Array.isArray(response.error) && response.error.length > 0) {
@@ -150,9 +150,7 @@ function parseKrakenOrderBook(payload: unknown): { bid: number; ask: number } {
   }
   const result = response.result;
   if (!result || typeof result !== 'object') throw new Error('Kraken returned no order book.');
-  const orderBook = Object.values(result as Record<string, unknown>).find(
-    (value) => value && typeof value === 'object' && 'b' in value && 'a' in value
-  );
+  const orderBook = Object.values(result as Record<string, unknown>)[0];
   if (!orderBook || typeof orderBook !== 'object') {
     throw new Error('Kraken returned no order book.');
   }
@@ -197,9 +195,9 @@ async function fetchKrakenQuote(
 ): Promise<CexTopOfBook> {
   let lastError: unknown = new Error('Kraken endpoints are unavailable.');
   for (const krakenPair of pair.krakenPairs) {
-    const url = `https://api.kraken.com/0/public/Depth?pair=${encodeURIComponent(krakenPair)}&count=1`;
+    const url = `https://api.kraken.com/0/public/Ticker?pair=${encodeURIComponent(krakenPair)}`;
     try {
-      const book = parseKrakenOrderBook(await fetchJson(url, fetcher));
+      const book = parseKrakenTicker(await fetchJson(url, fetcher));
       return { venue: 'Kraken', pair: pair.displayPair, ...book, fetchedAt: Date.now() };
     } catch (error) {
       lastError = error;
@@ -255,16 +253,22 @@ export async function fetchCexTopOfBookQuotes(
 ): Promise<{ quotes: CexTopOfBook[]; errors: Record<string, string> }> {
   const quotes: CexTopOfBook[] = [];
   const errors: Record<string, string> = {};
-  const requests = PAIRS.flatMap((pair) =>
-    VENUES.map(async (venue) => {
+  const requests = PAIRS.flatMap((pair) => {
+    const listedVenues = VENUES.filter(
+      (venue) =>
+        venue === 'Coinbase' ||
+        (venue === 'Kraken' && pair.krakenPairs.length > 0) ||
+        (venue === 'Binance.US' && pair.binanceSymbols.length > 0)
+    );
+    return listedVenues.map(async (venue) => {
       try {
         quotes.push(await fetchVenueQuote(venue, pair, fetcher));
       } catch (error) {
         errors[`${venue}:${pair.displayPair}`] =
           error instanceof Error ? error.message : String(error);
       }
-    })
-  );
+    });
+  });
   await Promise.all(requests);
   return { quotes, errors };
 }

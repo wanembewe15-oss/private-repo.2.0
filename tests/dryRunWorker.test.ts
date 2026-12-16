@@ -64,3 +64,22 @@ test('trips the daily paper-loss circuit breaker without enabling live execution
   assert.equal(worker.getStatus().dryRun, true);
   assert.equal(worker.getStatus().liveExecutionArmed, false);
 });
+
+test('uses the UI gas ceiling and preserves the live gas quote precision', async () => {
+  const worker = new DryRunWorker(
+    { ...DEFAULT_DRY_RUN_WORKER_CONFIG, intervalMs: 60_000 },
+    async () => ({ bestNetProfitUsd: 12, gasGwei: 12.3456 })
+  );
+  worker.setMaxGasGwei(15);
+  worker.start();
+  await waitForNextTurn();
+
+  const status = worker.getStatus();
+  assert.equal(status.maxGasGwei, 15);
+  assert.equal(status.logs.at(-1)?.gasGwei, 12.3456);
+  assert.match(status.logs.at(-1)?.message ?? '', /Eligible observation/);
+
+  assert.equal(worker.setMaxGasGwei(null).maxGasGwei, DEFAULT_DRY_RUN_WORKER_CONFIG.maxGasGwei);
+  assert.throws(() => worker.setMaxGasGwei(-1), /finite non-negative number/);
+  worker.stop();
+});

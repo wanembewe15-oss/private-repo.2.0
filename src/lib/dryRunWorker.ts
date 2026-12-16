@@ -57,6 +57,8 @@ function safeErrorMessage(error: unknown): string {
 }
 
 export class DryRunWorker {
+  private readonly config: DryRunWorkerConfig;
+  private readonly defaultMaxGasGwei: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private inFlight = false;
   private dailyLossUsd = 0;
@@ -68,9 +70,23 @@ export class DryRunWorker {
   private logs: DryRunWorkerLog[] = [];
 
   constructor(
-    private readonly config: DryRunWorkerConfig = DEFAULT_DRY_RUN_WORKER_CONFIG,
+    config: DryRunWorkerConfig = DEFAULT_DRY_RUN_WORKER_CONFIG,
     private readonly onTick: () => Promise<DryRunObservation>
-  ) {}
+  ) {
+    this.config = { ...config };
+    this.defaultMaxGasGwei = config.maxGasGwei;
+  }
+
+  setMaxGasGwei(maxGasGwei: number | null): DryRunWorkerStatus {
+    if (
+      maxGasGwei !== null &&
+      (!Number.isFinite(maxGasGwei) || maxGasGwei < 0)
+    ) {
+      throw new RangeError('maxGasGwei must be null or a finite non-negative number.');
+    }
+    this.config.maxGasGwei = maxGasGwei ?? this.defaultMaxGasGwei;
+    return this.getStatus();
+  }
 
   getStatus(): DryRunWorkerStatus {
     this.resetDailyLossIfNeeded();
@@ -133,6 +149,8 @@ export class DryRunWorker {
       }
       if (observation.failed) {
         this.log('warning', observation.summary ?? 'Dry-run observation failed.');
+      } else if (!Number.isFinite(observation.gasGwei) || observation.gasGwei < 0) {
+        this.log('warning', 'Live network gas price is unavailable; observation was not evaluated.', observation);
       } else if (observation.gasGwei > this.config.maxGasGwei) {
         this.log('warning', 'Observation exceeds the configured gas ceiling.', observation);
       } else if (observation.bestNetProfitUsd < this.config.minNetProfitUsd) {
