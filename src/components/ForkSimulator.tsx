@@ -244,6 +244,7 @@ export function ForkSimulator({
   const [manualSellPoolId, setManualSellPoolId] = useState(false);
   const [poolResolutionLoading, setPoolResolutionLoading] = useState(false);
   const [poolResolutionError, setPoolResolutionError] = useState<string | null>(null);
+  const [poolResolutionFallback, setPoolResolutionFallback] = useState(false);
   const [faultInjection, setFaultInjection] =
     useState<NonNullable<ForkSimulationRequest['faultInjection']>>('none');
 
@@ -421,6 +422,7 @@ export function ForkSimulator({
 
     setPoolResolutionLoading(true);
     setPoolResolutionError(null);
+    setPoolResolutionFallback(false);
     if (!manualBuyPool) setBuyPoolAddressInput('');
     if (!manualSellPool) setSellPoolAddressInput('');
     if (!manualBuyPoolId) setBuyPoolIdInput('');
@@ -456,11 +458,19 @@ export function ForkSimulator({
               : {}),
           }),
         });
-        const resolved = await readApiJson<{
-          buyPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
-          sellPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
-        }>(response, '/api/fork-resolve-pools');
+        const resolved = await readApiJson<
+          | { pools: []; fallbackSpot: true }
+          | {
+              fallbackSpot?: false;
+              buyPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
+              sellPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
+            }
+        >(response, '/api/fork-resolve-pools');
         if (cancelled) return;
+        if (!('buyPool' in resolved)) {
+          setPoolResolutionFallback(true);
+          return;
+        }
         if (!manualBuyPool) setBuyPoolAddressInput(resolved.buyPool.poolAddress);
         if (!manualSellPool) setSellPoolAddressInput(resolved.sellPool.poolAddress);
         if (!manualBuyPoolId) setBuyPoolIdInput(resolved.buyPool.poolId ?? '');
@@ -1003,7 +1013,9 @@ export function ForkSimulator({
             <div className={`mt-1 text-[8px] ${poolResolutionError ? 'text-red-300' : 'text-slate-500'}`}>
               {poolResolutionLoading
                 ? 'Resolving and verifying both pools on-chain...'
-                : poolResolutionError ?? 'Pool addresses and DEX metadata are resolved for the selected pair.'}
+                : poolResolutionError ?? (poolResolutionFallback
+                  ? 'No verified pools found; spot-price fallback is active.'
+                  : 'Pool addresses and DEX metadata are resolved for the selected pair.')}
             </div>
             <input
               value={buyCalldataOverride}

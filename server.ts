@@ -5810,26 +5810,36 @@ app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'Both Buy and Sell DEX selections are required.' });
       return;
     }
-    const [buyPool, sellPool] = await Promise.all([
-      resolveForkPool({
-        chainId: body.chainId,
-        dexName: buyDex,
-        tokenIn: quote,
-        tokenOut: asset,
-        rpcUrls: cfg.rpcUrls,
-        manualPoolAddress: body.buyPairAddress,
-        manualPoolId: body.buyPoolId,
-      }),
-      resolveForkPool({
-        chainId: body.chainId,
-        dexName: sellDex,
-        tokenIn: asset,
-        tokenOut: quote,
-        rpcUrls: cfg.rpcUrls,
-        manualPoolAddress: body.sellPairAddress,
-        manualPoolId: body.sellPoolId,
-      }),
-    ]);
+    let buyPool: ResolvedForkPool;
+    let sellPool: ResolvedForkPool;
+    try {
+      [buyPool, sellPool] = await Promise.all([
+        resolveForkPool({
+          chainId: body.chainId,
+          dexName: buyDex,
+          tokenIn: quote,
+          tokenOut: asset,
+          rpcUrls: cfg.rpcUrls,
+          manualPoolAddress: body.buyPairAddress,
+          manualPoolId: body.buyPoolId,
+        }),
+        resolveForkPool({
+          chainId: body.chainId,
+          dexName: sellDex,
+          tokenIn: asset,
+          tokenOut: quote,
+          rpcUrls: cfg.rpcUrls,
+          manualPoolAddress: body.sellPairAddress,
+          manualPoolId: body.sellPoolId,
+        }),
+      ]);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('No verified ')) {
+        res.status(200).json({ pools: [], fallbackSpot: true });
+        return;
+      }
+      throw error;
+    }
     res.json({ buyPool, sellPool });
   } catch (error) {
     res.status(400).json({
