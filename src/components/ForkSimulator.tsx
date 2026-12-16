@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ethers } from 'ethers';
 import {
   Clock,
   Play,
@@ -204,6 +205,11 @@ export function ForkSimulator({
   const [prefillIsSepolia, setPrefillIsSepolia] = useState(false);
   const [prefillAssetPriceUsd, setPrefillAssetPriceUsd] = useState<number | null>(null);
   const [quoteAssetSymbol, setQuoteAssetSymbol] = useState('USDC');
+  const [quoteAssetAddress, setQuoteAssetAddress] = useState(
+    getLoanAssetOptions('arbitrum').find((asset) => asset.symbol === 'USDC')?.address ??
+      SEPOLIA_ASSETS[1].address
+  );
+  const [quoteAssetDecimals, setQuoteAssetDecimals] = useState(6);
   const [isCustomOverride, setIsCustomOverride] = useState(false);
   const defaultLoanAssetPriceUsd = APPROXIMATE_ASSET_PRICES_USD.WETH;
   const defaultLoanTokenAmount = 1;
@@ -226,6 +232,18 @@ export function ForkSimulator({
   const [sellCalldataOverride, setSellCalldataOverride] = useState<string>('');
   const [buyPoolAddressInput, setBuyPoolAddressInput] = useState<string>('');
   const [sellPoolAddressInput, setSellPoolAddressInput] = useState<string>('');
+  const [buyPoolIdInput, setBuyPoolIdInput] = useState<string>('');
+  const [sellPoolIdInput, setSellPoolIdInput] = useState<string>('');
+  const [buyCurveIInput, setBuyCurveIInput] = useState<string>('');
+  const [buyCurveJInput, setBuyCurveJInput] = useState<string>('');
+  const [sellCurveIInput, setSellCurveIInput] = useState<string>('');
+  const [sellCurveJInput, setSellCurveJInput] = useState<string>('');
+  const [manualBuyPool, setManualBuyPool] = useState(false);
+  const [manualSellPool, setManualSellPool] = useState(false);
+  const [manualBuyPoolId, setManualBuyPoolId] = useState(false);
+  const [manualSellPoolId, setManualSellPoolId] = useState(false);
+  const [poolResolutionLoading, setPoolResolutionLoading] = useState(false);
+  const [poolResolutionError, setPoolResolutionError] = useState<string | null>(null);
   const [faultInjection, setFaultInjection] =
     useState<NonNullable<ForkSimulationRequest['faultInjection']>>('none');
 
@@ -278,13 +296,14 @@ export function ForkSimulator({
     setLoanAmountTokenInput(String(loanAmount));
     setBorrowUsd(loanAmount * priceUsd);
     if (isManualSelection) {
-      setIsCustomOverride(
-        targetChainId !== prefillChainId ||
-          targetIsSepolia !== prefillIsSepolia ||
-          asset.symbol !== prefillBaseAsset
-      );
+      setIsCustomOverride(true);
     }
   };
+
+  const manualBuyPoolAddress = manualBuyPool ? buyPoolAddressInput.trim() : '';
+  const manualSellPoolAddress = manualSellPool ? sellPoolAddressInput.trim() : '';
+  const manualBuyPoolIdValue = manualBuyPoolId ? buyPoolIdInput.trim() : '';
+  const manualSellPoolIdValue = manualSellPoolId ? sellPoolIdInput.trim() : '';
 
   useEffect(() => {
     if (!prefill) return;
@@ -295,6 +314,10 @@ export function ForkSimulator({
       (option) => option.symbol.toLowerCase() === requestedBaseAsset.toLowerCase()
     );
     const baseAsset = tokenOption?.symbol ?? requestedBaseAsset;
+    const requestedQuoteAsset = prefill.quoteAsset?.trim() || 'USDC';
+    const quoteOption = getLoanAssetOptions(prefill.chainId, isSepoliaPrefill).find(
+      (option) => option.symbol.toLowerCase() === requestedQuoteAsset.toLowerCase()
+    );
     const suppliedAddress = /^0x[0-9a-fA-F]{40}$/.test(prefill.baseAssetAddress)
       ? prefill.baseAssetAddress
       : '';
@@ -310,13 +333,29 @@ export function ForkSimulator({
     setPrefillChainId(prefill.chainId);
     setPrefillIsSepolia(isSepoliaPrefill);
     setPrefillAssetPriceUsd(tokenPriceUsd);
-    setQuoteAssetSymbol(prefill.quoteAsset || 'USDC');
+    setQuoteAssetSymbol(quoteOption?.symbol ?? requestedQuoteAsset);
+    setQuoteAssetAddress(
+      /^0x[0-9a-fA-F]{40}$/.test(prefill.quoteAssetAddress ?? '')
+        ? prefill.quoteAssetAddress!
+        : quoteOption?.address ?? ''
+    );
+    setQuoteAssetDecimals(prefill.quoteAssetDecimals ?? quoteOption?.decimals ?? 6);
     setIsCustomOverride(false);
     setAssetSymbol(baseAsset);
     setBuyDex(prefill.buyDex);
     setSellDex(prefill.sellDex);
     setBuyPoolAddressInput(prefill.buyPairAddress ?? '');
     setSellPoolAddressInput(prefill.sellPairAddress ?? '');
+    setManualBuyPool(false);
+    setManualSellPool(false);
+    setBuyPoolIdInput('');
+    setSellPoolIdInput('');
+    setManualBuyPoolId(false);
+    setManualSellPoolId(false);
+    setBuyCurveIInput('');
+    setBuyCurveJInput('');
+    setSellCurveIInput('');
+    setSellCurveJInput('');
     if (
       typeof prefill.buyPriceUsd === "number" &&
       Number.isFinite(prefill.buyPriceUsd) &&
@@ -367,6 +406,96 @@ export function ForkSimulator({
       setBorrowUsd(prefill.optimalLoanUsd > 0 ? prefill.optimalLoanUsd : 1000);
     }
   }, [prefill]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!ethers.isAddress(assetAddress) || !ethers.isAddress(quoteAssetAddress)) {
+      setPoolResolutionLoading(false);
+      setPoolResolutionError('Select a valid base/quote token pair before resolving pools.');
+      if (!manualBuyPool) setBuyPoolAddressInput('');
+      if (!manualSellPool) setSellPoolAddressInput('');
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setPoolResolutionLoading(true);
+    setPoolResolutionError(null);
+    if (!manualBuyPool) setBuyPoolAddressInput('');
+    if (!manualSellPool) setSellPoolAddressInput('');
+    if (!manualBuyPoolId) setBuyPoolIdInput('');
+    if (!manualSellPoolId) setSellPoolIdInput('');
+    setBuyCurveIInput('');
+    setBuyCurveJInput('');
+    setSellCurveIInput('');
+    setSellCurveJInput('');
+
+    void (async () => {
+      try {
+        const response = await authFetch('/api/fork-resolve-pools', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chainId,
+            ...(isSepolia ? { chainIdNum: 11155111 } : {}),
+            assetAddress,
+            quoteAddress: quoteAssetAddress,
+            buyDex,
+            sellDex,
+            ...(manualBuyPoolAddress
+              ? { buyPairAddress: manualBuyPoolAddress }
+              : {}),
+            ...(manualSellPoolAddress
+              ? { sellPairAddress: manualSellPoolAddress }
+              : {}),
+            ...(manualBuyPoolIdValue
+              ? { buyPoolId: manualBuyPoolIdValue }
+              : {}),
+            ...(manualSellPoolIdValue
+              ? { sellPoolId: manualSellPoolIdValue }
+              : {}),
+          }),
+        });
+        const resolved = await readApiJson<{
+          buyPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
+          sellPool: { poolAddress: string; poolId: string | null; curveI: number | null; curveJ: number | null };
+        }>(response, '/api/fork-resolve-pools');
+        if (cancelled) return;
+        if (!manualBuyPool) setBuyPoolAddressInput(resolved.buyPool.poolAddress);
+        if (!manualSellPool) setSellPoolAddressInput(resolved.sellPool.poolAddress);
+        if (!manualBuyPoolId) setBuyPoolIdInput(resolved.buyPool.poolId ?? '');
+        if (!manualSellPoolId) setSellPoolIdInput(resolved.sellPool.poolId ?? '');
+        setBuyCurveIInput(resolved.buyPool.curveI === null ? '' : String(resolved.buyPool.curveI));
+        setBuyCurveJInput(resolved.buyPool.curveJ === null ? '' : String(resolved.buyPool.curveJ));
+        setSellCurveIInput(resolved.sellPool.curveI === null ? '' : String(resolved.sellPool.curveI));
+        setSellCurveJInput(resolved.sellPool.curveJ === null ? '' : String(resolved.sellPool.curveJ));
+      } catch (error) {
+        if (cancelled) return;
+        setPoolResolutionError(error instanceof Error ? error.message : 'Pool resolution failed.');
+      } finally {
+        if (!cancelled) setPoolResolutionLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    assetAddress,
+    quoteAssetAddress,
+    chainId,
+    isSepolia,
+    buyDex,
+    sellDex,
+    manualBuyPool,
+    manualSellPool,
+    manualBuyPoolId,
+    manualSellPoolId,
+    manualBuyPoolAddress,
+    manualSellPoolAddress,
+    manualBuyPoolIdValue,
+    manualSellPoolIdValue,
+  ]);
 
   const configuredExecutor = getExecutorAddress ? getExecutorAddress(chainId) : executorAddress;
   const activeExecutor =
@@ -432,6 +561,18 @@ export function ForkSimulator({
       setError('Buy price and sell price must both be greater than $0.');
       return;
     }
+    if (poolResolutionLoading) {
+      setError('Wait for Buy and Sell pool resolution to finish before simulating.');
+      return;
+    }
+    if (
+      poolResolutionError ||
+      !ethers.isAddress(buyPoolAddressInput) ||
+      !ethers.isAddress(sellPoolAddressInput)
+    ) {
+      setError(poolResolutionError ?? 'A verified Buy and Sell pool is required before simulation.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -452,20 +593,27 @@ export function ForkSimulator({
           assetAddress: assetAddress.trim(),
           assetSymbol: assetSymbol.trim(),
           assetDecimals: explicitAssetDecimals,
-          quoteAddress: isSepolia
-            ? SEPOLIA_ASSETS[1].address
-            : prefill?.chainId === chainId
-              ? prefill.quoteAssetAddress ?? ''
-              : '',
-          quoteDecimals:
-            prefill?.chainId === chainId && prefill.quoteAssetDecimals !== undefined
-              ? prefill.quoteAssetDecimals
-              : 6,
+          quoteAddress: quoteAssetAddress,
+          quoteDecimals: quoteAssetDecimals,
           borrowUsd,
           buyDex,
           sellDex,
-          ...(buyPoolAddressInput.trim() ? { buyPairAddress: buyPoolAddressInput.trim() } : {}),
-          ...(sellPoolAddressInput.trim() ? { sellPairAddress: sellPoolAddressInput.trim() } : {}),
+          buyPairAddress: buyPoolAddressInput.trim(),
+          sellPairAddress: sellPoolAddressInput.trim(),
+          ...(buyPoolIdInput.trim() ? { buyPoolId: buyPoolIdInput.trim() } : {}),
+          ...(sellPoolIdInput.trim() ? { sellPoolId: sellPoolIdInput.trim() } : {}),
+          ...(Number.isInteger(Number(buyCurveIInput)) && buyCurveIInput !== ''
+            ? { buyCurveI: Number(buyCurveIInput) }
+            : {}),
+          ...(Number.isInteger(Number(buyCurveJInput)) && buyCurveJInput !== ''
+            ? { buyCurveJ: Number(buyCurveJInput) }
+            : {}),
+          ...(Number.isInteger(Number(sellCurveIInput)) && sellCurveIInput !== ''
+            ? { sellCurveI: Number(sellCurveIInput) }
+            : {}),
+          ...(Number.isInteger(Number(sellCurveJInput)) && sellCurveJInput !== ''
+            ? { sellCurveJ: Number(sellCurveJInput) }
+            : {}),
           buyPriceUsd,
           sellPriceUsd,
           buyLiquidityUsd: 8_000_000,
@@ -551,8 +699,10 @@ export function ForkSimulator({
               const nextChainId = nextIsSepolia ? 'ethereum' : event.target.value as ChainKey;
               setChainId(nextChainId);
               setIsSepolia(nextIsSepolia);
-              setBuyPoolAddressInput('');
-              setSellPoolAddressInput('');
+              if (!manualBuyPool) setBuyPoolAddressInput('');
+              if (!manualSellPool) setSellPoolAddressInput('');
+              if (!manualBuyPoolId) setBuyPoolIdInput('');
+              if (!manualSellPoolId) setSellPoolIdInput('');
               setLender(nextIsSepolia ? 'aave' : 'balancer');
               const nextDexOptions = getDexOptions(nextChainId, nextIsSepolia);
               const matchingPrefill =
@@ -562,6 +712,20 @@ export function ForkSimulator({
                   : null;
               setBuyDex(matchingPrefill?.buyDex ?? nextDexOptions[0]);
               setSellDex(matchingPrefill?.sellDex ?? nextDexOptions[1] ?? nextDexOptions[0]);
+              const nextQuoteSymbol = matchingPrefill?.quoteAsset ?? 'USDC';
+              const nextQuoteOption = getLoanAssetOptions(nextChainId, nextIsSepolia).find(
+                (asset) => asset.symbol.toLowerCase() === nextQuoteSymbol.toLowerCase()
+              );
+              setQuoteAssetSymbol(nextQuoteOption?.symbol ?? nextQuoteSymbol);
+              setQuoteAssetAddress(
+                matchingPrefill?.quoteAssetAddress ??
+                  nextQuoteOption?.address ??
+                  (nextIsSepolia ? SEPOLIA_ASSETS[1].address : '')
+              );
+              setQuoteAssetDecimals(
+                matchingPrefill?.quoteAssetDecimals ?? nextQuoteOption?.decimals ?? 6
+              );
+              setIsCustomOverride(true);
               const assets = getLoanAssetOptions(nextChainId, nextIsSepolia);
               const nextAsset = assets.find((asset) => asset.symbol === selectedAsset) ?? assets[0];
               if (nextAsset) {
@@ -573,9 +737,35 @@ export function ForkSimulator({
             <label className="text-[9px] text-slate-500">Lender<select value={lender} onChange={(event) => setLender(event.target.value as typeof lender)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"><option value="aave">Aave V3 Pool</option><option value="balancer">Balancer V2 Vault</option><option value="uniswap">Uniswap V3 Flash</option></select></label>
           </div>
           <div className="mt-2 grid grid-cols-2 gap-2">
-            <label className="text-[9px] text-slate-500">Buy<select value={buyDex} onChange={(event) => setBuyDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">{buyDexOptions.map((dex) => <option key={dex} value={dex}>{dex}</option>)}</select></label>
-            <label className="text-[9px] text-slate-500">Sell<select value={sellDex} onChange={(event) => setSellDex(event.target.value)} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">{sellDexOptions.map((dex) => <option key={dex} value={dex}>{dex}</option>)}</select></label>
+            <label className="text-[9px] text-slate-500">Buy<select value={buyDex} onChange={(event) => { setBuyDex(event.target.value); setIsCustomOverride(true); }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">{buyDexOptions.map((dex) => <option key={dex} value={dex}>{dex}</option>)}</select></label>
+            <label className="text-[9px] text-slate-500">Sell<select value={sellDex} onChange={(event) => { setSellDex(event.target.value); setIsCustomOverride(true); }} className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300">{sellDexOptions.map((dex) => <option key={dex} value={dex}>{dex}</option>)}</select></label>
           </div>
+          <label className="mt-2 block text-[9px] text-slate-500">
+            Pair quote asset
+            <select
+              value={quoteAssetSymbol}
+              onChange={(event) => {
+                const nextSymbol = event.target.value;
+                const nextAsset = getLoanAssetOptions(chainId, isSepolia)
+                  .find((asset) => asset.symbol === nextSymbol);
+                if (!nextAsset) return;
+                setQuoteAssetSymbol(nextAsset.symbol);
+                setQuoteAssetAddress(nextAsset.address);
+                setQuoteAssetDecimals(nextAsset.decimals);
+                setIsCustomOverride(true);
+              }}
+              className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-300"
+            >
+              {!getLoanAssetOptions(chainId, isSepolia).some(
+                (asset) => asset.symbol === quoteAssetSymbol
+              ) && <option value={quoteAssetSymbol}>{quoteAssetSymbol}</option>}
+              {getLoanAssetOptions(chainId, isSepolia)
+                .filter((asset) => asset.symbol !== assetSymbol)
+                .map((asset) => (
+                  <option key={asset.symbol} value={asset.symbol}>{asset.symbol}</option>
+                ))}
+            </select>
+          </label>
           <div className="mt-2 grid grid-cols-2 gap-2">
             <label className="text-[9px] text-slate-500">
               Loan size · {loanAssetPriceUsd ? assetSymbol : 'USD'}
@@ -742,7 +932,10 @@ export function ForkSimulator({
                 Sell pool (base to quote)
                 <input
                   value={sellPoolAddressInput}
-                  onChange={(event) => setSellPoolAddressInput(event.target.value)}
+                  onChange={(event) => {
+                    setSellPoolAddressInput(event.target.value);
+                    setManualSellPool(event.target.value.trim() !== '');
+                  }}
                   placeholder="Pool address (0x...)"
                   className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-[9px] text-slate-200"
                 />
@@ -751,11 +944,66 @@ export function ForkSimulator({
                 Buy pool (quote to base)
                 <input
                   value={buyPoolAddressInput}
-                  onChange={(event) => setBuyPoolAddressInput(event.target.value)}
+                  onChange={(event) => {
+                    setBuyPoolAddressInput(event.target.value);
+                    setManualBuyPool(event.target.value.trim() !== '');
+                  }}
                   placeholder="Pool address (0x...)"
                   className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-[9px] text-slate-200"
                 />
               </label>
+            </div>
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+              <label className="text-[8px] text-slate-500">
+                Sell Balancer poolId
+                <input
+                  value={sellPoolIdInput}
+                  onChange={(event) => {
+                    setSellPoolIdInput(event.target.value);
+                    setManualSellPoolId(event.target.value.trim() !== '');
+                  }}
+                  placeholder="Auto-resolved for Balancer"
+                  className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-[9px] text-slate-200"
+                />
+              </label>
+              <label className="text-[8px] text-slate-500">
+                Buy Balancer poolId
+                <input
+                  value={buyPoolIdInput}
+                  onChange={(event) => {
+                    setBuyPoolIdInput(event.target.value);
+                    setManualBuyPoolId(event.target.value.trim() !== '');
+                  }}
+                  placeholder="Auto-resolved for Balancer"
+                  className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-[9px] text-slate-200"
+                />
+              </label>
+            </div>
+            <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+              {[
+                ['Sell Curve i', sellCurveIInput, setSellCurveIInput],
+                ['Sell Curve j', sellCurveJInput, setSellCurveJInput],
+                ['Buy Curve i', buyCurveIInput, setBuyCurveIInput],
+                ['Buy Curve j', buyCurveJInput, setBuyCurveJInput],
+              ].map(([label, value, setValue]) => (
+                <label key={String(label)} className="text-[8px] text-slate-500">
+                  {String(label)}
+                  <input
+                    type="number"
+                    min={0}
+                    max={127}
+                    value={String(value)}
+                    onChange={(event) => (setValue as (next: string) => void)(event.target.value)}
+                    placeholder="Auto"
+                    className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 text-[9px] text-slate-200"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className={`mt-1 text-[8px] ${poolResolutionError ? 'text-red-300' : 'text-slate-500'}`}>
+              {poolResolutionLoading
+                ? 'Resolving and verifying both pools on-chain...'
+                : poolResolutionError ?? 'Pool addresses and DEX metadata are resolved for the selected pair.'}
             </div>
             <input
               value={buyCalldataOverride}

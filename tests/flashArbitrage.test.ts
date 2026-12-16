@@ -56,6 +56,7 @@ import {
   getDirectPoolDexType,
 } from '../src/lib/swapCalldata.ts';
 import { getBuilderTipBps } from '../src/lib/builderTips.ts';
+import { findIndexedDexPool, findIndexedDexPoolCandidates } from '../src/lib/poolResolution.ts';
 import {
   applySlippageFloor,
   quoteDexLegOnChain,
@@ -192,13 +193,15 @@ test('Contract ABI: canonical flash-loan callback selectors and authoritative ex
   assert.equal(ethers.id('getReserveData(address)').slice(0, 10), '0x35ea6a75');
 });
 
-test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer/Aerodrome hop layouts', () => {
+test('Packed route: round-trips V2/V3/Balancer/Aerodrome/Curve/Camelot layouts', () => {
   const asset = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
   const quoteAsset = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
   const v2Pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
   const v3Pool = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
   const balancerPool = '0x1234567890123456789012345678901234567890';
   const aerodromePool = '0x2222222222222222222222222222222222222222';
+  const curvePool = '0x3333333333333333333333333333333333333333';
+  const camelotPool = '0x4444444444444444444444444444444444444444';
   const poolId = `${balancerPool}${'12'.repeat(12)}`;
   const amount = ethers.parseEther('25');
   const minProfit = ethers.parseEther('0.05');
@@ -214,6 +217,15 @@ test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer/Ae
       tokenOut: asset,
     },
     { pool: aerodromePool, dexType: 3 as const, zeroForOne: false },
+    {
+      pool: curvePool,
+      dexType: 4 as const,
+      zeroForOne: true,
+      tokenIn: asset,
+      curveI: 0,
+      curveJ: 2,
+    },
+    { pool: camelotPool, dexType: 5 as const, zeroForOne: false },
   ];
   const packedRoute = encodePackedRoute({
     flags: 0,
@@ -221,7 +233,7 @@ test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer/Ae
     builderTipBps: 125,
     hops,
   });
-  assert.equal(ethers.getBytes(packedRoute).length, 36 + 22 + 22 + 94 + 22);
+  assert.equal(ethers.getBytes(packedRoute).length, 36 + 22 + 22 + 94 + 22 + 44 + 22);
   const validSingleHop = encodePackedRoute({
     flags: 0,
     minProfit,
@@ -266,6 +278,15 @@ test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer/Ae
         tokenOut: ethers.getAddress(asset),
       },
       { pool: ethers.getAddress(aerodromePool), dexType: 3, zeroForOne: false },
+      {
+        pool: ethers.getAddress(curvePool),
+        dexType: 4,
+        zeroForOne: true,
+        tokenIn: ethers.getAddress(asset),
+        curveI: 0,
+        curveJ: 2,
+      },
+      { pool: ethers.getAddress(camelotPool), dexType: 5, zeroForOne: false },
     ],
   });
 
@@ -278,7 +299,7 @@ test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer/Ae
         minProfit,
         hops: [{ pool: aerodromePool, dexType: 3, zeroForOne: false }],
       }),
-    /Aerodrome-first routes require an Aave V3 or Balancer V2 fallback lender/
+    /This first-hop DEX requires an Aave V3 or Balancer V2 fallback lender/
   );
 
   const calldata = encodeExecuteFlashArbitrage({
@@ -806,6 +827,82 @@ test('Quote Data & Pool Parsing: extracts Curve/Balancer compound pool IDs and s
     toDecimals: 6,
     priceRatio: 3200,
   });
+
+  test('Pool index matching resolves supported DEX versions for the selected token pair', () => {
+    const tokenA = '0x1111111111111111111111111111111111111111';
+    const tokenB = '0x2222222222222222222222222222222222222222';
+    const pools = [
+      {
+        chainId: 'base',
+        dexId: 'pancakeswap',
+        labels: ['v3'],
+        pairAddress: '0x3333333333333333333333333333333333333333',
+        baseToken: { address: tokenA },
+        quoteToken: { address: tokenB },
+        liquidity: { usd: 100 },
+      },
+      {
+        chainId: 'base',
+        dexId: 'pancakeswap',
+        labels: ['v2'],
+        pairAddress: '0x4444444444444444444444444444444444444444',
+        baseToken: { address: tokenA },
+        quoteToken: { address: tokenB },
+        liquidity: { usd: 1_000 },
+      },
+      {
+        chainId: 'ethereum',
+        dexId: 'sushiswap',
+        labels: ['v2'],
+        pairAddress: '0x5555555555555555555555555555555555555555',
+        baseToken: { address: tokenA },
+        quoteToken: { address: tokenB },
+        liquidity: { usd: 250 },
+      },
+      {
+        chainId: 'ethereum',
+        dexId: 'curve',
+        pairAddress: '0x6666666666666666666666666666666666666666',
+        baseToken: { address: tokenA },
+        quoteToken: { address: tokenB },
+        liquidity: { usd: 500 },
+      },
+      {
+        chainId: 'arbitrum',
+        dexId: 'camelot',
+        labels: ['v3'],
+        pairAddress: '0x7777777777777777777777777777777777777777',
+        baseToken: { address: tokenA },
+        quoteToken: { address: tokenB },
+        liquidity: { usd: 750 },
+      },
+    ];
+
+    assert.equal(
+      findIndexedDexPool(pools, 'base', 'PancakeSwap V3', tokenA, tokenB)?.pairAddress,
+      '0x3333333333333333333333333333333333333333'
+    );
+    assert.equal(
+      findIndexedDexPool(pools, 'ethereum', 'SushiSwap', tokenA, tokenB)?.pairAddress,
+      '0x5555555555555555555555555555555555555555'
+    );
+    assert.equal(
+      findIndexedDexPool(pools, 'ethereum', 'Curve', tokenA, tokenB)?.pairAddress,
+      '0x6666666666666666666666666666666666666666'
+    );
+    assert.equal(
+      findIndexedDexPool(pools, 'arbitrum', 'Camelot V3', tokenA, tokenB)?.pairAddress,
+      '0x7777777777777777777777777777777777777777'
+    );
+    assert.deepEqual(
+      findIndexedDexPoolCandidates(pools, 'base', 'PancakeSwap V3', tokenA, tokenB)
+        .map((pool) => pool.pairAddress),
+      ['0x3333333333333333333333333333333333333333']
+    );
+    assert.equal(findIndexedDexPool(pools, 'base', 'PancakeSwap V2', tokenA, tokenB)?.pairAddress,
+      '0x4444444444444444444444444444444444444444');
+    assert.equal(findIndexedDexPool(pools, 'base', 'PancakeSwap V3', tokenA, tokenA), null);
+  });
   assert.equal(usdcOut, 6_400_000_000n);
   assert.equal(applySlippageFloor(usdcOut, 25), 6_384_000_000n);
 
@@ -852,10 +949,10 @@ test('Swap Calldata: encodes direct pool hops instead of router calldata', () =>
     poolAddress: pool,
   });
   assert.equal(v3.ok, true);
-  assert.equal(v3.methodSignature, 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)');
+  assert.equal(v3.methodSignature, 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)');
 
   const decoded = ethers.AbiCoder.defaultAbiCoder().decode(
-    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)'],
+    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)'],
     v3.calldata
   )[0];
   assert.equal(decoded.pool, pool);
@@ -864,6 +961,8 @@ test('Swap Calldata: encodes direct pool hops instead of router calldata', () =>
   assert.equal(decoded.tokenOut, usdc);
   assert.equal(decoded.recipient, executor);
   assert.equal(decoded.amountOutMinimum, 3_150_000_000n);
+  assert.equal(decoded.curveI, 0n);
+  assert.equal(decoded.curveJ, 0n);
 
   const v2 = encodeDexLegSwapCalldata({
     chainId: 'arbitrum',
@@ -877,7 +976,7 @@ test('Swap Calldata: encodes direct pool hops instead of router calldata', () =>
   });
   assert.equal(v2.ok, true);
   const v2Decoded = ethers.AbiCoder.defaultAbiCoder().decode(
-    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)'],
+    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)'],
     v2.calldata
   )[0];
   assert.equal(v2Decoded.dexType, 0n);
@@ -894,13 +993,91 @@ test('Swap Calldata: encodes direct pool hops instead of router calldata', () =>
   });
   assert.equal(aerodrome.ok, true);
   const aerodromeDecoded = ethers.AbiCoder.defaultAbiCoder().decode(
-    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)'],
+    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)'],
     aerodrome.calldata
   )[0];
   assert.equal(aerodromeDecoded.dexType, 3n);
   assert.equal(getDirectPoolDexType('aerodrome_router'), 'aerodrome');
 
-  for (const routerKind of ['solidly_router', 'algebra_v3_router'] as const) {
+  const pancakeV3 = encodeDexLegSwapCalldata({
+    chainId: 'base',
+    routerKind: 'uniswap_v3_v1_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 1n,
+    poolAddress: pool,
+  });
+  assert.equal(pancakeV3.ok, true);
+  assert.equal(
+    ethers.AbiCoder.defaultAbiCoder().decode(
+      ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)'],
+      pancakeV3.calldata
+    )[0].dexType,
+    1n
+  );
+  const sushiV2 = encodeDexLegSwapCalldata({
+    chainId: 'ethereum',
+    routerKind: 'uniswap_v2_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 1n,
+    poolAddress: pool,
+  });
+  assert.equal(sushiV2.ok, true);
+  assert.equal(getDirectPoolDexType('uniswap_v2_router'), 'uniswap_v2');
+
+  const curve = encodeDexLegSwapCalldata({
+    chainId: 'ethereum',
+    routerKind: 'curve_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 1n,
+    poolAddress: '0x3333333333333333333333333333333333333333',
+    curveRouteParams: {
+      poolAddress: '0x3333333333333333333333333333333333333333',
+      i: 0,
+      j: 2,
+      swapType: 1,
+      poolType: 2,
+      nCoins: 3,
+    },
+  });
+  assert.equal(curve.ok, true);
+  const curveDecoded = ethers.AbiCoder.defaultAbiCoder().decode(
+    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)'],
+    curve.calldata
+  )[0];
+  assert.equal(curveDecoded.dexType, 4n);
+  assert.equal(curveDecoded.curveI, 0n);
+  assert.equal(curveDecoded.curveJ, 2n);
+
+  const camelot = encodeDexLegSwapCalldata({
+    chainId: 'arbitrum',
+    routerKind: 'algebra_v3_router',
+    tokenIn: weth,
+    tokenOut: usdc,
+    recipient: executor,
+    amountInRaw: ethers.parseEther('1'),
+    minAmountOutRaw: 1n,
+    poolAddress: pool,
+  });
+  assert.equal(camelot.ok, true);
+  assert.equal(getDirectPoolDexType('algebra_v3_router'), 'camelot_v3');
+  assert.equal(
+    ethers.AbiCoder.defaultAbiCoder().decode(
+      ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)'],
+      camelot.calldata
+    )[0].dexType,
+    5n
+  );
+
+  for (const routerKind of ['solidly_router'] as const) {
     const unsupported = encodeDexLegSwapCalldata({
       chainId: 'arbitrum',
       routerKind,
@@ -1389,7 +1566,7 @@ test('DEX Labels, Curve & Balancer Quoting/Calldata, and Patch Offsets: verifies
     poolAddress: '0xBA12222222228d8Ba445958a75a0704d566BF2C8',
   });
   assert.equal(balEncoded.ok, true);
-  assert.equal(balEncoded.methodSignature, 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)');
+  assert.equal(balEncoded.methodSignature, 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)');
 
   // CurveRouterNG quoting + exchange calldata + offset 1156 patching
   const curvePool = '0xD51a44d3FaE010294C616388b506AcdA1bfAAE46';
@@ -1435,7 +1612,7 @@ test('DEX Labels, Curve & Balancer Quoting/Calldata, and Patch Offsets: verifies
     curveRouteParams: curveQuote.curveRouteParams,
     poolAddress: curvePool,
   });
-  assert.equal(curveEncoded.ok, false);
+  assert.equal(curveEncoded.ok, true);
 
   // Per-chain Simulation vs Live Executor Address Books
   const simEth = createSimulatedExecutorAddress({ chainId: 'ethereum' });

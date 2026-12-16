@@ -34,17 +34,20 @@ export interface EncodeFlashArbitrageParams {
 
 export interface EncodeDirectPoolHop {
   pool: string;
-  dexType: 0 | 1 | 2 | 3;
+  dexType: 0 | 1 | 2 | 3 | 4 | 5;
   zeroForOne: boolean;
   poolId?: string;
   tokenIn?: string;
   tokenOut?: string;
+  curveI?: number;
+  curveJ?: number;
 }
 
 /**
  * Packs flags:uint8, minProfit:uint256, builderTipBps:uint16, hopCount:uint8, then
- * 22-byte hops (dexType:uint8, direction:uint8, pool:address). Balancer hops append
- * poolId:bytes32, tokenIn:address, and tokenOut:address. Aerodrome uses the standard 22-byte layout.
+ * 22-byte hops (dexType:uint8, direction:uint8, pool:address). Balancer appends
+ * poolId:bytes32 | tokenIn:address | tokenOut:address; Curve appends i:uint8 | j:uint8 |
+ * tokenIn:address. Aerodrome, V3 forks, and Camelot V3 use the standard layout.
  */
 export function encodePackedRoute(params: Pick<
   EncodeFlashArbitrageParams,
@@ -76,7 +79,7 @@ export function encodePackedRoute(params: Pick<
     if (!ethers.isAddress(hop.pool) || ethers.getAddress(hop.pool) === ethers.ZeroAddress) {
       throw new Error(`Hop #${index + 1}: invalid or zero pool address.`);
     }
-    if (hop.dexType !== 0 && hop.dexType !== 1 && hop.dexType !== 2 && hop.dexType !== 3) {
+    if (hop.dexType < 0 || hop.dexType > 5) {
       throw new Error(`Hop #${index + 1}: unsupported DEX type.`);
     }
 
@@ -113,6 +116,27 @@ export function encodePackedRoute(params: Pick<
           [poolId, ethers.getAddress(tokenIn), ethers.getAddress(tokenOut)]
         )
       );
+    } else if (hop.dexType === 4) {
+      if (
+        !Number.isInteger(hop.curveI) ||
+        !Number.isInteger(hop.curveJ) ||
+        hop.curveI! < 0 ||
+        hop.curveI! > 127 ||
+        hop.curveJ! < 0 ||
+        hop.curveJ! > 127 ||
+        hop.curveI === hop.curveJ ||
+        !hop.tokenIn ||
+        !ethers.isAddress(hop.tokenIn) ||
+        ethers.getAddress(hop.tokenIn) === ethers.ZeroAddress
+      ) {
+        throw new Error(`Hop #${index + 1}: Curve hop requires valid i, j, and tokenIn metadata.`);
+      }
+      packedParts.push(
+        ethers.solidityPacked(
+          ['uint8', 'uint8', 'address'],
+          [hop.curveI, hop.curveJ, ethers.getAddress(hop.tokenIn)]
+        )
+      );
     }
   }
   return ethers.concat(packedParts);
@@ -123,12 +147,14 @@ export interface DecodedPackedRoute {
   minProfit: bigint;
   builderTipBps: number;
   hops: Array<{
-    dexType: 0 | 1 | 2 | 3;
+    dexType: 0 | 1 | 2 | 3 | 4 | 5;
     zeroForOne: boolean;
     pool: string;
     poolId?: string;
     tokenIn?: string;
     tokenOut?: string;
+    curveI?: number;
+    curveJ?: number;
   }>;
 }
 
@@ -152,11 +178,11 @@ export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
     if (cursor + 22 > bytes.length) throw new Error(`Packed route hop #${i + 1} is truncated.`);
     const dexType = bytes[cursor]!;
     const direction = bytes[cursor + 1]!;
-    if (dexType > 3 || direction > 1) throw new Error(`Packed route hop #${i + 1} is invalid.`);
+    if (dexType > 5 || direction > 1) throw new Error(`Packed route hop #${i + 1} is invalid.`);
     const pool = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 2, cursor + 22)));
     if (pool === ethers.ZeroAddress) throw new Error(`Packed route hop #${i + 1} has a zero pool.`);
     const hop = {
-      dexType: dexType as 0 | 1 | 2,
+      dexType: dexType as 0 | 1 | 2 | 3 | 4 | 5,
       zeroForOne: direction === 1,
       pool,
     };
@@ -179,6 +205,18 @@ export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
       }
       Object.assign(hop, { poolId, tokenIn, tokenOut });
       cursor += 72;
+    } else if (hop.dexType === 4) {
+      if (cursor + 22 > bytes.length) {
+        throw new Error(`Packed Curve hop #${i + 1} is truncated.`);
+      }
+      const curveI = bytes[cursor]!;
+      const curveJ = bytes[cursor + 1]!;
+      const tokenIn = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 2, cursor + 22)));
+      if (curveI > 127 || curveJ > 127 || curveI === curveJ || tokenIn === ethers.ZeroAddress) {
+        throw new Error(`Packed Curve hop #${i + 1} contains invalid pool data.`);
+      }
+      Object.assign(hop, { curveI, curveJ, tokenIn });
+      cursor += 22;
     }
     hops.push(hop);
   }
@@ -200,9 +238,9 @@ function validateFlashCall(
   if (params.amount <= 0n) throw new Error(`${prefix}flash borrow amount must be greater than 0.`);
   if (
     params.lender === 'uniswap_v3' &&
-    (params.hops[0]?.dexType === 2 || params.hops[0]?.dexType === 3)
+    (params.hops[0]?.dexType !== 0 && params.hops[0]?.dexType !== 1)
   ) {
-    throw new Error(`${prefix}Balancer- or Aerodrome-first routes require an Aave V3 or Balancer V2 fallback lender.`);
+    throw new Error(`${prefix}This first-hop DEX requires an Aave V3 or Balancer V2 fallback lender.`);
   }
   return {
     lender: params.lender,

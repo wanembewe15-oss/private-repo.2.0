@@ -86,6 +86,23 @@ interface IAerodromePool {
     function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes calldata data) external;
 }
 
+interface ICurvePool {
+    function coins(int128 index) external view returns (address);
+    function exchange(int128 i, int128 j, uint256 dx, uint256 minDy) external returns (uint256);
+}
+
+interface IAlgebraPool {
+    function token0() external view returns (address);
+    function token1() external view returns (address);
+    function swap(
+        address recipient,
+        bool zeroForOne,
+        int256 amountSpecified,
+        uint160 limitSqrtPrice,
+        bytes calldata data
+    ) external returns (int256 amount0, int256 amount1);
+}
+
 /**
  * @title FlashArbitrageExecutor
  * @notice Atomic multi-lender arbitrage receiver supporting Uniswap V2/V3 flash swaps,
@@ -114,6 +131,7 @@ contract FlashArbitrageExecutor {
     error InvalidSwapDelta();
     error NativeBuilderTipUnavailable(address asset);
     error BuilderTipPaymentFailed(address coinbase, uint256 amount);
+    error CurveExchangeFailed(address pool, bytes reason);
 
     enum LenderType {
         AaveV3,
@@ -126,7 +144,9 @@ contract FlashArbitrageExecutor {
         UniswapV2,
         UniswapV3,
         Balancer,
-        Aerodrome
+        Aerodrome,
+        Curve,
+        CamelotV3
     }
 
     struct Hop {
@@ -136,6 +156,8 @@ contract FlashArbitrageExecutor {
         address tokenIn;
         address tokenOut;
         bytes32 poolId;
+        uint8 curveI;
+        uint8 curveJ;
     }
 
     struct PackedRoute {
@@ -235,7 +257,8 @@ contract FlashArbitrageExecutor {
 
     function _decodePackedRoute(bytes calldata packedRoute) internal view returns (PackedRoute memory route) {
         // Header: flags[1] | minProfit[32] | builderTipBps[2] | hopCount[1].
-        // Balancer hops append poolId[32] | tokenIn[20] | tokenOut[20] after the common 22-byte prefix.
+        // Balancer appends poolId[32] | tokenIn[20] | tokenOut[20].
+        // Curve appends i[1] | j[1] | tokenIn[20] after the common 22-byte prefix.
         uint256 packedLength = packedRoute.length;
         if (packedLength < 36) revert InvalidArbParams();
 
@@ -273,7 +296,7 @@ contract FlashArbitrageExecutor {
                 direction := byte(1, header)
                 poolAddress := shr(96, calldataload(add(start, 2)))
             }
-            if (dexType > uint8(DexType.Aerodrome) || direction > 1 || poolAddress == address(0)) {
+            if (dexType > uint8(DexType.CamelotV3) || direction > 1 || poolAddress == address(0)) {
                 revert InvalidArbParams();
             }
 
@@ -307,6 +330,29 @@ contract FlashArbitrageExecutor {
                 hop.tokenIn = tokenIn;
                 hop.tokenOut = tokenOut;
                 cursor += 94;
+            } else if (hop.dexType == DexType.Curve) {
+                if (cursor + 44 > packedLength) revert InvalidArbParams();
+                uint8 curveI;
+                uint8 curveJ;
+                address tokenIn;
+                assembly {
+                    let start := add(packedRoute.offset, cursor)
+                    let metadata := calldataload(add(start, 22))
+                    curveI := byte(0, metadata)
+                    curveJ := byte(1, metadata)
+                    tokenIn := shr(96, calldataload(add(start, 24)))
+                }
+                if (curveI == curveJ || tokenIn == address(0)) revert InvalidArbParams();
+                address curveTokenIn = _curveCoin(poolAddress, curveI);
+                address curveTokenOut = _curveCoin(poolAddress, curveJ);
+                if (curveTokenIn != tokenIn || curveTokenOut == address(0) || curveTokenOut == tokenIn) {
+                    revert InvalidPoolAsset(poolAddress, tokenIn);
+                }
+                hop.tokenIn = tokenIn;
+                hop.tokenOut = curveTokenOut;
+                hop.curveI = curveI;
+                hop.curveJ = curveJ;
+                cursor += 44;
             } else {
                 address token0;
                 address token1;
@@ -316,6 +362,9 @@ contract FlashArbitrageExecutor {
                 } else if (hop.dexType == DexType.Aerodrome) {
                     token0 = IAerodromePool(poolAddress).token0();
                     token1 = IAerodromePool(poolAddress).token1();
+                } else if (hop.dexType == DexType.CamelotV3) {
+                    token0 = IAlgebraPool(poolAddress).token0();
+                    token1 = IAlgebraPool(poolAddress).token1();
                 } else {
                     token0 = IUniswapV3DirectPool(poolAddress).token0();
                     token1 = IUniswapV3DirectPool(poolAddress).token1();
@@ -723,6 +772,10 @@ contract FlashArbitrageExecutor {
                 amountIn = _executeBalancerHop(hop, amountIn, recipient);
             } else if (hop.dexType == DexType.Aerodrome) {
                 amountIn = _executeAerodromeHop(hop, inputToken, amountIn, recipient);
+            } else if (hop.dexType == DexType.Curve) {
+                amountIn = _executeCurveHop(hop, amountIn, recipient);
+            } else if (hop.dexType == DexType.CamelotV3) {
+                amountIn = _executeCamelotV3Hop(hop, inputToken, amountIn, recipient);
             } else {
                 revert InvalidArbParams();
             }
@@ -851,6 +904,88 @@ contract FlashArbitrageExecutor {
         amountOut = balanceAfter > balanceBefore ? balanceAfter - balanceBefore : 0;
     }
 
+    function _executeCamelotV3Hop(
+        Hop memory hop,
+        address inputToken,
+        uint256 amountIn,
+        address recipient
+    ) internal returns (uint256 amountOut) {
+        IAlgebraPool pool = IAlgebraPool(hop.pool);
+        address token0 = pool.token0();
+        address token1 = pool.token1();
+        bool isZeroForOne = inputToken == token0;
+        if (
+            (inputToken != token0 && inputToken != token1) ||
+            isZeroForOne != hop.zeroForOne ||
+            amountIn > uint256(type(int256).max)
+        ) {
+            revert InvalidArbParams();
+        }
+
+        uint256 balanceBefore = IERC20Minimal(hop.tokenOut).balanceOf(recipient);
+        address activePool = hop.pool;
+        bytes32 activeHash;
+        assembly {
+            activeHash := tload(ACTIVE_FLASH_HASH_SLOT)
+        }
+        if (activeHash == bytes32(0)) revert InactiveFlashLoan();
+        assembly {
+            tstore(ACTIVE_HOP_POOL_SLOT, activePool)
+            tstore(ACTIVE_V3_FLASH_SWAP_SLOT, 0)
+        }
+        pool.swap(
+            recipient,
+            isZeroForOne,
+            int256(amountIn),
+            isZeroForOne ? 4295128740 : 1461446703485210103287273052203988822378723970341,
+            abi.encode(activeHash)
+        );
+        assembly {
+            tstore(ACTIVE_HOP_POOL_SLOT, 0)
+            tstore(ACTIVE_V3_FLASH_SWAP_SLOT, 0)
+        }
+        uint256 balanceAfter = IERC20Minimal(hop.tokenOut).balanceOf(recipient);
+        amountOut = balanceAfter > balanceBefore ? balanceAfter - balanceBefore : 0;
+    }
+
+    function _executeCurveHop(
+        Hop memory hop,
+        uint256 amountIn,
+        address recipient
+    ) internal returns (uint256 amountOut) {
+        uint256 balanceBefore = IERC20Minimal(hop.tokenOut).balanceOf(recipient);
+        _safeApprove(hop.tokenIn, hop.pool, amountIn);
+        (bool success, bytes memory reason) = hop.pool.call(
+            abi.encodeWithSelector(
+                ICurvePool.exchange.selector,
+                int128(uint128(hop.curveI)),
+                int128(uint128(hop.curveJ)),
+                amountIn,
+                0
+            )
+        );
+        _safeClearAllowance(hop.tokenIn, hop.pool);
+        if (!success) revert CurveExchangeFailed(hop.pool, reason);
+        uint256 balanceAfter = IERC20Minimal(hop.tokenOut).balanceOf(recipient);
+        if (balanceAfter <= balanceBefore) revert InvalidSwapDelta();
+        amountOut = balanceAfter - balanceBefore;
+    }
+
+    function _curveCoin(address pool, uint8 index) internal view returns (address coin) {
+        (bool success, bytes memory result) = pool.staticcall(
+            abi.encodeWithSignature("coins(int128)", int128(uint128(index)))
+        );
+        if (!success || result.length < 32) {
+            (success, result) = pool.staticcall(
+                abi.encodeWithSignature("coins(uint256)", uint256(index))
+            );
+        }
+        if (!success || result.length < 32) revert InvalidPoolAsset(pool, address(0));
+        assembly {
+            coin := mload(add(result, 32))
+        }
+    }
+
     function _executeAerodromeHop(
         Hop memory hop,
         address inputToken,
@@ -924,6 +1059,23 @@ contract FlashArbitrageExecutor {
         int256 amount1Delta,
         bytes calldata data
     ) external {
+        _handleV3StyleSwapCallback(amount0Delta, amount1Delta, data, false);
+    }
+
+    function algebraSwapCallback(
+        int256 amount0Delta,
+        int256 amount1Delta,
+        bytes calldata data
+    ) external {
+        _handleV3StyleSwapCallback(amount0Delta, amount1Delta, data, true);
+    }
+
+    function _handleV3StyleSwapCallback(
+        int256 amount0Delta,
+        int256 amount1Delta,
+        bytes calldata data,
+        bool isAlgebra
+    ) internal {
         address activePool;
         bytes32 activeHash;
         uint256 isFlashSwap;
@@ -983,7 +1135,17 @@ contract FlashArbitrageExecutor {
             callbackHash := calldataload(data.offset)
         }
         if (callbackHash != activeHash) revert InactiveFlashLoan();
-        if (amount0Delta > 0 && amount1Delta <= 0) {
+        if (isAlgebra) {
+            if (amount0Delta > 0 && amount1Delta <= 0) {
+                IAlgebraPool pool = IAlgebraPool(msg.sender);
+                _safeTransfer(pool.token0(), msg.sender, uint256(amount0Delta));
+            } else if (amount1Delta > 0 && amount0Delta <= 0) {
+                IAlgebraPool pool = IAlgebraPool(msg.sender);
+                _safeTransfer(pool.token1(), msg.sender, uint256(amount1Delta));
+            } else {
+                revert InvalidSwapDelta();
+            }
+        } else if (amount0Delta > 0 && amount1Delta <= 0) {
             IUniswapV3DirectPool pool = IUniswapV3DirectPool(msg.sender);
             _safeTransfer(pool.token0(), msg.sender, uint256(amount0Delta));
         } else if (amount1Delta > 0 && amount0Delta <= 0) {

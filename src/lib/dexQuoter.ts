@@ -181,6 +181,35 @@ async function resolveCurveCoins(
   return { coins, isUintCoins };
 }
 
+export async function resolveCurveRouteParams(
+  poolAddress: string,
+  tokenIn: string,
+  tokenOut: string,
+  ethCall: EthCallFn
+): Promise<CurveRouteParams | null> {
+  if (
+    !ethers.isAddress(poolAddress) ||
+    !ethers.isAddress(tokenIn) ||
+    !ethers.isAddress(tokenOut) ||
+    ethers.getAddress(tokenIn) === ethers.getAddress(tokenOut)
+  ) {
+    return null;
+  }
+  const cleanPool = ethers.getAddress(poolAddress);
+  const { coins, isUintCoins } = await resolveCurveCoins(cleanPool, ethCall);
+  const i = coins.findIndex((coin) => coin.toLowerCase() === tokenIn.toLowerCase());
+  const j = coins.findIndex((coin) => coin.toLowerCase() === tokenOut.toLowerCase());
+  if (i < 0 || j < 0 || i === j || i > 127 || j > 127) return null;
+  return {
+    poolAddress: cleanPool,
+    i,
+    j,
+    swapType: 1,
+    poolType: isUintCoins ? 2 : 1,
+    nCoins: coins.length,
+  };
+}
+
 export async function quoteDexLegOnChain(params: {
   chainId: ChainKey;
   dexName: string;

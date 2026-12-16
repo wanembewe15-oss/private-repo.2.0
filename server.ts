@@ -83,8 +83,13 @@ import {
   extractBalancerPoolId,
   applySlippageFloor,
   quoteDexLegOnChain,
+  resolveCurveRouteParams,
   scaleTokenUnitsAcrossDecimals,
 } from './src/lib/dexQuoter.ts';
+import {
+  findIndexedDexPoolCandidates,
+  type IndexedDexPool,
+} from './src/lib/poolResolution.ts';
 import { encodeDexLegSwapCalldata, getDirectPoolDexType } from './src/lib/swapCalldata.ts';
 import {
   EXECUTOR_CHAIN_KEYS,
@@ -248,12 +253,14 @@ const UNI3_FACTORY = '0x1F98431c8aD98523631AE4a59f267346ea31F984';
 const BALANCER_VAULT = '0xBA12222222228d8Ba445958a75a0704d566BF2C8';
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
 
-function directHopDexType(routerKind: RouterResolution['kind']): 0 | 1 | 2 | 3 | null {
+function directHopDexType(routerKind: RouterResolution['kind']): 0 | 1 | 2 | 3 | 4 | 5 | null {
   const dexType = getDirectPoolDexType(routerKind);
   if (dexType === 'uniswap_v2') return 0;
   if (dexType === 'uniswap_v3') return 1;
   if (dexType === 'balancer') return 2;
   if (dexType === 'aerodrome') return 3;
+  if (dexType === 'curve') return 4;
+  if (dexType === 'camelot_v3') return 5;
   return null;
 }
 
@@ -265,7 +272,11 @@ function buildDirectPoolHops(
   buyRouter: RouterResolution,
   sellRouter: RouterResolution,
   buyRawPairAddress?: string | null,
-  sellRawPairAddress?: string | null
+  sellRawPairAddress?: string | null,
+  metadata: Pick<
+    ForkSimulationRequest,
+    'buyPoolId' | 'sellPoolId' | 'buyCurveI' | 'buyCurveJ' | 'sellCurveI' | 'sellCurveJ'
+  > = {}
 ): EncodeDirectPoolHop[] {
   const hops: EncodeDirectPoolHop[] = [];
   if (
@@ -278,7 +289,9 @@ function buildDirectPoolHops(
     const dexType = directHopDexType(sellRouter.kind);
     if (dexType !== null) {
       const poolId =
-        dexType === 2 ? extractBalancerPoolId(sellRawPairAddress) ?? ethers.ZeroHash : ethers.ZeroHash;
+        dexType === 2
+          ? metadata.sellPoolId ?? extractBalancerPoolId(sellRawPairAddress) ?? ethers.ZeroHash
+          : ethers.ZeroHash;
       hops.push({
         pool: sellPoolAddress,
         dexType,
@@ -286,6 +299,12 @@ function buildDirectPoolHops(
         tokenIn: asset,
         tokenOut: quoteAsset,
         ...(dexType === 2 ? { poolId } : {}),
+        ...(dexType === 4
+          ? {
+              curveI: metadata.sellCurveI,
+              curveJ: metadata.sellCurveJ,
+            }
+          : {}),
       });
     }
   }
@@ -293,7 +312,9 @@ function buildDirectPoolHops(
     const dexType = directHopDexType(buyRouter.kind);
     if (dexType !== null) {
       const poolId =
-        dexType === 2 ? extractBalancerPoolId(buyRawPairAddress) ?? ethers.ZeroHash : ethers.ZeroHash;
+        dexType === 2
+          ? metadata.buyPoolId ?? extractBalancerPoolId(buyRawPairAddress) ?? ethers.ZeroHash
+          : ethers.ZeroHash;
       hops.push({
         pool: buyPoolAddress,
         dexType,
@@ -301,6 +322,12 @@ function buildDirectPoolHops(
         tokenIn: quoteAsset,
         tokenOut: asset,
         ...(dexType === 2 ? { poolId } : {}),
+        ...(dexType === 4
+          ? {
+              curveI: metadata.buyCurveI,
+              curveJ: metadata.buyCurveJ,
+            }
+          : {}),
       });
     }
   }
@@ -1890,6 +1917,12 @@ async function quoteAndEncodeArbitrageLegs(params: {
   sellRawPairAddress?: string;
   buyPoolFeePpm?: number;
   sellPoolFeePpm?: number;
+  buyPoolId?: string | null;
+  sellPoolId?: string | null;
+  buyCurveI?: number;
+  buyCurveJ?: number;
+  sellCurveI?: number;
+  sellCurveJ?: number;
   manualBuyCalldata?: unknown;
   manualSellCalldata?: unknown;
   nativePrices: Record<string, number>;
@@ -1987,6 +2020,30 @@ async function quoteAndEncodeArbitrageLegs(params: {
       priceRatio: spotLeg2Ratio,
     });
   const minBaseBackRaw = applySlippageFloor(expectedBaseBackRaw, params.slippageBps);
+  const sellCurveRouteParams =
+    onChainLeg1Quote?.curveRouteParams ??
+    (params.sellPoolAddress && params.sellCurveI !== undefined && params.sellCurveJ !== undefined
+      ? {
+          poolAddress: params.sellPoolAddress,
+          i: params.sellCurveI,
+          j: params.sellCurveJ,
+          swapType: 1,
+          poolType: 2,
+          nCoins: Math.max(params.sellCurveI, params.sellCurveJ) + 1,
+        }
+      : null);
+  const buyCurveRouteParams =
+    onChainLeg2Quote?.curveRouteParams ??
+    (params.buyPoolAddress && params.buyCurveI !== undefined && params.buyCurveJ !== undefined
+      ? {
+          poolAddress: params.buyPoolAddress,
+          i: params.buyCurveI,
+          j: params.buyCurveJ,
+          swapType: 1,
+          poolType: 2,
+          nCoins: Math.max(params.buyCurveI, params.buyCurveJ) + 1,
+        }
+      : null);
 
   let buyCalldata = cleanManualBuy;
   let sellCalldata = cleanManualSell;
@@ -2010,8 +2067,8 @@ async function quoteAndEncodeArbitrageLegs(params: {
       feePpm: onChainLeg1Quote?.feePpm ?? params.sellPoolFeePpm ?? 500,
       stable: onChainLeg1Quote?.stable ?? false,
       factoryAddress: onChainLeg1Quote?.factoryAddress ?? null,
-      balancerPoolId: onChainLeg1Quote?.balancerPoolId ?? null,
-      curveRouteParams: onChainLeg1Quote?.curveRouteParams ?? null,
+      balancerPoolId: onChainLeg1Quote?.balancerPoolId ?? params.sellPoolId ?? null,
+      curveRouteParams: sellCurveRouteParams,
     });
     if (encLeg1.ok) {
       buyCalldata = encLeg1.calldata;
@@ -2033,8 +2090,8 @@ async function quoteAndEncodeArbitrageLegs(params: {
       feePpm: onChainLeg2Quote?.feePpm ?? params.buyPoolFeePpm ?? 500,
       stable: onChainLeg2Quote?.stable ?? false,
       factoryAddress: onChainLeg2Quote?.factoryAddress ?? null,
-      balancerPoolId: onChainLeg2Quote?.balancerPoolId ?? null,
-      curveRouteParams: onChainLeg2Quote?.curveRouteParams ?? null,
+      balancerPoolId: onChainLeg2Quote?.balancerPoolId ?? params.buyPoolId ?? null,
+      curveRouteParams: buyCurveRouteParams,
     });
     if (encLeg2.ok) {
       sellCalldata = encLeg2.calldata;
@@ -2073,6 +2130,18 @@ async function quoteAndEncodeArbitrageLegs(params: {
       onChainQuoteVerified,
       buyPoolAddress: params.buyPoolAddress,
       sellPoolAddress: params.sellPoolAddress,
+      buyPoolId:
+        onChainLeg2Quote?.balancerPoolId ??
+        params.buyPoolId ??
+        extractBalancerPoolId(params.buyRawPairAddress),
+      sellPoolId:
+        onChainLeg1Quote?.balancerPoolId ??
+        params.sellPoolId ??
+        extractBalancerPoolId(params.sellRawPairAddress),
+      buyCurveI: buyCurveRouteParams?.i ?? null,
+      buyCurveJ: buyCurveRouteParams?.j ?? null,
+      sellCurveI: sellCurveRouteParams?.i ?? null,
+      sellCurveJ: sellCurveRouteParams?.j ?? null,
       buyFeePpm: onChainLeg2Quote?.feePpm ?? null,
       sellFeePpm: onChainLeg1Quote?.feePpm ?? null,
       expectedQuoteOut: ethers.formatUnits(expectedQuoteOutRaw, params.quoteDecimals),
@@ -3536,9 +3605,11 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
 
     const buyDexName = body.buyDex || 'Uniswap V3';
     const sellDexName = body.sellDex || 'SushiSwap';
-    const aerodromeFirstHop =
+    const nonFlashSwapFirstHop =
       Boolean(extractPoolAddress(body.sellPairAddress)) &&
-      directHopDexType(resolveConfiguredDexRouter(body.chainId, sellDexName).kind) === 3;
+      ![0, 1].includes(
+        directHopDexType(resolveConfiguredDexRouter(body.chainId, sellDexName).kind) ?? -1
+      );
     const buyFeeBps = getDexFeeBps(buyDexName);
     const sellFeeBps = getDexFeeBps(sellDexName);
     const dexFeeUsd = (borrowUsd * (buyFeeBps + sellFeeBps)) / 10_000;
@@ -3570,13 +3641,13 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
           ? verifiedBalancerDepthUsd
           : verifiedBalancerDepthUsd,
       aaveConfigured: cfg.aavePoolAddress !== ZERO_ADDR,
-      uniswapV3Configured: !aerodromeFirstHop && cfg.uniswapV3Factory !== ZERO_ADDR,
+      uniswapV3Configured: !nonFlashSwapFirstHop && cfg.uniswapV3Factory !== ZERO_ADDR,
     });
     const requestedFlashLoanProvider: FlashLoanProviderKey = explicitProviderSelected
       ? (requestedFlashLoanProviderRaw as FlashLoanProviderKey)
       : balancerRouting.provider;
     const flashLoanProvider: FlashLoanProviderKey =
-      aerodromeFirstHop && requestedFlashLoanProvider === 'uniswap_v3'
+      nonFlashSwapFirstHop && requestedFlashLoanProvider === 'uniswap_v3'
         ? balancerRouting.provider
         : requestedFlashLoanProvider;
     const flashLoanFeeUsd = (borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 10_000;
@@ -3704,6 +3775,12 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       sellRawPairAddress: body.sellPairAddress,
       buyPoolFeePpm: body.buyPoolFeePpm,
       sellPoolFeePpm: body.sellPoolFeePpm,
+      buyPoolId: body.buyPoolId,
+      sellPoolId: body.sellPoolId,
+      buyCurveI: body.buyCurveI,
+      buyCurveJ: body.buyCurveJ,
+      sellCurveI: body.sellCurveI,
+      sellCurveJ: body.sellCurveJ,
       manualBuyCalldata: body.buyCalldata,
       manualSellCalldata: body.sellCalldata,
       nativePrices,
@@ -3732,7 +3809,8 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       buyRouter,
       sellRouter,
       body.buyPairAddress,
-      body.sellPairAddress
+      body.sellPairAddress,
+      body
     );
     const firstHop = directPoolHops[0];
     const hasDirectFlashSwap = Boolean(
@@ -4093,15 +4171,15 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS
         ? body.flashLoanProvider
         : 'balancer_v2';
-    const batchHasAerodromeFirstHop = body.items.some(
+    const batchHasNonFlashSwapFirstHop = body.items.some(
       (item) =>
         Boolean(extractPoolAddress(item.sellPairAddress)) &&
-        directHopDexType(
+        ![0, 1].includes(directHopDexType(
           resolveConfiguredDexRouter(chainId, item.sellDex || 'SushiSwap').kind
-        ) === 3
+        ) ?? -1)
     );
     const flashLoanProvider: FlashLoanProviderKey =
-      batchHasAerodromeFirstHop && requestedBatchFlashLoanProvider === 'uniswap_v3'
+      batchHasNonFlashSwapFirstHop && requestedBatchFlashLoanProvider === 'uniswap_v3'
         ? cfg.balancerVaultAddress !== ZERO_ADDR
           ? 'balancer_v2'
           : cfg.aavePoolAddress !== ZERO_ADDR
@@ -4329,6 +4407,12 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         sellRawPairAddress: rawItem.sellPairAddress,
         buyPoolFeePpm: rawItem.buyPoolFeePpm,
         sellPoolFeePpm: rawItem.sellPoolFeePpm,
+        buyPoolId: rawItem.buyPoolId,
+        sellPoolId: rawItem.sellPoolId,
+        buyCurveI: rawItem.buyCurveI,
+        buyCurveJ: rawItem.buyCurveJ,
+        sellCurveI: rawItem.sellCurveI,
+        sellCurveJ: rawItem.sellCurveJ,
         nativePrices,
       });
 
@@ -4344,7 +4428,8 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         buyRouter,
         sellRouter,
         rawItem.buyPairAddress,
-        rawItem.sellPairAddress
+        rawItem.sellPairAddress,
+        rawItem
       );
       const firstHop = directPoolHops[0];
       const hasDirectFlashSwap = Boolean(
@@ -4354,13 +4439,16 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         (firstHop.dexType === 0 || firstHop.dexType === 1)
       );
       const lenderValid = lenderConfiguredValid || hasDirectFlashSwap;
-      const incompatibleAerodromeFlashLender =
-        flashLoanProvider === 'uniswap_v3' && firstHop?.dexType === 3;
+      const incompatibleFlashSwapLender =
+        flashLoanProvider === 'uniswap_v3' &&
+        firstHop !== undefined &&
+        firstHop.dexType !== 0 &&
+        firstHop.dexType !== 1;
 
       let itemEncoded = false;
       let itemError: string | null = null;
       if (
-        !incompatibleAerodromeFlashLender &&
+        !incompatibleFlashSwapLender &&
         directPoolHops.length >= 2 &&
         lenderValid &&
         routersValid &&
@@ -4386,8 +4474,8 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         });
         itemEncoded = true;
       } else {
-        itemError = incompatibleAerodromeFlashLender
-          ? 'Aerodrome-first routes require an Aave V3 or Balancer V2 fallback lender.'
+        itemError = incompatibleFlashSwapLender
+          ? 'This first-hop DEX requires an Aave V3 or Balancer V2 fallback lender.'
           : !lenderValid
             ? `${flashLoanProvider} unavailable on ${cfg.name}`
             : `${!buyRouter.verified ? buyRouter.reason : ''} ${!sellRouter.verified ? sellRouter.reason : ''}`.trim();
@@ -5500,6 +5588,256 @@ async function runPinnedEthCall(
   }
 }
 
+interface ResolvedForkPool {
+  poolAddress: string;
+  poolId: string | null;
+  curveI: number | null;
+  curveJ: number | null;
+}
+
+interface PoolIndexCacheEntry {
+  expiresAt: number;
+  pools: IndexedDexPool[];
+}
+
+const dexScreenerPoolCache = new Map<string, PoolIndexCacheEntry>();
+const dexPoolTokenIface = new ethers.Interface([
+  'function token0() view returns (address)',
+  'function token1() view returns (address)',
+]);
+const dexPoolMethodIface = new ethers.Interface([
+  'function getReserves() view returns (uint112,uint112,uint32)',
+  'function fee() view returns (uint24)',
+  'function globalState() view returns (uint160,int24,uint16,uint16,uint16,uint8,bool)',
+  'function getPoolId() view returns (bytes32)',
+]);
+const balancerPoolTokensIface = new ethers.Interface([
+  'function getPoolTokens(bytes32 poolId) view returns (address[] tokens,uint256[] balances,uint256 lastChangeBlock)',
+]);
+const aerodromeGetAmountOutIface = new ethers.Interface([
+  'function getAmountOut(uint256 amountIn,address tokenIn) view returns (uint256)',
+]);
+
+async function getDexScreenerPools(tokenAddress: string, chainId: ChainKey): Promise<IndexedDexPool[]> {
+  const cacheKey = `${chainId}:${tokenAddress.toLowerCase()}`;
+  const cached = dexScreenerPoolCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.pools;
+
+  const response = await fetch(
+    `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(tokenAddress)}`,
+    { signal: AbortSignal.timeout(7_000) }
+  );
+  if (!response.ok) throw new Error(`DEX pool index returned HTTP ${response.status}.`);
+  const payload = await response.json() as { pairs?: unknown };
+  const pools = Array.isArray(payload.pairs)
+    ? payload.pairs.filter((pool): pool is IndexedDexPool => {
+        if (!pool || typeof pool !== 'object') return false;
+        const entry = pool as Record<string, unknown>;
+        return (
+          typeof entry.chainId === 'string' &&
+          typeof entry.dexId === 'string' &&
+          typeof entry.pairAddress === 'string' &&
+          !!entry.baseToken &&
+          !!entry.quoteToken
+        );
+      })
+    : [];
+  dexScreenerPoolCache.set(cacheKey, { expiresAt: Date.now() + 30_000, pools });
+  return pools;
+}
+
+async function resolveForkPool(params: {
+  chainId: ChainKey;
+  dexName: string;
+  tokenIn: string;
+  tokenOut: string;
+  rpcUrls: string[];
+  manualPoolAddress?: string;
+  manualPoolId?: string;
+}): Promise<ResolvedForkPool> {
+  const router = resolveVerifiedDexRouter(params.chainId, params.dexName);
+  const dexType = directHopDexType(router.kind);
+  if (!router.verified || dexType === null) {
+    throw new Error(`${params.dexName} has no verified direct-pool executor handler on ${params.chainId}.`);
+  }
+  const ethCall = async (to: string, data: string) =>
+    (await runPinnedEthCall(params.rpcUrls, to, data, 'latest')).result;
+  const manualPool = params.manualPoolAddress?.trim() ?? '';
+  if (manualPool && !ethers.isAddress(manualPool)) {
+    throw new Error(`Invalid manual pool address for ${params.dexName}.`);
+  }
+  const indexedPools = manualPool
+    ? []
+    : await getDexScreenerPools(params.tokenIn, params.chainId);
+  const candidates = manualPool
+    ? [{ pairAddress: ethers.getAddress(manualPool) }]
+    : findIndexedDexPoolCandidates(
+        indexedPools,
+        params.chainId,
+        params.dexName,
+        params.tokenIn,
+        params.tokenOut
+      );
+  let lastError: unknown = null;
+
+  for (const candidate of candidates) {
+    const poolAddress = ethers.getAddress(candidate.pairAddress);
+    try {
+      if (dexType === 2) {
+        const suppliedPoolId = params.manualPoolId?.trim();
+        let poolId = suppliedPoolId;
+        if (!poolId) {
+          const result = await ethCall(
+            poolAddress,
+            dexPoolMethodIface.encodeFunctionData('getPoolId')
+          );
+          const decodedPoolId = dexPoolMethodIface.decodeFunctionResult('getPoolId', result);
+          poolId = String(decodedPoolId[0]);
+        }
+        if (
+          !/^0x[0-9a-fA-F]{64}$/.test(poolId ?? '') ||
+          ethers.getAddress(`0x${poolId!.slice(2, 42)}`) !== poolAddress
+        ) {
+          throw new Error('Balancer poolId does not match the pool address.');
+        }
+        const tokenResult = await ethCall(
+          BALANCER_VAULT,
+          balancerPoolTokensIface.encodeFunctionData('getPoolTokens', [poolId])
+        );
+        const decodedPoolTokens = balancerPoolTokensIface.decodeFunctionResult(
+          'getPoolTokens',
+          tokenResult
+        );
+        if (!Array.isArray(decodedPoolTokens[0])) {
+          throw new Error('Balancer Vault returned malformed pool tokens.');
+        }
+        const addresses = decodedPoolTokens[0].map((token) => String(token).toLowerCase());
+        if (!addresses.includes(params.tokenIn.toLowerCase()) ||
+            !addresses.includes(params.tokenOut.toLowerCase())) {
+          throw new Error('Balancer pool does not contain both requested pair tokens.');
+        }
+        return { poolAddress, poolId, curveI: null, curveJ: null };
+      }
+
+      if (dexType === 4) {
+        const curveRoute = await resolveCurveRouteParams(
+          poolAddress,
+          params.tokenIn,
+          params.tokenOut,
+          ethCall
+        );
+        if (!curveRoute) throw new Error('Curve pool does not contain the requested token pair.');
+        return {
+          poolAddress,
+          poolId: null,
+          curveI: curveRoute.i,
+          curveJ: curveRoute.j,
+        };
+      }
+
+      const tokenData = await ethCall(
+        poolAddress,
+        dexPoolTokenIface.encodeFunctionData('token0')
+      );
+      const [token0] = dexPoolTokenIface.decodeFunctionResult('token0', tokenData);
+      const token1Data = await ethCall(
+        poolAddress,
+        dexPoolTokenIface.encodeFunctionData('token1')
+      );
+      const [token1] = dexPoolTokenIface.decodeFunctionResult('token1', token1Data);
+      const containsPair =
+        [String(token0).toLowerCase(), String(token1).toLowerCase()].includes(params.tokenIn.toLowerCase()) &&
+        [String(token0).toLowerCase(), String(token1).toLowerCase()].includes(params.tokenOut.toLowerCase());
+      if (!containsPair) throw new Error('Pool token0/token1 do not match the requested pair.');
+
+      if (dexType === 0) {
+        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('getReserves'));
+      } else if (dexType === 1) {
+        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('fee'));
+      } else if (dexType === 3) {
+        await ethCall(
+          poolAddress,
+          aerodromeGetAmountOutIface.encodeFunctionData('getAmountOut', [1n, params.tokenIn])
+        );
+      } else if (dexType === 5) {
+        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData('globalState'));
+      }
+      return { poolAddress, poolId: null, curveI: null, curveJ: null };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  if (manualPool) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(`Manual ${params.dexName} pool could not be verified.`);
+  }
+  throw new Error(
+    `No verified ${params.dexName} pool was found for ${params.tokenIn}/${params.tokenOut} on ${params.chainId}.` +
+      (lastError instanceof Error ? ` ${lastError.message}` : '')
+  );
+}
+
+app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = req.body as {
+      chainId?: ChainKey;
+      chainIdNum?: number;
+      assetAddress?: string;
+      quoteAddress?: string;
+      buyDex?: string;
+      sellDex?: string;
+      buyPairAddress?: string;
+      sellPairAddress?: string;
+      buyPoolId?: string;
+      sellPoolId?: string;
+    } | null;
+    if (!body?.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: 'Invalid or unsupported chainId.' });
+      return;
+    }
+    const cfg = resolveChainConfigForRequest(body.chainId, body.chainIdNum);
+    const asset = validateRequiredAddress(body.assetAddress, 'assetAddress');
+    const quote = validateRequiredAddress(body.quoteAddress, 'quoteAddress');
+    if (asset.toLowerCase() === quote.toLowerCase()) {
+      res.status(400).json({ error: 'Pair tokens must be different.' });
+      return;
+    }
+    const buyDex = (body.buyDex ?? '').trim();
+    const sellDex = (body.sellDex ?? '').trim();
+    if (!buyDex || !sellDex) {
+      res.status(400).json({ error: 'Both Buy and Sell DEX selections are required.' });
+      return;
+    }
+    const [buyPool, sellPool] = await Promise.all([
+      resolveForkPool({
+        chainId: body.chainId,
+        dexName: buyDex,
+        tokenIn: quote,
+        tokenOut: asset,
+        rpcUrls: cfg.rpcUrls,
+        manualPoolAddress: body.buyPairAddress,
+        manualPoolId: body.buyPoolId,
+      }),
+      resolveForkPool({
+        chainId: body.chainId,
+        dexName: sellDex,
+        tokenIn: asset,
+        tokenOut: quote,
+        rpcUrls: cfg.rpcUrls,
+        manualPoolAddress: body.sellPairAddress,
+        manualPoolId: body.sellPoolId,
+      }),
+    ]);
+    res.json({ buyPool, sellPool });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : 'Pool resolution failed.',
+    });
+  }
+});
+
 async function verifyLiveLenders(params: {
   chainId: ChainKey;
   chainIdNum?: number;
@@ -6158,6 +6496,12 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       sellRawPairAddress: body.sellPairAddress,
       buyPoolFeePpm: body.buyPoolFeePpm,
       sellPoolFeePpm: body.sellPoolFeePpm,
+      buyPoolId: body.buyPoolId,
+      sellPoolId: body.sellPoolId,
+      buyCurveI: body.buyCurveI,
+      buyCurveJ: body.buyCurveJ,
+      sellCurveI: body.sellCurveI,
+      sellCurveJ: body.sellCurveJ,
       manualBuyCalldata: body.buyCalldata,
       manualSellCalldata: body.sellCalldata,
       nativePrices,
@@ -6172,10 +6516,24 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       buyRouter,
       sellRouter,
       body.buyPairAddress,
-      body.sellPairAddress
+      body.sellPairAddress,
+      {
+        ...body,
+        buyPoolId: quoteData.buyPoolId ?? body.buyPoolId,
+        sellPoolId: quoteData.sellPoolId ?? body.sellPoolId,
+        buyCurveI: quoteData.buyCurveI ?? body.buyCurveI,
+        buyCurveJ: quoteData.buyCurveJ ?? body.buyCurveJ,
+        sellCurveI: quoteData.sellCurveI ?? body.sellCurveI,
+        sellCurveJ: quoteData.sellCurveJ ?? body.sellCurveJ,
+      }
     );
     const firstHop = directPoolHops[0];
-    if (firstHop?.dexType === 3 && lender === 'uniswap_v3') {
+    if (
+      firstHop &&
+      firstHop.dexType !== 0 &&
+      firstHop.dexType !== 1 &&
+      lender === 'uniswap_v3'
+    ) {
       const fallbackLender = (['balancer_v2', 'aave_v3'] as const)
         .map((provider) => lenderReport.lenders.find((item) => item.provider === provider))
         .find(
@@ -6240,13 +6598,9 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     const traceSwapSteps = routeHopsToTrace.length
       ? routeHopsToTrace.map(({ hop, routeHop }, index) => {
           const dexLabel =
-            hop.dexType === 0
-              ? 'Uniswap V2'
-              : hop.dexType === 1
-                ? 'Uniswap V3'
-                : hop.dexType === 2
-                  ? 'Balancer V2'
-                  : 'Aerodrome';
+            routeHop === 1
+              ? sellRouter.matchedDex ?? sellDexName
+              : buyRouter.matchedDex ?? buyDexName;
           const tokenLabel = (token: string | undefined) =>
             token?.toLowerCase() === assetAddress.toLowerCase()
               ? lenderReport.assetSymbol
@@ -6263,8 +6617,12 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
                   ? 96_000
                   : hop.dexType === 2
                     ? 110_000
-                    : 92_000,
-            okDetail: `Executed packed route hop ${routeHop}/${directPoolHops.length}: ${tokenLabel(hop.tokenIn)} -> ${tokenLabel(hop.tokenOut)} via ${dexLabel} pool ${hop.pool}; packed route ${packedRouteByteLength} bytes with builder tip ${builderTipBps} bps.`,
+                    : hop.dexType === 4
+                      ? 145_000
+                      : hop.dexType === 5
+                        ? 125_000
+                        : 92_000,
+            okDetail: `Executed packed route hop ${routeHop}/${directPoolHops.length}: ${tokenLabel(hop.tokenIn)} -> ${tokenLabel(hop.tokenOut)} via ${dexLabel} pool ${hop.pool}${hop.dexType === 2 ? ` (poolId ${hop.poolId})` : ''}${hop.dexType === 4 ? ` (coins ${hop.curveI}->${hop.curveJ})` : ''}; packed route ${packedRouteByteLength} bytes with builder tip ${builderTipBps} bps.`,
           };
         })
       : [

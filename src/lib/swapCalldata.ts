@@ -3,13 +3,22 @@ import type { ChainKey } from '../types/arbitrage.ts';
 import type { DexRouterKind } from './routeValidation.ts';
 import type { CurveRouteParams } from './dexQuoter.ts';
 
-export type DirectDexType = 'uniswap_v2' | 'uniswap_v3' | 'balancer' | 'aerodrome';
+export type DirectDexType =
+  | 'uniswap_v2'
+  | 'uniswap_v3'
+  | 'balancer'
+  | 'aerodrome'
+  | 'curve'
+  | 'camelot_v3';
 
 export function getDirectPoolDexType(routerKind: DexRouterKind): DirectDexType | null {
   if (routerKind === 'uniswap_v2_router') return 'uniswap_v2';
   if (routerKind === 'uniswap_v3_router') return 'uniswap_v3';
+  if (routerKind === 'uniswap_v3_v1_router') return 'uniswap_v3';
+  if (routerKind === 'algebra_v3_router') return 'camelot_v3';
   if (routerKind === 'balancer_vault') return 'balancer';
   if (routerKind === 'aerodrome_router') return 'aerodrome';
+  if (routerKind === 'curve_router') return 'curve';
   return null;
 }
 
@@ -22,6 +31,8 @@ export interface DirectPoolHop {
   tokenOut: string;
   amountOutMinimum: bigint;
   poolId: string;
+  curveI?: number;
+  curveJ?: number;
 }
 
 const uniswapV2PairIface = new ethers.Interface([
@@ -96,7 +107,7 @@ export interface SwapLegEncodeResult {
 
 const hopCoder = new ethers.AbiCoder();
 const hopTuple =
-  'tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)';
+  'tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)';
 
 export function encodeDirectPoolHop(hop: DirectPoolHop): string {
   const pool = ethers.getAddress(hop.pool);
@@ -110,7 +121,11 @@ export function encodeDirectPoolHop(hop: DirectPoolHop): string {
         ? 1
         : hop.dexType === 'balancer'
           ? 2
-          : 3;
+          : hop.dexType === 'aerodrome'
+            ? 3
+            : hop.dexType === 'curve'
+              ? 4
+              : 5;
   const poolId = hop.poolId && /^0x[0-9a-fA-F]{64}$/.test(hop.poolId)
     ? hop.poolId
     : ethers.ZeroHash;
@@ -124,6 +139,8 @@ export function encodeDirectPoolHop(hop: DirectPoolHop): string {
     tokenOut,
     hop.amountOutMinimum,
     poolId,
+    hop.curveI ?? 0,
+    hop.curveJ ?? 0,
   ]]);
 }
 
@@ -181,7 +198,7 @@ export function encodeDexLegSwapCalldata(params: SwapLegEncodeParams): SwapLegEn
     return {
       ok: true,
       calldata: hop,
-      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)',
       reason: `Encoded direct Balancer pool hop (${pool.slice(0, 10)}...).`,
     };
   }
@@ -200,7 +217,7 @@ export function encodeDexLegSwapCalldata(params: SwapLegEncodeParams): SwapLegEn
     return {
       ok: true,
       calldata: hop,
-      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)',
       reason: `Encoded direct Uniswap V2-compatible pair hop (${pool.slice(0, 10)}...).`,
     };
   }
@@ -219,7 +236,7 @@ export function encodeDexLegSwapCalldata(params: SwapLegEncodeParams): SwapLegEn
     return {
       ok: true,
       calldata: hop,
-      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)',
       reason: `Encoded direct Uniswap V3-compatible pool hop (${pool.slice(0, 10)}...).`,
     };
   }
@@ -238,8 +255,65 @@ export function encodeDexLegSwapCalldata(params: SwapLegEncodeParams): SwapLegEn
     return {
       ok: true,
       calldata: hop,
-      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)',
       reason: `Encoded direct Aerodrome volatile/stable pool hop (${pool.slice(0, 10)}...).`,
+    };
+  }
+
+  if (dexType === 'curve') {
+    const route = params.curveRouteParams;
+    if (
+      !route ||
+      route.poolAddress.toLowerCase() !== pool.toLowerCase() ||
+      !Number.isInteger(route.i) ||
+      !Number.isInteger(route.j) ||
+      route.i < 0 ||
+      route.i > 127 ||
+      route.j < 0 ||
+      route.j > 127 ||
+      route.i === route.j
+    ) {
+      return {
+        ok: false,
+        calldata: '0x',
+        methodSignature: null,
+        reason: 'Direct Curve hop requires verified pool coin indices.',
+      };
+    }
+    return {
+      ok: true,
+      calldata: encodeDirectPoolHop({
+        pool,
+        dexType,
+        zeroForOne: tokenIn.toLowerCase() < tokenOut.toLowerCase(),
+        recipient,
+        tokenIn,
+        tokenOut,
+        amountOutMinimum: params.minAmountOutRaw,
+        poolId: ethers.ZeroHash,
+        curveI: route.i,
+        curveJ: route.j,
+      }),
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)',
+      reason: `Encoded direct Curve pool hop (${pool.slice(0, 10)}...) with coins(${route.i}, ${route.j}).`,
+    };
+  }
+
+  if (dexType === 'camelot_v3') {
+    return {
+      ok: true,
+      calldata: encodeDirectPoolHop({
+        pool,
+        dexType,
+        zeroForOne: tokenIn.toLowerCase() < tokenOut.toLowerCase(),
+        recipient,
+        tokenIn,
+        tokenOut,
+        amountOutMinimum: params.minAmountOutRaw,
+        poolId: ethers.ZeroHash,
+      }),
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)',
+      reason: `Encoded direct Camelot V3 pool hop (${pool.slice(0, 10)}...).`,
     };
   }
 
