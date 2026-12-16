@@ -196,6 +196,15 @@ export function decodeEvmRevertData(rawHex: string): DecodedRevertResult {
           remediation: 'Ensure top-level lender & asset match ArbParams and buyRouter/sellRouter are external DEX routers.',
         };
       }
+      if (parsed.name === 'InvalidHopCount') {
+        return {
+          rawHex: clean,
+          errorType: 'ExecutorCustomError',
+          name: 'InvalidHopCount',
+          reason: `Packed route hop count ${parsed.args[0]} is outside the supported range of 1 to 8.`,
+          remediation: 'Submit a route containing between one and eight hops.',
+        };
+      }
       if (parsed.name === 'InvalidPoolAsset') {
         return {
           rawHex: clean,
@@ -243,7 +252,8 @@ export function encodeExecutorError(
     | 'InvalidInitiator'
     | 'InactiveFlashLoan'
     | 'InvalidArbParams'
-    | 'InvalidPoolAsset',
+    | 'InvalidPoolAsset'
+    | 'InvalidHopCount',
   args: unknown[]
 ): string {
   return executorErrorInterface.encodeErrorResult(errorName, args);

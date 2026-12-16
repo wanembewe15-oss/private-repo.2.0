@@ -5,7 +5,14 @@ import type { ChainKey, MevProtectionMode, PriorityBoostTier } from '../types/ar
 import { syncServerUtcClock } from '../lib/clockSync.ts';
 import { isZeroOrBurnAddress } from '../lib/addressValidation.ts';
 import { decodeEvmRevertData } from '../lib/revertDecoder.ts';
-import { encodeSweepETH, encodeSweepToken } from '../lib/executorAbi.ts';
+import {
+  encodeSweepETH,
+  encodeSweepToken,
+  flashExecutorInterface,
+  decodePackedRoute,
+  updateExecuteFlashArbitrageCalldata,
+} from '../lib/executorAbi.ts';
+import { getBuilderTipBps } from '../lib/builderTips.ts';
 import { evaluateLiveProfitGate } from '../lib/blockAge.ts';
 import {
   buildL2ExecutionGasPlan,
@@ -18,6 +25,7 @@ import {
   isValidSignedRawTxHex,
   resolveFlashbotsRpcTarget,
 } from '../lib/flashbots.ts';
+import { assertLiveMevRoute } from './mevRouter.ts';
 import {
   MIN_SLIPPAGE_BPS,
   MAX_SLIPPAGE_BPS,
@@ -1173,10 +1181,17 @@ export async function ensureMevProtectedRpc(
     }
   }
 
-  if (chainIdNum !== 1 && chainIdNum !== 11155111) {
+  if ([10, 8453, 42161].includes(chainIdNum)) {
     return {
       protected: true,
-      note: 'L2 sequencer orderflow (no public Ethereum mempool sandwiching).',
+      endpointLabel: 'Sequencer Direct',
+      note: 'Sequencer-direct submission; ordering relies on priority gas and latency, not a private builder.',
+    };
+  }
+  if (chainIdNum !== 1 && chainIdNum !== 11155111) {
+    return {
+      protected: false,
+      note: `No private MEV relay is configured for chain ${chainIdNum}.`,
     };
   }
   if (mevProtection === 'public_mempool') {
@@ -1421,6 +1436,10 @@ export async function executeArbitrageTransaction(params: {
   maxGasGwei?: number | null;
   priorityBoost?: PriorityBoostTier;
   minProfitUsd?: number;
+  estimatedGasCostUsd?: number;
+  builderTipBps?: number;
+  profitAssetPriceUsd?: number;
+  assetDecimals?: number;
   dailyLossLimitUsd?: number | null;
   todayLiveLossUsd?: number;
   grossSpreadUsd?: number;
@@ -1812,6 +1831,114 @@ export async function executeArbitrageTransaction(params: {
     };
   }
 
+  let executionCalldata = params.calldataHex;
+  const nativePriceForGas =
+    params.nativePriceUsd && params.nativePriceUsd > 0 ? params.nativePriceUsd : 2500;
+  const actualEstimatedGasCostUsd =
+    Number(ethers.formatEther(estGas * effectiveMaxFeeWei)) * nativePriceForGas +
+    (params.l1DataFeeUsd ?? 0);
+  if (
+    !Number.isFinite(actualEstimatedGasCostUsd) ||
+    (params.estimatedGasCostUsd !== undefined &&
+      (!Number.isFinite(params.estimatedGasCostUsd) || params.estimatedGasCostUsd < 0))
+  ) {
+    throw new Error('Cannot gas-adjust executor minProfit from invalid gas-cost estimates.');
+  }
+  const additionalGasCostUsd = Math.max(
+    0,
+    actualEstimatedGasCostUsd - (params.estimatedGasCostUsd ?? 0)
+  );
+  const parsedExecutorCall = flashExecutorInterface.parseTransaction({ data: executionCalldata });
+  const currentPackedRoute =
+    parsedExecutorCall?.name === 'executeFlashArbitrage'
+      ? decodePackedRoute(String(parsedExecutorCall.args[3]))
+      : null;
+  if (
+    params.builderTipBps !== undefined &&
+    (!Number.isInteger(params.builderTipBps) ||
+      params.builderTipBps < 0 ||
+      params.builderTipBps > 10_000)
+  ) {
+    throw new Error('builderTipBps must be an integer between 0 and 10000.');
+  }
+  const allowedBuilderTipBps =
+    parsedExecutorCall?.name === 'executeFlashArbitrage'
+      ? getBuilderTipBps(
+          params.chainIdNum,
+          String(parsedExecutorCall.args[1]),
+          effectiveMevMode
+        )
+      : 0;
+  const effectiveBuilderTipBps =
+    currentPackedRoute === null
+      ? 0
+      : Math.min(
+          params.builderTipBps ?? currentPackedRoute.builderTipBps,
+          allowedBuilderTipBps
+        );
+  if (
+    parsedExecutorCall?.name === 'executeFlashArbitrage' &&
+    (additionalGasCostUsd > 0 ||
+      effectiveBuilderTipBps !== currentPackedRoute?.builderTipBps ||
+      params.builderTipBps !== undefined)
+  ) {
+    const borrowAmount = BigInt(parsedExecutorCall.args[2]);
+    let additionalMinProfit = 0n;
+    if (additionalGasCostUsd > 0) {
+      if (
+        typeof params.profitAssetPriceUsd !== 'number' ||
+        !Number.isFinite(params.profitAssetPriceUsd) ||
+        params.profitAssetPriceUsd <= 0 ||
+        typeof params.assetDecimals !== 'number' ||
+        !Number.isInteger(params.assetDecimals) ||
+        params.assetDecimals < 0 ||
+        params.assetDecimals > 36 ||
+        borrowAmount === 0n
+      ) {
+        throw new Error('Cannot gas-adjust executor minProfit without valid profit-asset price and decimals.');
+      }
+      const usdScale = 1_000_000n;
+      const additionalGasUsdMicros = BigInt(Math.ceil(additionalGasCostUsd * Number(usdScale)));
+      const profitAssetPriceUsdMicros = BigInt(
+        Math.floor(params.profitAssetPriceUsd * Number(usdScale))
+      );
+      if (profitAssetPriceUsdMicros <= 0n) {
+        throw new Error('Cannot gas-adjust executor minProfit without a valid profit-asset price.');
+      }
+      const profitAssetScale = 10n ** BigInt(params.assetDecimals);
+      additionalMinProfit =
+        (additionalGasUsdMicros * profitAssetScale + profitAssetPriceUsdMicros - 1n) /
+        profitAssetPriceUsdMicros;
+    }
+    executionCalldata = updateExecuteFlashArbitrageCalldata(
+      executionCalldata,
+      additionalMinProfit,
+      effectiveBuilderTipBps
+    );
+    txRequest.data = executionCalldata;
+    txPayload.data = executionCalldata;
+    try {
+      await refreshedProvider.call(txRequest);
+    } catch (err) {
+      const revertHex = extractRevertHexFromError(err);
+      const decoded = revertHex ? decodeEvmRevertData(revertHex) : null;
+      return {
+        mode: 'onchain',
+        txHash: ethers.ZeroHash,
+        chainIdNum: params.chainIdNum,
+        blockNumber: headBlock || null,
+        status: 'failed',
+        blockAgeAtExecution,
+        detail: decoded
+          ? `Aborted before wallet sign — gas-adjusted executor minProfit reverted (${decoded.name}): ${decoded.reason}`
+          : err instanceof Error
+            ? `Aborted before wallet sign — gas-adjusted executor minProfit reverted: ${err.message.slice(0, 140)}`
+            : 'Aborted before wallet sign — gas-adjusted executor minProfit reverted.',
+        timestamp: Date.now(),
+      };
+    }
+  }
+
   const nativeBalanceWei = await refreshedProvider.getBalance(from).catch(() => 0n);
   const requiredGasWei = gasLimit * effectiveMaxFeeWei;
   if (nativeBalanceWei < requiredGasWei) {
@@ -1873,7 +2000,7 @@ export async function executeArbitrageTransaction(params: {
       const rawTxObj: Record<string, string> = {
         from,
         to,
-        data: params.calldataHex,
+        data: executionCalldata,
         value: '0x0',
         gas: ethers.toBeHex(gasLimit),
         nonce: ethers.toBeHex(nonce),
@@ -1953,6 +2080,10 @@ export async function executeArbitrageTransaction(params: {
     params.chainIdNum,
     effectiveMevMode,
     params.customPrivateRpcUrl
+  );
+  assertLiveMevRoute(
+    { protected: mevNote.protected, providerLabel: mevNote.endpointLabel ?? 'Current wallet RPC' },
+    params.chainIdNum
   );
   const txResponse = await signer.sendTransaction(txPayload);
   const receipt = await txResponse.wait(1);

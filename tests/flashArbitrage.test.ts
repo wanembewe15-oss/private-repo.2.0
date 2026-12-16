@@ -10,8 +10,12 @@ import {
   FLASH_EXECUTOR_BYTECODE,
   encodeExecuteBatchFlashArbitrage,
   encodeExecuteFlashArbitrage,
+  encodePackedRoute,
+  decodePackedRoute,
   encodeSweepETH,
   encodeSweepToken,
+  updateExecuteFlashArbitrageCalldata,
+  calculateNativeBuilderTip,
   flashExecutorInterface,
   isSupportedExecutorLender,
 } from '../src/lib/executorAbi.ts';
@@ -49,7 +53,9 @@ import {
 import {
   SWAP_ROUTER_INTERFACES,
   encodeDexLegSwapCalldata,
+  getDirectPoolDexType,
 } from '../src/lib/swapCalldata.ts';
+import { getBuilderTipBps } from '../src/lib/builderTips.ts';
 import {
   applySlippageFloor,
   quoteDexLegOnChain,
@@ -151,7 +157,7 @@ test('Contract ABI: canonical flash-loan callback selectors and authoritative ex
     fn.selector,
     ethers
       .id(
-        'executeFlashArbitrage(uint8,address,uint256,(uint8,address,address,address,address,bytes,bytes,uint256,address))'
+        'executeFlashArbitrage(uint8,address,uint256,bytes)'
       )
       .slice(0, 10)
   );
@@ -172,46 +178,109 @@ test('Contract ABI: canonical flash-loan callback selectors and authoritative ex
     ethers.id('receiveFlashLoan(address[],uint256[],uint256[],bytes)').slice(0, 10)
   );
   assert.equal(
-    flashExecutorInterface.getFunction('uniswapV3FlashCallback')?.selector,
-    ethers.id('uniswapV3FlashCallback(uint256,uint256,bytes)').slice(0, 10)
+    flashExecutorInterface.getFunction('uniswapV2Call')?.selector,
+    ethers.id('uniswapV2Call(address,uint256,uint256,bytes)').slice(0, 10)
   );
+  assert.equal(
+    flashExecutorInterface.getFunction('uniswapV3SwapCallback')?.selector,
+    ethers.id('uniswapV3SwapCallback(int256,int256,bytes)').slice(0, 10)
+  );
+  assert.equal(flashExecutorInterface.getFunction('uniswapV3FlashCallback'), null);
   assert.equal(ethers.id('getProtocolFeesCollector()').slice(0, 10), '0xd2946c2b');
   assert.equal(ethers.id('getFlashLoanFeePercentage()').slice(0, 10), '0xd877845c');
   assert.equal(ethers.id('FLASHLOAN_PREMIUM_TOTAL()').slice(0, 10), '0x074b2e43');
   assert.equal(ethers.id('getReserveData(address)').slice(0, 10), '0x35ea6a75');
 });
 
-test('Contract ABI: encodeExecuteFlashArbitrage round-trips ArbParams calldata cleanly', () => {
+test('Packed route: ABI calldata round-trips packed header and V2/V3/Balancer hop layouts', () => {
   const asset = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
   const quoteAsset = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
-  const buyRouter = '0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506';
-  const sellRouter = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
-  const pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
+  const v2Pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
+  const v3Pool = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
+  const balancerPool = '0x1234567890123456789012345678901234567890';
+  const poolId = `${balancerPool}${'12'.repeat(12)}`;
   const amount = ethers.parseEther('25');
   const minProfit = ethers.parseEther('0.05');
+  const hops = [
+    { pool: v2Pool, dexType: 0 as const, zeroForOne: true },
+    { pool: v3Pool, dexType: 1 as const, zeroForOne: false },
+    {
+      pool: balancerPool,
+      dexType: 2 as const,
+      zeroForOne: true,
+      poolId,
+      tokenIn: quoteAsset,
+      tokenOut: asset,
+    },
+  ];
+  const packedRoute = encodePackedRoute({
+    flags: 0,
+    minProfit,
+    builderTipBps: 125,
+    hops,
+  });
+  assert.equal(ethers.getBytes(packedRoute).length, 36 + 22 + 22 + 94);
+  const validSingleHop = encodePackedRoute({
+    flags: 0,
+    minProfit,
+    builderTipBps: 0,
+    hops: [{
+      pool: v2Pool,
+      dexType: 0 as const,
+      zeroForOne: true,
+    }],
+  });
+  const malformedRoute = ethers.getBytes(validSingleHop);
+  malformedRoute[35] = 9;
+  const tooManyHops = ethers.hexlify(malformedRoute);
+  assert.throws(() => decodePackedRoute(tooManyHops), /between 1 and 8 hops/);
+  assert.throws(
+    () =>
+      encodePackedRoute({
+        flags: 0,
+        minProfit,
+        builderTipBps: 0,
+        hops: Array.from({ length: 9 }, () => ({
+          pool: v2Pool,
+          dexType: 0 as const,
+          zeroForOne: true,
+        })),
+      }),
+    /between 1 and 8 hops/
+  );
+  assert.deepEqual(decodePackedRoute(packedRoute), {
+    flags: 0,
+    minProfit,
+    builderTipBps: 125,
+    hops: [
+      { pool: ethers.getAddress(v2Pool), dexType: 0, zeroForOne: true },
+      { pool: ethers.getAddress(v3Pool), dexType: 1, zeroForOne: false },
+      {
+        pool: ethers.getAddress(balancerPool),
+        dexType: 2,
+        zeroForOne: true,
+        poolId,
+        tokenIn: ethers.getAddress(quoteAsset),
+        tokenOut: ethers.getAddress(asset),
+      },
+    ],
+  });
 
   const calldata = encodeExecuteFlashArbitrage({
     lender: 'aave_v3',
     asset,
-    quoteAsset,
     amount,
-    buyRouter,
-    sellRouter,
-    buyCalldata: '0x1234',
-    sellCalldata: '0x5678',
     minProfit,
-    expectedPool: pool,
+    builderTipBps: 125,
+    hops,
   });
 
   const decoded = flashExecutorInterface.decodeFunctionData('executeFlashArbitrage', calldata);
   assert.equal(Number(decoded[0]), 0);
   assert.equal(decoded[1], asset);
   assert.equal(decoded[2], amount);
-  assert.equal(decoded[3].quoteAsset, quoteAsset);
-  assert.equal(decoded[3].buyRouter, buyRouter);
-  assert.equal(decoded[3].sellRouter, sellRouter);
-  assert.equal(decoded[3].minProfit, minProfit);
-  assert.equal(decoded[3].expectedPool, pool);
+  assert.equal(decoded[3], packedRoute);
+  assert.deepEqual(decodePackedRoute(decoded[3]), decodePackedRoute(packedRoute));
 
   assert.equal(isSupportedExecutorLender('aave_v3'), true);
   assert.equal(isSupportedExecutorLender('balancer_v2'), true);
@@ -219,11 +288,47 @@ test('Contract ABI: encodeExecuteFlashArbitrage round-trips ArbParams calldata c
   assert.equal(isSupportedExecutorLender('spark_dai'), false);
 });
 
+test('Builder tips are paid from surplus and retain the configured minimum profit', () => {
+  const profitAfterRepayment = 1_000n;
+  const minProfit = 100n;
+  const tip = calculateNativeBuilderTip(profitAfterRepayment, minProfit, 1_000);
+  assert.equal(tip, 90n);
+  assert.ok(profitAfterRepayment - tip >= minProfit);
+  assert.equal(calculateNativeBuilderTip(profitAfterRepayment, minProfit, 10_000), 900n);
+  assert.throws(() => calculateNativeBuilderTip(99n, 100n, 1_000), /below minProfit/);
+  assert.equal(profitAfterRepayment - calculateNativeBuilderTip(profitAfterRepayment, minProfit, 10_000), minProfit);
+
+  const calldata = encodeExecuteFlashArbitrage({
+    lender: 'aave_v3',
+    asset: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
+    amount: ethers.parseEther('1'),
+    minProfit: 100n,
+    builderTipBps: 400,
+    hops: [
+      { pool: '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443', dexType: 0, zeroForOne: true },
+    ],
+  });
+  const adjusted = updateExecuteFlashArbitrageCalldata(calldata, 25n, 600);
+  const decoded = flashExecutorInterface.decodeFunctionData('executeFlashArbitrage', adjusted);
+  const route = decodePackedRoute(decoded[3]);
+  assert.equal(route.minProfit, 125n);
+  assert.equal(route.builderTipBps, 600);
+});
+
+test('Builder tips are disabled for non-wrapped assets and relays without supported coinbase tips', () => {
+  const weth = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+  const usdc = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  assert.equal(getBuilderTipBps(1, weth, 'flashbots_fast'), 600);
+  assert.equal(getBuilderTipBps(1, usdc, 'flashbots_fast'), 0);
+  assert.equal(getBuilderTipBps(1, weth, 'mev_blocker'), 0);
+  assert.equal(getBuilderTipBps(137, '0x0d500b1d8e8ef31e21c99d1dba6444d3adf1270', 'flashbots_fast'), 0);
+});
+
 test('Fork simulation lender values encode the matching executor enum', () => {
   const asset = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
-  const quoteAsset = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
-  const router = '0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506';
-  const pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
+  const routeHops = [
+    { pool: '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443', dexType: 0 as const, zeroForOne: true },
+  ];
   const expectedLenders = [
     ['aave', 'aave_v3', 0],
     ['balancer', 'balancer_v2', 1],
@@ -237,21 +342,18 @@ test('Fork simulation lender values encode the matching executor enum', () => {
     const calldata = encodeExecuteFlashArbitrage({
       lender: resolvedLender,
       asset,
-      quoteAsset,
       amount: ethers.parseEther('1'),
-      buyRouter: router,
-      sellRouter: router,
-      buyCalldata: '0x',
-      sellCalldata: '0x',
       minProfit: 0n,
-      expectedPool: pool,
+      hops: routeHops,
     });
     const decoded = flashExecutorInterface.decodeFunctionData(
       'executeFlashArbitrage',
       calldata
     );
     assert.equal(Number(decoded[0]), enumValue);
-    assert.equal(Number(decoded[3].lender), enumValue);
+    assert.deepEqual(decodePackedRoute(decoded[3]).hops, [
+      { pool: ethers.getAddress(routeHops[0].pool), dexType: 0, zeroForOne: true },
+    ]);
   }
 
   assert.equal(resolveForkSimulationLender('unsupported'), null);
@@ -586,17 +688,37 @@ test('Solidity contract audit: FlashArbitrageExecutor enforces access control, a
   assert.match(source, /modifier nonReentrant\(\)/);
   assert.match(source, /if \(msg\.sender != aavePool\) revert UnauthorizedCallback/);
   assert.match(source, /if \(msg\.sender != balancerVault\) revert UnauthorizedCallback/);
-  assert.match(source, /if \(msg\.sender != p\.expectedPool\) revert UnauthorizedCallback/);
+  assert.match(source, /if \(msg\.sender != activePool\) revert UnauthorizedCallback/);
   assert.match(source, /revert InactiveFlashLoan/);
   assert.match(source, /revert InvalidArbParams/);
   assert.match(source, /revert InvalidPoolAsset/);
   assert.match(source, /revert InsufficientArbitrageProfit/);
-  assert.match(source, /_activeFlashHash/);
-  assert.match(source, /_pendingBeforeBalance/);
+  assert.match(source, /ACTIVE_FLASH_HASH_SLOT/);
+  assert.match(source, /PENDING_BEFORE_BALANCE_SLOT/);
+  assert.match(source, /function _decodePackedRoute/);
+  assert.match(source, /error InvalidHopCount\(uint256 hopCount\)/);
+  assert.match(source, /hopCount > 8/);
+  assert.match(source, /calldataload/);
+  assert.match(source, /builderTipBps/);
+  assert.match(source, /payable\(block\.coinbase\)\.call\{value: tipAmount\}\(""\)/);
+  assert.match(source, /IWETHMinimal\.withdraw\.selector/);
+  assert.match(source, /NativeBuilderTipUnavailable\(p\.asset\)/);
+  assert.match(source, /remainingBalance < remainingRequired/);
+  assert.doesNotMatch(source, /abi\.decode/);
+  assert.match(source, /tload\(/);
+  assert.match(source, /tstore\(/);
+  assert.match(source, /beforeBal >= amount/);
   assert.match(source, /_safeApprove/);
   assert.match(source, /_safeTransfer/);
   assert.match(source, /_safeClearAllowance/);
-  assert.match(source, /_patchSwapAmountIn/);
+  assert.match(source, /IUniswapV2Pair/);
+  assert.match(source, /IUniswapV3DirectPool/);
+  assert.match(source, /function uniswapV2Call/);
+  assert.match(source, /uniswapV3SwapCallback/);
+  assert.match(source, /ACTIVE_HOP_POOL_SLOT/);
+  assert.match(source, /abi\.encodePacked\(address\(this\), packedRoute\)/);
+  assert.match(source, /if \(initiator != address\(this\)\) revert InvalidInitiator/);
+  assert.match(source, /_runFlashSwapRoute/);
   assert.match(source, /function sweepETH/);
   // Must repay borrowedAmount + feePaid on UniV3, never currentBal + feePaid
   assert.doesNotMatch(source, /currentBal\s*\+\s*feePaid/);
@@ -605,6 +727,9 @@ test('Solidity contract audit: FlashArbitrageExecutor enforces access control, a
   assert.equal(decodeEvmRevertData(inactiveHex).name, 'InactiveFlashLoan');
   const invalidParamsHex = encodeExecutorError('InvalidArbParams', []);
   assert.equal(decodeEvmRevertData(invalidParamsHex).name, 'InvalidArbParams');
+  const invalidHopCountHex = encodeExecutorError('InvalidHopCount', [9]);
+  assert.equal(decodeEvmRevertData(invalidHopCountHex).name, 'InvalidHopCount');
+  assert.match(decodeEvmRevertData(invalidHopCountHex).reason, /count 9 is outside/);
   const invalidPoolHex = encodeExecutorError('InvalidPoolAsset', [
     '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443',
     '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
@@ -694,10 +819,11 @@ test('Quote Data & Pool Parsing: extracts Curve/Balancer compound pool IDs and s
   assert.equal(quoted.feePpm, 500);
 });
 
-test('Swap Calldata: encodes valid calldata for SwapRouter02, V3 V1, Algebra, V2, and Solidly routers', () => {
+test('Swap Calldata: encodes direct pool hops instead of router calldata', () => {
   const weth = '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1';
   const usdc = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
   const executor = '0x1111111111111111111111111111111111111111';
+  const pool = '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443';
 
   const v3 = encodeDexLegSwapCalldata({
     chainId: 'arbitrum',
@@ -707,24 +833,21 @@ test('Swap Calldata: encodes valid calldata for SwapRouter02, V3 V1, Algebra, V2
     recipient: executor,
     amountInRaw: ethers.parseEther('1'),
     minAmountOutRaw: 3_150_000_000n,
-    feePpm: 500,
+    poolAddress: pool,
   });
   assert.equal(v3.ok, true);
-  assert.equal(v3.calldata.slice(0, 10), '0x04e45aaf');
-  const v3Dec = SWAP_ROUTER_INTERFACES.swapRouter02Iface.decodeFunctionData('exactInputSingle', v3.calldata);
-  assert.equal(v3Dec[0].recipient, executor);
+  assert.equal(v3.methodSignature, 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)');
 
-  const alg = encodeDexLegSwapCalldata({
-    chainId: 'arbitrum',
-    routerKind: 'algebra_v3_router',
-    tokenIn: weth,
-    tokenOut: usdc,
-    recipient: executor,
-    amountInRaw: ethers.parseEther('1'),
-    minAmountOutRaw: 3_150_000_000n,
-  });
-  assert.equal(alg.ok, true);
-  assert.equal(alg.calldata.slice(0, 10), '0xbc651188');
+  const decoded = ethers.AbiCoder.defaultAbiCoder().decode(
+    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)'],
+    v3.calldata
+  )[0];
+  assert.equal(decoded.pool, pool);
+  assert.equal(decoded.dexType, 1n);
+  assert.equal(decoded.tokenIn, weth);
+  assert.equal(decoded.tokenOut, usdc);
+  assert.equal(decoded.recipient, executor);
+  assert.equal(decoded.amountOutMinimum, 3_150_000_000n);
 
   const v2 = encodeDexLegSwapCalldata({
     chainId: 'arbitrum',
@@ -734,90 +857,30 @@ test('Swap Calldata: encodes valid calldata for SwapRouter02, V3 V1, Algebra, V2
     recipient: executor,
     amountInRaw: ethers.parseEther('1'),
     minAmountOutRaw: 3_150_000_000n,
+    poolAddress: '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443',
   });
   assert.equal(v2.ok, true);
-  assert.equal(v2.calldata.slice(0, 10), '0x38ed1739');
+  const v2Decoded = ethers.AbiCoder.defaultAbiCoder().decode(
+    ['tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)'],
+    v2.calldata
+  )[0];
+  assert.equal(v2Decoded.dexType, 0n);
 
-  const aero = encodeDexLegSwapCalldata({
-    chainId: 'base',
-    routerKind: 'solidly_router',
-    tokenIn: '0x4200000000000000000000000000000000000006',
-    tokenOut: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-    recipient: executor,
-    amountInRaw: ethers.parseEther('1'),
-    minAmountOutRaw: 3_150_000_000n,
-    stable: false,
-  });
-  assert.equal(aero.ok, true);
-  assert.equal(aero.calldata.slice(0, 10), '0xcac88ea9');
-
-  const v3V1 = encodeDexLegSwapCalldata({
-    chainId: 'base',
-    routerKind: 'uniswap_v3_v1_router',
-    tokenIn: '0x4200000000000000000000000000000000000006',
-    tokenOut: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-    recipient: executor,
-    amountInRaw: ethers.parseEther('1'),
-    minAmountOutRaw: 3_150_000_000n,
-    feePpm: 500,
-  });
-  assert.equal(v3V1.ok, true);
-  assert.equal(v3V1.calldata.slice(0, 10), '0x414bf389');
-
-  // Executor deployment bytecode + constructor arg encoding check
-  const deployTxData = ethers.concat([
-    FLASH_EXECUTOR_BYTECODE,
-    flashExecutorInterface.encodeDeploy([
-      '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
-      '0xBA12222222228d8Ba445958a75a0704d566BF2C8',
-    ]),
-  ]);
-  assert.ok(deployTxData.startsWith(FLASH_EXECUTOR_BYTECODE));
-  assert.equal(deployTxData.length, FLASH_EXECUTOR_BYTECODE.length + 128);
-
-  // Verify exact byte offsets patched by FlashArbitrageExecutor._patchSwapAmountIn
-  const patchOffset = (calldata: string, byteOffset: number, newAmount: bigint): string => {
-    const wordHex = newAmount.toString(16).padStart(64, '0');
-    const hexPos = 2 + byteOffset * 2;
-    return calldata.slice(0, hexPos) + wordHex + calldata.slice(hexPos + 64);
-  };
-  const newAmount = 4_987_654_321n;
-
-  const v3Patched = SWAP_ROUTER_INTERFACES.swapRouter02Iface.decodeFunctionData(
-    'exactInputSingle',
-    patchOffset(v3.calldata, 132, newAmount)
-  );
-  assert.equal(v3Patched[0].amountIn, newAmount);
-  assert.equal(v3Patched[0].amountOutMinimum, 3_150_000_000n);
-  assert.equal(v3Patched[0].recipient, executor);
-
-  const algPatched = SWAP_ROUTER_INTERFACES.algebraRouterIface.decodeFunctionData(
-    'exactInputSingle',
-    patchOffset(alg.calldata, 132, newAmount)
-  );
-  assert.equal(algPatched[0].amountIn, newAmount);
-  assert.equal(algPatched[0].amountOutMinimum, 3_150_000_000n);
-
-  const v3V1Patched = SWAP_ROUTER_INTERFACES.swapRouterV1Iface.decodeFunctionData(
-    'exactInputSingle',
-    patchOffset(v3V1.calldata, 164, newAmount)
-  );
-  assert.equal(v3V1Patched[0].amountIn, newAmount);
-  assert.equal(v3V1Patched[0].amountOutMinimum, 3_150_000_000n);
-
-  const v2Patched = SWAP_ROUTER_INTERFACES.v2RouterIface.decodeFunctionData(
-    'swapExactTokensForTokens',
-    patchOffset(v2.calldata, 4, newAmount)
-  );
-  assert.equal(v2Patched[0], newAmount);
-  assert.equal(v2Patched[1], 3_150_000_000n);
-
-  const aeroPatched = SWAP_ROUTER_INTERFACES.solidlyRouterIface.decodeFunctionData(
-    'swapExactTokensForTokens',
-    patchOffset(aero.calldata, 4, newAmount)
-  );
-  assert.equal(aeroPatched[0], newAmount);
-  assert.equal(aeroPatched[1], 3_150_000_000n);
+  for (const routerKind of ['solidly_router', 'algebra_v3_router'] as const) {
+    const unsupported = encodeDexLegSwapCalldata({
+      chainId: 'arbitrum',
+      routerKind,
+      tokenIn: weth,
+      tokenOut: usdc,
+      recipient: executor,
+      amountInRaw: ethers.parseEther('1'),
+      minAmountOutRaw: 1n,
+      poolAddress: pool,
+    });
+    assert.equal(getDirectPoolDexType(routerKind), null);
+    assert.equal(unsupported.ok, false);
+    assert.match(unsupported.reason, /no executor direct-pool handler/);
+  }
 });
 
 test('Alerts: evaluates per-chain gas fee thresholds and profitable opportunity alert rules', () => {
@@ -1289,9 +1352,10 @@ test('DEX Labels, Curve & Balancer Quoting/Calldata, and Patch Offsets: verifies
     amountInRaw: 100_000_000n,
     minAmountOutRaw: 31_000_000_000_000_000_000n,
     balancerPoolId: balQuote.balancerPoolId,
+    poolAddress: '0xBA12222222228d8Ba445958a75a0704d566BF2C8',
   });
   assert.equal(balEncoded.ok, true);
-  assert.equal(balEncoded.calldata.slice(0, 10), '0x52bbbe29');
+  assert.equal(balEncoded.methodSignature, 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)');
 
   // CurveRouterNG quoting + exchange calldata + offset 1156 patching
   const curvePool = '0xD51a44d3FaE010294C616388b506AcdA1bfAAE46';
@@ -1335,31 +1399,9 @@ test('DEX Labels, Curve & Balancer Quoting/Calldata, and Patch Offsets: verifies
     amountInRaw: 100_000_000n,
     minAmountOutRaw: 31_200_000_000_000_000_000n,
     curveRouteParams: curveQuote.curveRouteParams,
+    poolAddress: curvePool,
   });
-  assert.equal(curveEncoded.ok, true);
-  assert.equal(curveEncoded.calldata.slice(0, 10), '0xc872a3c5');
-
-  const patchOffset = (calldata: string, byteOffset: number, newAmount: bigint): string => {
-    const wordHex = newAmount.toString(16).padStart(64, '0');
-    const hexPos = 2 + byteOffset * 2;
-    return calldata.slice(0, hexPos) + wordHex + calldata.slice(hexPos + 64);
-  };
-  const patchedAmount = 250_000_000n;
-
-  const balPatched = SWAP_ROUTER_INTERFACES.balancerVaultIface.decodeFunctionData(
-    'swap',
-    patchOffset(balEncoded.calldata, 356, patchedAmount)
-  );
-  assert.equal(balPatched[0].amount, patchedAmount);
-  assert.equal(balPatched[2], 31_000_000_000_000_000_000n);
-
-  const curvePatched = SWAP_ROUTER_INTERFACES.curveRouterNgIface.decodeFunctionData(
-    'exchange',
-    patchOffset(curveEncoded.calldata, 1156, patchedAmount)
-  );
-  assert.equal(curvePatched[2], patchedAmount);
-  assert.equal(curvePatched[3], 31_200_000_000_000_000_000n);
-  assert.equal(curvePatched[5], executor);
+  assert.equal(curveEncoded.ok, false);
 
   // Per-chain Simulation vs Live Executor Address Books
   const simEth = createSimulatedExecutorAddress({ chainId: 'ethereum' });
@@ -1642,6 +1684,9 @@ test('Live Mode Safety Gates: kill switch, loss cap, gas ceiling, and zero silen
     const walletSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/utils/wallet.ts'), 'utf8');
     assert.match(walletSrc, /getCode\(to\)/);
     assert.match(walletSrc, /eth_syncing/);
+    assert.match(walletSrc, /assertLiveMevRoute/);
+    assert.match(walletSrc, /updateExecuteFlashArbitrageCalldata/);
+    assert.match(walletSrc, /actualEstimatedGasCostUsd/);
     assert.match(walletSrc, /Blocked Live broadcast/);
   } finally {
     if (prevEnv === undefined) delete process.env.LIVE_EXECUTION_ENABLED;
@@ -1654,33 +1699,21 @@ test('Batch Multi-Call Execute: encodes executeBatchFlashArbitrage, rejects pool
   const usdc = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
   const wbtc = ethers.getAddress('0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f');
   const arb = '0x912CE59144191C1204E64559FE8253a0e49E6548';
-  const buyRouter = '0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506';
-  const sellRouter = '0xE592427A0AEce92De3Edee1F18E0157C05861564';
 
   const batchCalldata = encodeExecuteBatchFlashArbitrage([
     {
       lender: 'balancer_v2',
       asset: weth,
-      quoteAsset: usdc,
       amount: ethers.parseEther('5'),
-      buyRouter,
-      sellRouter,
-      buyCalldata: '0x1234',
-      sellCalldata: '0x5678',
       minProfit: ethers.parseEther('0.01'),
-      expectedPool: '0xBA12222222228d8Ba445958a75a0704d566BF2C8',
+      hops: [{ pool: '0xC31E54c7a869B9FcBEcc14363CF510d1c41fa443', dexType: 0, zeroForOne: true }],
     },
     {
       lender: 'aave_v3',
       asset: wbtc,
-      quoteAsset: usdc,
       amount: 50_000_000n,
-      buyRouter,
-      sellRouter,
-      buyCalldata: '0xabcd',
-      sellCalldata: '0xef01',
       minProfit: 10_000n,
-      expectedPool: '0x794a61358D6845594F94dc1DB02A252b5b4814aD',
+      hops: [{ pool: '0x794a61358D6845594F94dc1DB02A252b5b4814aD', dexType: 1, zeroForOne: false }],
     },
   ]);
 
@@ -1691,6 +1724,7 @@ test('Batch Multi-Call Execute: encodes executeBatchFlashArbitrage, rejects pool
   assert.equal(decodedBatch[0].length, 2);
   assert.equal(decodedBatch[0][0].asset, weth);
   assert.equal(decodedBatch[0][1].asset, wbtc);
+  assert.equal(decodePackedRoute(decodedBatch[0][0].route).minProfit, ethers.parseEther('0.01'));
   assert.throws(() => encodeExecuteBatchFlashArbitrage([]), /between 1 and 10/);
 
   const mkOpp = (overrides: Partial<ArbitrageOpportunity>): ArbitrageOpportunity => ({

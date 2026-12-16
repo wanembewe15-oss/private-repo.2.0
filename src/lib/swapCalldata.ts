@@ -1,34 +1,64 @@
 import { ethers } from 'ethers';
 import type { ChainKey } from '../types/arbitrage.ts';
 import type { DexRouterKind } from './routeValidation.ts';
-import { SOLIDLY_FACTORIES, type CurveRouteParams } from './dexQuoter.ts';
+import type { CurveRouteParams } from './dexQuoter.ts';
 
-const swapRouter02Iface = new ethers.Interface([
-  'function exactInputSingle(tuple(address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) external payable returns (uint256 amountOut)',
+export type DirectDexType = 'uniswap_v2' | 'uniswap_v3' | 'balancer';
+
+export function getDirectPoolDexType(routerKind: DexRouterKind): DirectDexType | null {
+  if (routerKind === 'uniswap_v2_router') return 'uniswap_v2';
+  if (routerKind === 'uniswap_v3_router') return 'uniswap_v3';
+  if (routerKind === 'balancer_vault') return 'balancer';
+  return null;
+}
+
+export interface DirectPoolHop {
+  pool: string;
+  dexType: DirectDexType;
+  zeroForOne: boolean;
+  recipient: string;
+  tokenIn: string;
+  tokenOut: string;
+  amountOutMinimum: bigint;
+  poolId: string;
+}
+
+const uniswapV2PairIface = new ethers.Interface([
+  'function token0() view returns (address)',
+  'function token1() view returns (address)',
+  'function getReserves() view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast)',
+  'function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes data)',
 ]);
 
-const swapRouterV1Iface = new ethers.Interface([
-  'function exactInputSingle(tuple(address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) external payable returns (uint256 amountOut)',
-]);
-
-const algebraRouterIface = new ethers.Interface([
-  'function exactInputSingle(tuple(address tokenIn, address tokenOut, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 limitSqrtPrice) params) external payable returns (uint256 amountOut)',
-]);
-
-const v2RouterIface = new ethers.Interface([
-  'function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline) external returns (uint256[] amounts)',
-]);
-
-const solidlyRouterIface = new ethers.Interface([
-  'function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, tuple(address from, address to, bool stable, address factory)[] routes, address to, uint256 deadline) external returns (uint256[] amounts)',
+const uniswapV3PoolIface = new ethers.Interface([
+  'function token0() view returns (address)',
+  'function token1() view returns (address)',
+  'function swap(address recipient, bool zeroForOne, int256 amountSpecified, uint160 sqrtPriceLimitX96, bytes data)',
 ]);
 
 const balancerVaultIface = new ethers.Interface([
-  'function swap(tuple(bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, tuple(address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds, uint256 limit, uint256 deadline) external payable returns (uint256 amountCalculated)',
+  'function swap(tuple(bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, tuple(address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds, uint256 limit, uint256 deadline) payable returns (uint256)',
 ]);
 
+// Legacy named ABI exports kept for compatibility; direct-hop encoding
+// is performed separately and does not call router methods.
+const swapRouter02Iface = new ethers.Interface([
+  'function exactInputSingle(tuple(address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)',
+]);
+const swapRouterV1Iface = new ethers.Interface([
+  'function exactInputSingle(tuple(address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 deadline,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)',
+]);
+const algebraRouterIface = new ethers.Interface([
+  'function exactInputSingle(tuple(address tokenIn,address tokenOut,address recipient,uint256 deadline,uint256 amountIn,uint256 amountOutMinimum,uint160 limitSqrtPrice) params)',
+]);
+const v2RouterIface = new ethers.Interface([
+  'function swapExactTokensForTokens(uint256 amountIn,uint256 amountOutMin,address[] path,address to,uint256 deadline)',
+]);
+const solidlyRouterIface = new ethers.Interface([
+  'function swapExactTokensForTokens(uint256 amountIn,uint256 amountOutMin,tuple(address from,address to,bool stable,address factory)[] routes,address to,uint256 deadline)',
+]);
 const curveRouterNgIface = new ethers.Interface([
-  'function exchange(address[11] _route, uint256[5][5] _swap_params, uint256 _amount, uint256 _min_dy, address[5] _pools, address _receiver) external payable returns (uint256)',
+  'function exchange(address[11] route,uint256[5][5] swapParams,uint256 amount,uint256 minDy,address[5] pools,address receiver)',
 ]);
 
 export interface SwapLegEncodeParams {
@@ -39,6 +69,8 @@ export interface SwapLegEncodeParams {
   recipient: string;
   amountInRaw: bigint;
   minAmountOutRaw: bigint;
+  poolAddress?: string | null;
+  rawPairAddress?: string | null;
   feePpm?: number | null;
   stable?: boolean;
   factoryAddress?: string | null;
@@ -54,6 +86,32 @@ export interface SwapLegEncodeResult {
   reason: string;
 }
 
+const hopCoder = new ethers.AbiCoder();
+const hopTuple =
+  'tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId)';
+
+export function encodeDirectPoolHop(hop: DirectPoolHop): string {
+  const pool = ethers.getAddress(hop.pool);
+  const recipient = ethers.getAddress(hop.recipient);
+  const tokenIn = ethers.getAddress(hop.tokenIn);
+  const tokenOut = ethers.getAddress(hop.tokenOut);
+  const dexType = hop.dexType === 'uniswap_v2' ? 0 : hop.dexType === 'uniswap_v3' ? 1 : 2;
+  const poolId = hop.poolId && /^0x[0-9a-fA-F]{64}$/.test(hop.poolId)
+    ? hop.poolId
+    : ethers.ZeroHash;
+
+  return hopCoder.encode([hopTuple], [[
+    pool,
+    dexType,
+    hop.zeroForOne,
+    recipient,
+    tokenIn,
+    tokenOut,
+    hop.amountOutMinimum,
+    poolId,
+  ]]);
+}
+
 export function encodeDexLegSwapCalldata(params: SwapLegEncodeParams): SwapLegEncodeResult {
   if (!ethers.isAddress(params.tokenIn) || ethers.getAddress(params.tokenIn) === ethers.ZeroAddress) {
     return { ok: false, calldata: '0x', methodSignature: null, reason: 'Invalid tokenIn address.' };
@@ -67,212 +125,105 @@ export function encodeDexLegSwapCalldata(params: SwapLegEncodeParams): SwapLegEn
   if (params.amountInRaw <= 0n) {
     return { ok: false, calldata: '0x', methodSignature: null, reason: 'Swap amountIn must be > 0.' };
   }
-  if (params.minAmountOutRaw < 0n) {
-    return { ok: false, calldata: '0x', methodSignature: null, reason: 'minAmountOut cannot be negative.' };
-  }
 
   const tokenIn = ethers.getAddress(params.tokenIn);
   const tokenOut = ethers.getAddress(params.tokenOut);
+  const recipient = ethers.getAddress(params.recipient);
   if (tokenIn === tokenOut) {
     return { ok: false, calldata: '0x', methodSignature: null, reason: 'tokenIn and tokenOut must differ.' };
   }
-  const recipient = ethers.getAddress(params.recipient);
-  const deadline = params.deadlineUnix ?? BigInt(Math.floor(Date.now() / 1000) + 45);
-  const fee =
-    typeof params.feePpm === 'number' && Number.isInteger(params.feePpm) && params.feePpm > 0
-      ? params.feePpm
-      : 500;
 
-  switch (params.routerKind) {
-    case 'uniswap_v3_router': {
-      const calldata = swapRouter02Iface.encodeFunctionData('exactInputSingle', [
-        {
-          tokenIn,
-          tokenOut,
-          fee,
-          recipient,
-          amountIn: params.amountInRaw,
-          amountOutMinimum: params.minAmountOutRaw,
-          sqrtPriceLimitX96: 0n,
-        },
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: 'exactInputSingle(IV3SwapRouter.ExactInputSingleParams)',
-        reason: `Encoded SwapRouter02 exactInputSingle (fee ${fee} ppm).`,
-      };
-    }
-
-    case 'uniswap_v3_v1_router': {
-      const calldata = swapRouterV1Iface.encodeFunctionData('exactInputSingle', [
-        {
-          tokenIn,
-          tokenOut,
-          fee,
-          recipient,
-          deadline,
-          amountIn: params.amountInRaw,
-          amountOutMinimum: params.minAmountOutRaw,
-          sqrtPriceLimitX96: 0n,
-        },
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: 'exactInputSingle(ISwapRouter.ExactInputSingleParams)',
-        reason: `Encoded V3 SwapRouter exactInputSingle with deadline (fee ${fee} ppm).`,
-      };
-    }
-
-    case 'algebra_v3_router': {
-      const calldata = algebraRouterIface.encodeFunctionData('exactInputSingle', [
-        {
-          tokenIn,
-          tokenOut,
-          recipient,
-          deadline,
-          amountIn: params.amountInRaw,
-          amountOutMinimum: params.minAmountOutRaw,
-          limitSqrtPrice: 0n,
-        },
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: 'exactInputSingle(IAlgebraRouter.ExactInputSingleParams)',
-        reason: 'Encoded Camelot/Algebra V3 exactInputSingle.',
-      };
-    }
-
-    case 'uniswap_v2_router': {
-      const calldata = v2RouterIface.encodeFunctionData('swapExactTokensForTokens', [
-        params.amountInRaw,
-        params.minAmountOutRaw,
-        [tokenIn, tokenOut],
-        recipient,
-        deadline,
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: 'swapExactTokensForTokens(uint256,uint256,address[],address,uint256)',
-        reason: 'Encoded Uniswap V2-compatible swapExactTokensForTokens.',
-      };
-    }
-
-    case 'solidly_router': {
-      const factory = params.factoryAddress ?? SOLIDLY_FACTORIES[params.chainId];
-      if (!factory || !ethers.isAddress(factory)) {
-        return {
-          ok: false,
-          calldata: '0x',
-          methodSignature: null,
-          reason: `No Solidly factory configured on ${params.chainId}.`,
-        };
-      }
-      const calldata = solidlyRouterIface.encodeFunctionData('swapExactTokensForTokens', [
-        params.amountInRaw,
-        params.minAmountOutRaw,
-        [
-          {
-            from: tokenIn,
-            to: tokenOut,
-            stable: Boolean(params.stable),
-            factory: ethers.getAddress(factory),
-          },
-        ],
-        recipient,
-        deadline,
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: 'swapExactTokensForTokens(uint256,uint256,Route[],address,uint256)',
-        reason: `Encoded Solidly swapExactTokensForTokens (stable=${Boolean(params.stable)}).`,
-      };
-    }
-
-    case 'balancer_vault': {
-      const poolId = params.balancerPoolId?.trim();
-      if (!poolId || !/^0x[0-9a-fA-F]{64}$/.test(poolId)) {
-        return {
-          ok: false,
-          calldata: '0x',
-          methodSignature: null,
-          reason: 'Balancer V2 swap encoding requires a 32-byte poolId (unavailable for this pair).',
-        };
-      }
-      const calldata = balancerVaultIface.encodeFunctionData('swap', [
-        {
-          poolId,
-          kind: 0,
-          assetIn: tokenIn,
-          assetOut: tokenOut,
-          amount: params.amountInRaw,
-          userData: '0x',
-        },
-        {
-          sender: recipient,
-          fromInternalBalance: false,
-          recipient,
-          toInternalBalance: false,
-        },
-        params.minAmountOutRaw,
-        deadline,
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: 'swap(SingleSwap,FundManagement,uint256,uint256)',
-        reason: `Encoded Balancer V2 Vault.swap (${poolId.slice(0, 10)}...).`,
-      };
-    }
-
-    case 'curve_router': {
-      const crp = params.curveRouteParams;
-      if (!crp || !ethers.isAddress(crp.poolAddress)) {
-        return {
-          ok: false,
-          calldata: '0x',
-          methodSignature: null,
-          reason: 'CurveRouterNG encoding requires resolved pool coin indices (coins() unavailable on pool).',
-        };
-      }
-      const pool = ethers.getAddress(crp.poolAddress);
-      const route: string[] = [tokenIn, pool, tokenOut, ...Array(8).fill(ethers.ZeroAddress)];
-      const swapParams: number[][] = [
-        [crp.i, crp.j, crp.swapType, crp.poolType, crp.nCoins],
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0],
-      ];
-      const pools: string[] = [pool, ...Array(4).fill(ethers.ZeroAddress)];
-      const calldata = curveRouterNgIface.encodeFunctionData('exchange', [
-        route,
-        swapParams,
-        params.amountInRaw,
-        params.minAmountOutRaw,
-        pools,
-        recipient,
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: 'exchange(address[11],uint256[5][5],uint256,uint256,address[5],address)',
-        reason: `Encoded CurveRouterNG.exchange (pool ${pool.slice(0, 8)}..., ${crp.i}->${crp.j}).`,
-      };
-    }
+  const poolAddress = params.poolAddress?.trim() || params.rawPairAddress?.trim();
+  if (!poolAddress || !ethers.isAddress(poolAddress) || ethers.getAddress(poolAddress) === ethers.ZeroAddress) {
+    return { ok: false, calldata: '0x', methodSignature: null, reason: 'Direct pool address is required.' };
   }
+  const pool = ethers.getAddress(poolAddress);
+  const dexType = getDirectPoolDexType(params.routerKind);
+  if (!dexType) {
+    return {
+      ok: false,
+      calldata: '0x',
+      methodSignature: null,
+      reason: `DEX kind ${params.routerKind} has no executor direct-pool handler.`,
+    };
+  }
+
+  if (dexType === 'balancer') {
+    const poolId = params.balancerPoolId?.trim();
+    if (!poolId || !/^0x[0-9a-fA-F]{64}$/.test(poolId)) {
+      return { ok: false, calldata: '0x', methodSignature: null, reason: 'Direct Balancer hop requires a 32-byte poolId.' };
+    }
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType: 'balancer',
+      zeroForOne: true,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId,
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      reason: `Encoded direct Balancer pool hop (${pool.slice(0, 10)}...).`,
+    };
+  }
+
+  if (dexType === 'uniswap_v2') {
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType,
+      zeroForOne: tokenIn < tokenOut,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId: ethers.ZeroHash,
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      reason: `Encoded direct Uniswap V2-compatible pair hop (${pool.slice(0, 10)}...).`,
+    };
+  }
+
+  if (dexType === 'uniswap_v3') {
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType,
+      zeroForOne: tokenIn < tokenOut,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId: ethers.ZeroHash,
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: 'Hop(address,DexType,bool,address,address,address,uint256,bytes32)',
+      reason: `Encoded direct Uniswap V3-compatible pool hop (${pool.slice(0, 10)}...).`,
+    };
+  }
+
+  return { ok: false, calldata: '0x', methodSignature: null, reason: 'Unsupported direct pool hop.' };
 }
 
+export const DIRECT_POOL_INTERFACES = {
+  uniswapV2PairIface,
+  uniswapV3PoolIface,
+  balancerVaultIface,
+};
+
 export const SWAP_ROUTER_INTERFACES = {
+  ...DIRECT_POOL_INTERFACES,
   swapRouter02Iface,
   swapRouterV1Iface,
   algebraRouterIface,
   v2RouterIface,
   solidlyRouterIface,
-  balancerVaultIface,
   curveRouterNgIface,
 };

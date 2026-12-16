@@ -27,6 +27,8 @@ export function compileFlashArbitrageExecutor(): CompiledContractArtifact {
       },
     },
     settings: {
+      evmVersion: 'cancun',
+      viaIR: true,
       optimizer: {
         enabled: true,
         runs: 200,

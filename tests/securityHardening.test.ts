@@ -38,6 +38,8 @@ test("Item 8 & 10: admin test runner check and FlashArbitrageExecutor invariants
   assert.equal(isAuthorizedContractTestAdmin("admin1", false, "admin1"), true);
   const sol = fs.readFileSync("contracts/FlashArbitrageExecutor.sol", "utf8");
   assert.match(sol, /modifier onlyOwner\(\)/);
-  assert.match(sol, /_activeFlashHash/);
+  assert.match(sol, /ACTIVE_FLASH_HASH_SLOT/);
+  assert.match(sol, /tload\(/);
+  assert.match(sol, /tstore\(/);
   assert.match(sol, /InsufficientArbitrageProfit/);
 });

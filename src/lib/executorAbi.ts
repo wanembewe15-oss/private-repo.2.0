@@ -25,176 +25,252 @@ export function isSupportedExecutorLender(
 export interface EncodeFlashArbitrageParams {
   lender: FlashLoanProviderKey;
   asset: string;
-  quoteAsset: string;
   amount: bigint;
-  buyRouter: string;
-  sellRouter: string;
-  buyCalldata: string;
-  sellCalldata: string;
   minProfit: bigint;
-  expectedPool: string;
+  flags?: number;
+  builderTipBps?: number;
+  hops: readonly EncodeDirectPoolHop[];
+}
+
+export interface EncodeDirectPoolHop {
+  pool: string;
+  dexType: 0 | 1 | 2;
+  zeroForOne: boolean;
+  poolId?: string;
+  tokenIn?: string;
+  tokenOut?: string;
 }
 
 /**
- * Encodes `FlashArbitrageExecutor.executeFlashArbitrage(LenderType, address, uint256, ArbParams)`
- * strictly using the compiled Solidity artifact ABI.
+ * Packs flags:uint8, minProfit:uint256, builderTipBps:uint16, hopCount:uint8, then
+ * 22-byte hops (dexType:uint8, direction:uint8, pool:address). Balancer hops append
+ * poolId:bytes32, tokenIn:address, and tokenOut:address.
  */
-export function encodeExecuteFlashArbitrage(params: EncodeFlashArbitrageParams): string {
-  if (!isSupportedExecutorLender(params.lender)) {
-    throw new Error(
-      `Flash-loan provider "${params.lender}" is not supported by FlashArbitrageExecutor.sol (supported: aave_v3, balancer_v2, uniswap_v3).`
+export function encodePackedRoute(params: Pick<
+  EncodeFlashArbitrageParams,
+  'flags' | 'minProfit' | 'builderTipBps' | 'hops'
+>): string {
+  const flags = params.flags ?? 0;
+  const builderTipBps = params.builderTipBps ?? 0;
+  const hops = params.hops;
+  if (!Number.isInteger(flags) || flags !== 0) {
+    throw new Error('Packed route flags must be zero until flags are defined.');
+  }
+  if (!Number.isInteger(builderTipBps) || builderTipBps < 0 || builderTipBps > 10_000) {
+    throw new Error('builderTipBps must be an integer between 0 and 10000.');
+  }
+  if (params.minProfit < 0n || params.minProfit >= 1n << 256n) {
+    throw new Error('minProfit must fit in uint256.');
+  }
+  if (hops.length === 0 || hops.length > 8) {
+    throw new Error('Packed route must contain between 1 and 8 hops.');
+  }
+
+  const packedParts: string[] = [
+    ethers.solidityPacked(
+      ['uint8', 'uint256', 'uint16', 'uint8'],
+      [flags, params.minProfit, builderTipBps, hops.length]
+    ),
+  ];
+  for (const [index, hop] of hops.entries()) {
+    if (!ethers.isAddress(hop.pool) || ethers.getAddress(hop.pool) === ethers.ZeroAddress) {
+      throw new Error(`Hop #${index + 1}: invalid or zero pool address.`);
+    }
+    if (hop.dexType !== 0 && hop.dexType !== 1 && hop.dexType !== 2) {
+      throw new Error(`Hop #${index + 1}: unsupported DEX type.`);
+    }
+
+    packedParts.push(
+      ethers.solidityPacked(
+        ['uint8', 'uint8', 'address'],
+        [hop.dexType, hop.zeroForOne ? 1 : 0, ethers.getAddress(hop.pool)]
+      )
     );
+    if (hop.dexType === 2) {
+      const poolId = hop.poolId;
+      const tokenIn = hop.tokenIn;
+      const tokenOut = hop.tokenOut;
+      if (!poolId || !/^0x[0-9a-fA-F]{64}$/.test(poolId) || BigInt(poolId) === 0n) {
+        throw new Error(`Hop #${index + 1}: Balancer hop requires a non-zero bytes32 poolId.`);
+      }
+      if (ethers.getAddress(`0x${poolId.slice(2, 42)}`) !== ethers.getAddress(hop.pool)) {
+        throw new Error(`Hop #${index + 1}: Balancer pool address must match the poolId prefix.`);
+      }
+      if (
+        !tokenIn ||
+        !tokenOut ||
+        !ethers.isAddress(tokenIn) ||
+        !ethers.isAddress(tokenOut) ||
+        ethers.getAddress(tokenIn) === ethers.ZeroAddress ||
+        ethers.getAddress(tokenOut) === ethers.ZeroAddress ||
+        ethers.getAddress(tokenIn) === ethers.getAddress(tokenOut)
+      ) {
+        throw new Error(`Hop #${index + 1}: Balancer hop requires distinct non-zero token addresses.`);
+      }
+      packedParts.push(
+        ethers.solidityPacked(
+          ['bytes32', 'address', 'address'],
+          [poolId, ethers.getAddress(tokenIn), ethers.getAddress(tokenOut)]
+        )
+      );
+    }
+  }
+  return ethers.concat(packedParts);
+}
+
+export interface DecodedPackedRoute {
+  flags: number;
+  minProfit: bigint;
+  builderTipBps: number;
+  hops: Array<{
+    dexType: 0 | 1 | 2;
+    zeroForOne: boolean;
+    pool: string;
+    poolId?: string;
+    tokenIn?: string;
+    tokenOut?: string;
+  }>;
+}
+
+export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
+  const bytes = ethers.getBytes(packedRoute);
+  if (bytes.length < 36) throw new Error('Packed route is shorter than its 36-byte header.');
+  const flags = bytes[0]!;
+  const minProfit = BigInt(ethers.hexlify(bytes.slice(1, 33)));
+  const builderTipBps = Number(BigInt(ethers.hexlify(bytes.slice(33, 35))));
+  const hopCount = bytes[35]!;
+  if (hopCount === 0 || hopCount > 8) {
+    throw new Error('Packed route must contain between 1 and 8 hops.');
+  }
+  if (flags !== 0 || builderTipBps > 10_000) {
+    throw new Error('Packed route header contains unsupported values.');
   }
 
+  const hops: DecodedPackedRoute['hops'] = [];
+  let cursor = 36;
+  for (let i = 0; i < hopCount; i++) {
+    if (cursor + 22 > bytes.length) throw new Error(`Packed route hop #${i + 1} is truncated.`);
+    const dexType = bytes[cursor]!;
+    const direction = bytes[cursor + 1]!;
+    if (dexType > 2 || direction > 1) throw new Error(`Packed route hop #${i + 1} is invalid.`);
+    const pool = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 2, cursor + 22)));
+    if (pool === ethers.ZeroAddress) throw new Error(`Packed route hop #${i + 1} has a zero pool.`);
+    const hop = {
+      dexType: dexType as 0 | 1 | 2,
+      zeroForOne: direction === 1,
+      pool,
+    };
+    cursor += 22;
+    if (hop.dexType === 2) {
+      if (cursor + 72 > bytes.length) {
+        throw new Error(`Packed Balancer hop #${i + 1} is truncated.`);
+      }
+      const poolId = ethers.hexlify(bytes.slice(cursor, cursor + 32));
+      const tokenIn = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 32, cursor + 52)));
+      const tokenOut = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 52, cursor + 72)));
+      if (
+        poolId === ethers.ZeroHash ||
+        ethers.getAddress(`0x${poolId.slice(2, 42)}`) !== hop.pool ||
+        tokenIn === ethers.ZeroAddress ||
+        tokenOut === ethers.ZeroAddress ||
+        tokenIn === tokenOut
+      ) {
+        throw new Error(`Packed Balancer hop #${i + 1} contains invalid pool data.`);
+      }
+      Object.assign(hop, { poolId, tokenIn, tokenOut });
+      cursor += 72;
+    }
+    hops.push(hop);
+  }
+  if (cursor !== bytes.length) throw new Error('Packed route has trailing bytes.');
+  return { flags, minProfit, builderTipBps, hops };
+}
+
+function validateFlashCall(
+  params: EncodeFlashArbitrageParams,
+  index?: number
+): { lender: SupportedExecutorLender; asset: string; route: string } {
+  const prefix = index === undefined ? '' : `Batch item #${index + 1}: `;
+  if (!isSupportedExecutorLender(params.lender)) {
+    throw new Error(`${prefix}flash-loan provider "${params.lender}" is unsupported.`);
+  }
   if (!ethers.isAddress(params.asset) || ethers.getAddress(params.asset) === ethers.ZeroAddress) {
-    throw new Error('Invalid or zero borrowed asset address.');
+    throw new Error(`${prefix}invalid or zero borrowed asset address.`);
   }
-  if (
-    !ethers.isAddress(params.quoteAsset) ||
-    ethers.getAddress(params.quoteAsset) === ethers.ZeroAddress
-  ) {
-    throw new Error('Invalid or zero quoteAsset address.');
+  if (params.amount <= 0n) throw new Error(`${prefix}flash borrow amount must be greater than 0.`);
+  if (params.lender === 'uniswap_v3' && params.hops[0]?.dexType === 2) {
+    throw new Error(`${prefix}Balancer-first routes require an Aave V3 or Balancer V2 fallback lender.`);
   }
-  if (
-    !ethers.isAddress(params.buyRouter) ||
-    ethers.getAddress(params.buyRouter) === ethers.ZeroAddress
-  ) {
-    throw new Error('Invalid or zero buyRouter address.');
-  }
-  if (
-    !ethers.isAddress(params.sellRouter) ||
-    ethers.getAddress(params.sellRouter) === ethers.ZeroAddress
-  ) {
-    throw new Error('Invalid or zero sellRouter address.');
-  }
-  if (!ethers.isAddress(params.expectedPool)) {
-    throw new Error('Invalid expectedPool address.');
-  }
-  if (
-    params.lender === 'uniswap_v3' &&
-    ethers.getAddress(params.expectedPool) === ethers.ZeroAddress
-  ) {
-    throw new Error('Uniswap V3 flash loan requires a non-zero expectedPool address.');
-  }
-  if (params.amount <= 0n) {
-    throw new Error('Flash borrow amount must be greater than 0.');
-  }
-  if (params.minProfit < 0n) {
-    throw new Error('minProfit cannot be negative.');
-  }
+  return {
+    lender: params.lender,
+    asset: ethers.getAddress(params.asset),
+    route: encodePackedRoute(params),
+  };
+}
 
-  const hexBytesRe = /^0x([0-9a-fA-F]{2})*$/;
-  if (!hexBytesRe.test(params.buyCalldata)) {
-    throw new Error('buyCalldata must be an even-length 0x-prefixed hex string.');
-  }
-  if (!hexBytesRe.test(params.sellCalldata)) {
-    throw new Error('sellCalldata must be an even-length 0x-prefixed hex string.');
-  }
-
-  const lenderEnumIndex = LENDER_TYPE_INDEX[params.lender];
-  const asset = ethers.getAddress(params.asset);
-  const quoteAsset = ethers.getAddress(params.quoteAsset);
-  const buyRouter = ethers.getAddress(params.buyRouter);
-  const sellRouter = ethers.getAddress(params.sellRouter);
-  const expectedPool = ethers.getAddress(params.expectedPool);
-
+export function encodeExecuteFlashArbitrage(params: EncodeFlashArbitrageParams): string {
+  const validated = validateFlashCall(params);
   return flashExecutorInterface.encodeFunctionData('executeFlashArbitrage', [
-    lenderEnumIndex,
-    asset,
+    LENDER_TYPE_INDEX[validated.lender],
+    validated.asset,
     params.amount,
-    {
-      lender: lenderEnumIndex,
-      asset,
-      quoteAsset,
-      buyRouter,
-      sellRouter,
-      buyCalldata: params.buyCalldata,
-      sellCalldata: params.sellCalldata,
-      minProfit: params.minProfit,
-      expectedPool,
-    },
+    validated.route,
   ]);
 }
 
-export function encodeExecuteBatchFlashArbitrage(
-  calls: readonly EncodeFlashArbitrageParams[]
+export function updateExecuteFlashArbitrageCalldata(
+  calldata: string,
+  additionalMinProfit: bigint,
+  builderTipBps?: number
 ): string {
+  if (additionalMinProfit < 0n) throw new Error('Additional minProfit cannot be negative.');
+  const parsed = flashExecutorInterface.parseTransaction({ data: calldata });
+  if (!parsed || parsed.name !== 'executeFlashArbitrage') {
+    throw new Error('Only executeFlashArbitrage calldata can be adjusted.');
+  }
+  const route = decodePackedRoute(String(parsed.args[3]));
+  const updatedRoute = encodePackedRoute({
+    flags: route.flags,
+    minProfit: route.minProfit + additionalMinProfit,
+    builderTipBps: builderTipBps ?? route.builderTipBps,
+    hops: route.hops,
+  });
+  return flashExecutorInterface.encodeFunctionData('executeFlashArbitrage', [
+    parsed.args[0],
+    parsed.args[1],
+    parsed.args[2],
+    updatedRoute,
+  ]);
+}
+
+export function calculateNativeBuilderTip(
+  profitAfterRepayment: bigint,
+  minProfit: bigint,
+  builderTipBps: number
+): bigint {
+  if (profitAfterRepayment < minProfit) {
+    throw new Error('Profit after repayment is below minProfit.');
+  }
+  if (!Number.isInteger(builderTipBps) || builderTipBps < 0 || builderTipBps > 10_000) {
+    throw new Error('builderTipBps must be an integer between 0 and 10000.');
+  }
+  const distributableProfit = profitAfterRepayment - minProfit;
+  return (distributableProfit / 10_000n) * BigInt(builderTipBps) +
+    ((distributableProfit % 10_000n) * BigInt(builderTipBps)) / 10_000n;
+}
+
+export function encodeExecuteBatchFlashArbitrage(calls: readonly EncodeFlashArbitrageParams[]): string {
   if (!Array.isArray(calls) || calls.length === 0 || calls.length > 10) {
     throw new Error('Batch arbitrage transaction must contain between 1 and 10 calls.');
   }
 
-  const hexBytesRe = /^0x([0-9a-fA-F]{2})*$/;
-  const formattedCalls = calls.map((params, idx) => {
-    const lender = params.lender;
-    if (!isSupportedExecutorLender(lender)) {
-      throw new Error(
-        `Batch item #${idx + 1}: provider "${lender}" is not supported by FlashArbitrageExecutor.sol.`
-      );
-    }
-    if (!ethers.isAddress(params.asset) || ethers.getAddress(params.asset) === ethers.ZeroAddress) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero borrowed asset address.`);
-    }
-    if (
-      !ethers.isAddress(params.quoteAsset) ||
-      ethers.getAddress(params.quoteAsset) === ethers.ZeroAddress
-    ) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero quoteAsset address.`);
-    }
-    if (
-      !ethers.isAddress(params.buyRouter) ||
-      ethers.getAddress(params.buyRouter) === ethers.ZeroAddress
-    ) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero buyRouter address.`);
-    }
-    if (
-      !ethers.isAddress(params.sellRouter) ||
-      ethers.getAddress(params.sellRouter) === ethers.ZeroAddress
-    ) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero sellRouter address.`);
-    }
-    if (!ethers.isAddress(params.expectedPool)) {
-      throw new Error(`Batch item #${idx + 1}: invalid expectedPool address.`);
-    }
-    if (
-      lender === 'uniswap_v3' &&
-      ethers.getAddress(params.expectedPool) === ethers.ZeroAddress
-    ) {
-      throw new Error(
-        `Batch item #${idx + 1}: Uniswap V3 flash loan requires a non-zero expectedPool address.`
-      );
-    }
-    if (params.amount <= 0n) {
-      throw new Error(`Batch item #${idx + 1}: flash borrow amount must be greater than 0.`);
-    }
-    if (params.minProfit < 0n) {
-      throw new Error(`Batch item #${idx + 1}: minProfit cannot be negative.`);
-    }
-    if (!hexBytesRe.test(params.buyCalldata) || !hexBytesRe.test(params.sellCalldata)) {
-      throw new Error(`Batch item #${idx + 1}: swap calldata must be valid 0x-prefixed hex.`);
-    }
-
-    const lenderEnumIndex = LENDER_TYPE_INDEX[lender];
-    const asset = ethers.getAddress(params.asset);
-    const quoteAsset = ethers.getAddress(params.quoteAsset);
-    const buyRouter = ethers.getAddress(params.buyRouter);
-    const sellRouter = ethers.getAddress(params.sellRouter);
-    const expectedPool = ethers.getAddress(params.expectedPool);
-
+  const formattedCalls = calls.map((params, index) => {
+    const validated = validateFlashCall(params, index);
     return {
-      lender: lenderEnumIndex,
-      asset,
+      lender: LENDER_TYPE_INDEX[validated.lender],
+      asset: validated.asset,
       amount: params.amount,
-      params: {
-        lender: lenderEnumIndex,
-        asset,
-        quoteAsset,
-        buyRouter,
-        sellRouter,
-        buyCalldata: params.buyCalldata,
-        sellCalldata: params.sellCalldata,
-        minProfit: params.minProfit,
-        expectedPool,
-      },
+      route: validated.route,
     };
   });
 

@@ -33,6 +33,7 @@ import {
   flashExecutorInterface,
   isSupportedExecutorLender,
   type EncodeFlashArbitrageParams,
+  type EncodeDirectPoolHop,
 } from './src/lib/executorAbi.ts';
 import { resolveForkSimulationLender } from './src/lib/forkSimulationLender.ts';
 import {
@@ -79,11 +80,12 @@ import {
   type RouterResolution,
 } from './src/lib/routeValidation.ts';
 import {
+  extractBalancerPoolId,
   applySlippageFloor,
   quoteDexLegOnChain,
   scaleTokenUnitsAcrossDecimals,
 } from './src/lib/dexQuoter.ts';
-import { encodeDexLegSwapCalldata } from './src/lib/swapCalldata.ts';
+import { encodeDexLegSwapCalldata, getDirectPoolDexType } from './src/lib/swapCalldata.ts';
 import {
   EXECUTOR_CHAIN_KEYS,
   auditEnvExecutorAddresses,
@@ -106,6 +108,8 @@ import {
   getDexFeeBps,
 } from './src/lib/economics.ts';
 import { selectOptimalFlashLoanProvider } from './src/utils/optimalLoanSolver.ts';
+import { assertLiveMevRoute, resolveMevRoute } from './src/utils/mevRouter.ts';
+import { getBuilderTipBps } from './src/lib/builderTips.ts';
 import {
   buildL2ExecutionGasPlan,
   isL2PriorityBoostChain,
@@ -243,6 +247,83 @@ async function requireFirebaseAuth(
 const UNI3_FACTORY = '0x1F98431c8aD98523631AE4a59f267346ea31F984';
 const BALANCER_VAULT = '0xBA12222222228d8Ba445958a75a0704d566BF2C8';
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+
+function directHopDexType(routerKind: RouterResolution['kind']): 0 | 1 | 2 | null {
+  const dexType = getDirectPoolDexType(routerKind);
+  if (dexType === 'uniswap_v2') return 0;
+  if (dexType === 'uniswap_v3') return 1;
+  if (dexType === 'balancer') return 2;
+  return null;
+}
+
+function buildDirectPoolHops(
+  asset: string,
+  quoteAsset: string,
+  buyPoolAddress: string | null,
+  sellPoolAddress: string | null,
+  buyRouter: RouterResolution,
+  sellRouter: RouterResolution,
+  buyRawPairAddress?: string | null,
+  sellRawPairAddress?: string | null
+): EncodeDirectPoolHop[] {
+  const hops: EncodeDirectPoolHop[] = [];
+  if (
+    (sellPoolAddress && directHopDexType(sellRouter.kind) === null) ||
+    (buyPoolAddress && directHopDexType(buyRouter.kind) === null)
+  ) {
+    return [];
+  }
+  if (sellPoolAddress) {
+    const dexType = directHopDexType(sellRouter.kind);
+    if (dexType !== null) {
+      const poolId =
+        dexType === 2 ? extractBalancerPoolId(sellRawPairAddress) ?? ethers.ZeroHash : ethers.ZeroHash;
+      hops.push({
+        pool: sellPoolAddress,
+        dexType,
+        zeroForOne: asset.toLowerCase() < quoteAsset.toLowerCase(),
+        tokenIn: asset,
+        tokenOut: quoteAsset,
+        ...(dexType === 2 ? { poolId } : {}),
+      });
+    }
+  }
+  if (buyPoolAddress) {
+    const dexType = directHopDexType(buyRouter.kind);
+    if (dexType !== null) {
+      const poolId =
+        dexType === 2 ? extractBalancerPoolId(buyRawPairAddress) ?? ethers.ZeroHash : ethers.ZeroHash;
+      hops.push({
+        pool: buyPoolAddress,
+        dexType,
+        zeroForOne: quoteAsset.toLowerCase() < asset.toLowerCase(),
+        tokenIn: quoteAsset,
+        tokenOut: asset,
+        ...(dexType === 2 ? { poolId } : {}),
+      });
+    }
+  }
+  return hops;
+}
+
+function getExecutorBorrowAmount(
+  asset: string,
+  assetAmount: bigint,
+  expectedQuoteOut: string,
+  quoteDecimals: number,
+  hops: EncodeDirectPoolHop[]
+): bigint {
+  const firstHop = hops[0];
+  if (
+    firstHop &&
+    firstHop.tokenIn &&
+    firstHop.dexType !== 2 &&
+    firstHop.tokenIn.toLowerCase() === asset.toLowerCase()
+  ) {
+    return ethers.parseUnits(expectedQuoteOut, quoteDecimals);
+  }
+  return assetAmount;
+}
 
 const CHAIN_CONFIGS: Record<
   ChainKey,
@@ -3406,6 +3487,7 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       body.mevProtection === 'public_mempool'
         ? body.mevProtection
         : 'flashbots_fast';
+    const mevRoute = resolveMevRoute(cfg.chainIdNum, {}, mevProtection);
 
     const fetchDecimalsFromRpc = async (tokenAddr: string): Promise<number | null> => {
       try {
@@ -3501,14 +3583,8 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
         ? body.minProfitUsd
         : 0;
 
-    const mevRate =
-      mevProtection === 'flashbots_fast'
-        ? 0.06
-        : mevProtection === 'flashbots'
-          ? 0.08
-          : mevProtection === 'mev_blocker'
-            ? 0.04
-            : 0;
+    const builderTipBps = getBuilderTipBps(cfg.chainIdNum, safeAsset, mevProtection);
+    const mevRate = builderTipBps / 10_000;
     const estPreGasNetForMev = Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd);
     const baselineMevBribeUsd = Number((estPreGasNetForMev * mevRate).toFixed(2));
     const preGasProfitUsd =
@@ -3543,14 +3619,16 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
           (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
         );
 
-    const mevBribeUsd =
-      mevRate > 0
-        ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * mevRate).toFixed(2))
-        : 0;
-
-    const netProfitUsd = Number(
-      (grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - gasCostUsd - mevBribeUsd).toFixed(2)
+    const preTipNetProfitUsd =
+      grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - gasCostUsd;
+    const minProfitUsdTarget = Math.max(
+      minProfitUsd,
+      Math.max(0, preTipNetProfitUsd) * 0.7
     );
+    const mevBribeUsd = Number(
+      (Math.max(0, preTipNetProfitUsd - minProfitUsdTarget) * mevRate).toFixed(2)
+    );
+    const netProfitUsd = Number((preTipNetProfitUsd - mevBribeUsd).toFixed(2));
     const netRoiBps = Number(((netProfitUsd / borrowUsd) * 10_000).toFixed(2));
 
     const unitNetEdge =
@@ -3564,9 +3642,8 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       tokenPriceUsd: buyPriceUsd,
       decimals: baseDecimals,
     });
-    const minProfitUsdTarget = Math.max(0, netProfitUsd * 0.7);
     const minProfitParsed = parseUsdToTokenUnits({
-      usdAmount: minProfitUsdTarget,
+      usdAmount: minProfitUsdTarget + gasCostUsd,
       tokenPriceUsd: buyPriceUsd,
       decimals: baseDecimals,
       allowZero: true,
@@ -3583,7 +3660,7 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
             ? cfg.uniswapV3Factory
             : ZERO_ADDR;
     const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
-    const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
+    const lenderConfiguredValid = lenderSupportedByContract && lenderConfiguredOnChain;
 
     const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
     const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
@@ -3596,6 +3673,20 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
     const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
     const effectiveMode: 'simulation' | 'live' =
       serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
+    if (effectiveMode === 'live') {
+      try {
+        assertLiveMevRoute(
+          mevRoute,
+          cfg.chainIdNum,
+          mevProtection
+        );
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : 'Live MEV routing is not private.',
+        });
+        return;
+      }
+    }
 
     const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
       chainId: body.chainId,
@@ -3640,22 +3731,47 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       flashLoanProvider === 'uniswap_v3'
         ? (buyPoolAddress ?? sellPoolAddress ?? ZERO_ADDR)
         : lenderAddressOnChain;
+    const directPoolHops = buildDirectPoolHops(
+      safeAsset,
+      safeQuote,
+      buyPoolAddress,
+      sellPoolAddress,
+      buyRouter,
+      sellRouter,
+      body.buyPairAddress,
+      body.sellPairAddress
+    );
+    const firstHop = directPoolHops[0];
+    const hasDirectFlashSwap = Boolean(
+      firstHop &&
+      firstHop.tokenIn &&
+      firstHop.tokenIn.toLowerCase() === safeAsset.toLowerCase() &&
+      (firstHop.dexType === 0 || firstHop.dexType === 1)
+    );
+    const lenderValid = lenderConfiguredValid || hasDirectFlashSwap;
 
     let calldataHex = '0x';
     let calldataEncoded = false;
-    if (lenderValid && routersValid && (flashLoanProvider !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)) {
+    if (
+      directPoolHops.length >= 2 &&
+      lenderValid &&
+      routersValid &&
+      (hasDirectFlashSwap || flashLoanProvider !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)
+    ) {
       try {
         calldataHex = encodeExecuteFlashArbitrage({
           lender: flashLoanProvider,
           asset: safeAsset,
-          quoteAsset: safeQuote,
-          amount: borrowParsed.rawUnits,
-          buyRouter: sellRouter.routerAddress!,
-          sellRouter: buyRouter.routerAddress!,
-          buyCalldata,
-          sellCalldata,
+          amount: getExecutorBorrowAmount(
+            safeAsset,
+            borrowParsed.rawUnits,
+            quoteData.expectedQuoteOut,
+            quoteDecimals,
+            directPoolHops
+          ),
           minProfit: minProfitParsed.rawUnits,
-          expectedPool,
+          builderTipBps,
+          hops: directPoolHops,
         });
         calldataEncoded = true;
       } catch {
@@ -3785,7 +3901,9 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
               verifiedBalancerDepthUsd < borrowUsd
             ? 'warn'
             : 'pass',
-        detail: !lenderSupportedByContract
+        detail: hasDirectFlashSwap
+          ? 'First route pool provides Uniswap V2/V3 flash-swap borrowing; selected lender is fallback only'
+          : !lenderSupportedByContract
           ? `${flashLoanProvider} is not supported by FlashArbitrageExecutor.sol`
           : !lenderConfiguredOnChain
             ? `${flashLoanProvider} is not deployed on ${cfg.name}`
@@ -3844,11 +3962,13 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       },
       {
         label: 'MEV Protection Routing',
-        status: mevProtection === 'public_mempool' ? 'warn' : 'pass',
+        status: mevRoute.status === 'private_relay' ? 'pass' : 'warn',
         detail:
-          mevProtection === 'public_mempool'
-            ? 'Public mempool exposes tx to sandwich frontrunning'
-            : `Private orderflow via ${formatMevProtectionLabel(mevProtection)}`,
+          mevRoute.status === 'sequencer_direct'
+            ? 'Sequencer-direct ordering; priority gas and latency matter, but this is not private builder orderflow.'
+            : mevRoute.status === 'private_relay'
+              ? `Private orderflow via ${formatMevProtectionLabel(mevProtection)}`
+              : 'Public mempool exposes tx to sandwich frontrunning.',
       },
       {
         label: 'RPC Node Health',
@@ -3884,6 +4004,7 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       chainIdNum: cfg.chainIdNum,
       baseDecimals,
       quoteDecimals,
+      assetPriceUsd: buyPriceUsd,
       borrowAmountTokens: borrowParsed.tokenAmount,
       minProfitTokens: minProfitParsed.tokenAmount,
       borrowUsd,
@@ -3896,6 +4017,7 @@ app.post('/api/simulate', requireFirebaseAuth, async (req, res) => {
       gasCostUsd,
       l1DataFeeUsd,
       mevBribeUsd,
+      builderTipBps,
       netProfitUsd,
       netRoiBps,
       breakEvenBorrowUsd,
@@ -3990,12 +4112,34 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
     const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
     const effectiveMode: 'simulation' | 'live' =
       serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
+    if (effectiveMode === 'live') {
+      try {
+        assertLiveMevRoute(
+          resolveMevRoute(cfg.chainIdNum, {}, mevProtection),
+          cfg.chainIdNum,
+          mevProtection
+        );
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : 'Live MEV routing is not private.',
+        });
+        return;
+      }
+    }
 
     const [telemetry, nativePrices] = await Promise.all([
       getAllChainTelemetry(false),
       fetchNativeUsdPrices(),
     ]);
     const chainTele = telemetry.find((t) => t.chainId === chainId);
+    const estimatedBatchGasUnits = 115_000 + body.items.length * 248_000;
+    const estimatedBatchGasCostUsd = Number(
+      (
+        ((chainTele?.totalGasGwei ?? 10) * 1e-9 * estimatedBatchGasUnits *
+          (chainTele?.nativePriceUsd ?? 2500)) +
+        (chainTele?.l1DataFeeUsd ?? 0)
+      ).toFixed(4)
+    );
     const currentHeadBlock = chainTele?.blockNumber ?? 0;
 
     // Server-side non-conflicting & freshness validation across all batch items
@@ -4078,9 +4222,10 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
             ? cfg.uniswapV3Factory
             : ZERO_ADDR;
     const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
-    const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
+    const lenderConfiguredValid = lenderSupportedByContract && lenderConfiguredOnChain;
 
     const batchCalls: EncodeFlashArbitrageParams[] = [];
+    const batchProfitAssets: Array<{ priceUsd: number; decimals: number }> = [];
     const itemSummaries: BatchSimulationItemSummary[] = [];
 
     let totalBorrowUsd = 0;
@@ -4094,6 +4239,7 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
     for (const rawItem of body.items) {
       const safeAsset = validateRequiredAddress(rawItem.baseAddress, 'baseAddress');
       const safeQuote = validateRequiredAddress(rawItem.quoteAddress, 'quoteAddress');
+      const builderTipBps = getBuilderTipBps(cfg.chainIdNum, safeAsset, mevProtection);
       const borrowUsd = Number(rawItem.borrowUsd);
       const buyPriceUsd = Number(rawItem.buyPriceUsd);
       const sellPriceUsd = Number(rawItem.sellPriceUsd);
@@ -4141,21 +4287,19 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         borrowUsd / (2 * buyLiquidityUsd) + borrowUsd / (2 * sellLiquidityUsd);
       const slippageImpactUsd = borrowUsd * priceImpactFraction;
       const itemNetBeforeGasUsd = grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd;
-      const mevBribeUsd =
-        mevProtection === 'flashbots_fast'
-          ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.06).toFixed(2))
-          : mevProtection === 'flashbots'
-            ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.08).toFixed(2))
-            : mevProtection === 'mev_blocker'
-              ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.04).toFixed(2))
-              : 0;
+      const itemGasCostUsd = estimatedBatchGasCostUsd / body.items.length;
+      const itemNetAfterGasUsd = itemNetBeforeGasUsd - itemGasCostUsd;
+      const itemMinProfitUsd = Math.max(0, itemNetAfterGasUsd * 0.65);
+      const mevBribeUsd = Number(
+        (Math.max(0, itemNetAfterGasUsd - itemMinProfitUsd) * builderTipBps / 10_000).toFixed(2)
+      );
 
       const borrowParsed = parseUsdToTokenUnits({
         usdAmount: borrowUsd,
         tokenPriceUsd: buyPriceUsd,
         decimals: baseDecResult.decimals,
       });
-      const minProfitUsdTarget = Math.max(0, (itemNetBeforeGasUsd - mevBribeUsd) * 0.65);
+      const minProfitUsdTarget = itemMinProfitUsd + itemGasCostUsd;
       const minProfitParsed = parseUsdToTokenUnits({
         usdAmount: minProfitUsdTarget,
         tokenPriceUsd: buyPriceUsd,
@@ -4199,25 +4343,50 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
         flashLoanProvider === 'uniswap_v3'
           ? (buyPoolAddress ?? sellPoolAddress ?? ZERO_ADDR)
           : lenderAddressOnChain;
+      const directPoolHops = buildDirectPoolHops(
+        safeAsset,
+        safeQuote,
+        buyPoolAddress,
+        sellPoolAddress,
+        buyRouter,
+        sellRouter,
+        rawItem.buyPairAddress,
+        rawItem.sellPairAddress
+      );
+      const firstHop = directPoolHops[0];
+      const hasDirectFlashSwap = Boolean(
+        firstHop &&
+        firstHop.tokenIn &&
+        firstHop.tokenIn.toLowerCase() === safeAsset.toLowerCase() &&
+        (firstHop.dexType === 0 || firstHop.dexType === 1)
+      );
+      const lenderValid = lenderConfiguredValid || hasDirectFlashSwap;
 
       let itemEncoded = false;
       let itemError: string | null = null;
       if (
+        directPoolHops.length >= 2 &&
         lenderValid &&
         routersValid &&
-        (flashLoanProvider !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)
+        (hasDirectFlashSwap || flashLoanProvider !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)
       ) {
         batchCalls.push({
           lender: flashLoanProvider,
           asset: safeAsset,
-          quoteAsset: safeQuote,
-          amount: borrowParsed.rawUnits,
-          buyRouter: sellRouter.routerAddress!,
-          sellRouter: buyRouter.routerAddress!,
-          buyCalldata: legQuote.buyCalldata,
-          sellCalldata: legQuote.sellCalldata,
+          amount: getExecutorBorrowAmount(
+            safeAsset,
+            borrowParsed.rawUnits,
+            legQuote.quoteData.expectedQuoteOut,
+            quoteDecResult.decimals,
+            directPoolHops
+          ),
           minProfit: minProfitParsed.rawUnits,
-          expectedPool,
+          builderTipBps,
+          hops: directPoolHops,
+        });
+        batchProfitAssets.push({
+          priceUsd: buyPriceUsd,
+          decimals: baseDecResult.decimals,
         });
         itemEncoded = true;
       } else {
@@ -4401,6 +4570,52 @@ app.post('/api/batch-simulate', requireFirebaseAuth, async (req, res) => {
       : Number(
           (((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd) + l1DataFeeUsd).toFixed(4)
         );
+    const additionalBatchGasCostUsd = Math.max(0, gasCostUsd - estimatedBatchGasCostUsd);
+    if (additionalBatchGasCostUsd > 0 && batchCalls.length === batchProfitAssets.length) {
+      const additionalGasPerCallUsd = additionalBatchGasCostUsd / batchCalls.length;
+      for (let i = 0; i < batchCalls.length; i++) {
+        const profitAsset = batchProfitAssets[i]!;
+        const additionalProfit = parseUsdToTokenUnits({
+          usdAmount: additionalGasPerCallUsd,
+          tokenPriceUsd: profitAsset.priceUsd,
+          decimals: profitAsset.decimals,
+          allowZero: true,
+        });
+        batchCalls[i]!.minProfit += additionalProfit.rawUnits;
+      }
+      try {
+        batchCalldataHex = encodeExecuteBatchFlashArbitrage(batchCalls);
+        batchCalldataEncoded = true;
+      } catch {
+        batchCalldataHex = '0x';
+        batchCalldataEncoded = false;
+        ethCallPassed = false;
+        ethCallRevertReason = 'Could not encode gas-adjusted batch executor calldata.';
+      }
+
+      if (
+        ethCallPassed &&
+        executorDetails.hasCode &&
+        executorDetails.supportsBatchMethod &&
+        batchCalldataEncoded
+      ) {
+        const simCaller = explicitCaller ?? executorDetails.ownerAddress ?? targetContract;
+        try {
+          await jsonRpcWithFallback(cfg.rpcUrls, 'eth_call', [
+            { from: simCaller, to: targetContract, data: batchCalldataHex },
+            'latest',
+          ]);
+        } catch (err) {
+          ethCallPassed = false;
+          const msg = err instanceof Error ? err.message : 'Gas-adjusted batch execution reverted';
+          const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
+          const decoded = hexMatch
+            ? decodeEvmRevertData(hexMatch[0])
+            : decodeEvmRevertData(encodeErrorString(msg));
+          ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+        }
+      }
+    }
     const baselineGasCostUsd = Number(
       (((baseGasGwei + priorityGasGwei) * 1e-9 * individualGasUnitsBaseline * nativePriceUsd) + l1DataFeeUsd * body.items.length).toFixed(4)
     );
@@ -5803,7 +6018,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
 
     // 1. Live lender + pinned block verification on allowlisted chain RPC (or validated fork RPC)
     const startT = performance.now();
-    const [lenderReport, nativePrices] = await Promise.all([
+    const [lenderReport, nativePrices, telemetry] = await Promise.all([
       verifyLiveLenders({
         chainId: body.chainId,
         chainIdNum: cfg.chainIdNum,
@@ -5814,7 +6029,17 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
         customRpcUrl: customForkRpcUrl,
       }),
       fetchNativeUsdPrices(),
+      getAllChainTelemetry(false),
     ]);
+    const chainTele = telemetry.find((item) => item.chainId === body.chainId);
+    const estimatedForkGasUnits = 345_000;
+    const estimatedForkGasCostUsd = Number(
+      (
+        ((chainTele?.totalGasGwei ?? 10) * 1e-9 * estimatedForkGasUnits *
+          (chainTele?.nativePriceUsd ?? nativePrices[cfg.llamaNativeId] ?? 2500)) +
+        (chainTele?.l1DataFeeUsd ?? (cfg.isL2 ? 0.04 : 0))
+      ).toFixed(4)
+    );
 
     let lender: Exclude<FlashLoanProviderKey, 'spark_dai'>;
     if (explicitLender) {
@@ -5857,7 +6082,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     const executorHasCode = executorDetails.hasCode;
     const callerAddress = explicitCallerAddress ?? executorDetails.ownerAddress ?? executorAddress;
 
-    // 3. Resolve quote decimals, query live DEX quoters, encode swap leg calldata, and build ArbParams
+    // 3. Resolve quote decimals, query live DEX quoters, and build the packed route.
     const quoteDecResult = await resolveTokenDecimals({
       chainId: body.chainId,
       address: quoteAddress,
@@ -5882,7 +6107,7 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       decimals: assetDecimals,
     });
     const minProfitParsed = parseUsdToTokenUnits({
-      usdAmount: minProfitUsd,
+      usdAmount: minProfitUsd + estimatedForkGasCostUsd,
       tokenPriceUsd: lenderReport.assetPriceUsd,
       decimals: assetDecimals,
       allowZero: true,
@@ -5904,6 +6129,27 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     const requestedMode = body.executionMode === 'live' ? 'live' : 'simulation';
     const effectiveMode: 'simulation' | 'live' =
       serverPolicy.liveExecutionEnabled && requestedMode === 'live' ? 'live' : 'simulation';
+    const mevProtection: MevProtectionMode =
+      body.mevProtection === 'flashbots_fast' ||
+      body.mevProtection === 'flashbots' ||
+      body.mevProtection === 'mev_blocker' ||
+      body.mevProtection === 'public_mempool'
+        ? body.mevProtection
+        : 'flashbots_fast';
+    if (effectiveMode === 'live') {
+      try {
+        assertLiveMevRoute(
+          resolveMevRoute(cfg.chainIdNum, {}, mevProtection),
+          cfg.chainIdNum,
+          mevProtection
+        );
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : 'Live MEV routing is not private.',
+        });
+        return;
+      }
+    }
 
     const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
       chainId: body.chainId,
@@ -5939,22 +6185,45 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
       lender === 'uniswap_v3'
         ? lenderItem?.contractAddress ?? ZERO_ADDR
         : lenderItem?.contractAddress ?? cfg.aavePoolAddress;
+    const directPoolHops = buildDirectPoolHops(
+      assetAddress,
+      quoteAddress,
+      buyPoolAddress,
+      sellPoolAddress,
+      buyRouter,
+      sellRouter,
+      body.buyPairAddress,
+      body.sellPairAddress
+    );
 
     let calldataHex = '0x';
     let calldataEncoded = false;
-    if (routersValid && (lender !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)) {
+    const firstHop = directPoolHops[0];
+    const hasDirectFlashSwap = Boolean(
+      firstHop &&
+      firstHop.tokenIn &&
+      firstHop.tokenIn.toLowerCase() === assetAddress.toLowerCase() &&
+      (firstHop.dexType === 0 || firstHop.dexType === 1)
+    );
+    if (
+      directPoolHops.length >= 2 &&
+      routersValid &&
+      (hasDirectFlashSwap || lender !== 'uniswap_v3' || expectedPool !== ZERO_ADDR)
+    ) {
       try {
         calldataHex = encodeExecuteFlashArbitrage({
           lender,
           asset: assetAddress,
-          quoteAsset: quoteAddress,
-          amount: amountWei,
-          buyRouter: sellRouter.routerAddress!,
-          sellRouter: buyRouter.routerAddress!,
-          buyCalldata,
-          sellCalldata,
+          amount: getExecutorBorrowAmount(
+            assetAddress,
+            amountWei,
+            quoteData.expectedQuoteOut,
+            quoteDecimals,
+            directPoolHops
+          ),
           minProfit: minProfitWei,
-          expectedPool,
+          builderTipBps: getBuilderTipBps(cfg.chainIdNum, assetAddress, mevProtection),
+          hops: directPoolHops,
         });
         calldataEncoded = true;
       } catch {
@@ -5998,8 +6267,6 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
     const priceImpactBps = priceImpactFrac * 10_000;
     const slippageUsd = borrowUsd * priceImpactFrac;
 
-    const telemetry = await getAllChainTelemetry(false);
-    const chainTele = telemetry.find((t) => t.chainId === body.chainId);
     const gasUsd = chainTele?.estFlashSwapGasUsd ?? 0.5;
     const netProfitUsd = Number((grossSpreadUsd - dexFeesUsd - flashFeeUsd - slippageUsd - gasUsd).toFixed(2));
     const balanceDeltaTokens = Number((netProfitUsd / Math.max(lenderReport.assetPriceUsd, 0.01)).toFixed(6));

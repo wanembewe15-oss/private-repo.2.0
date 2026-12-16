@@ -1,9 +1,8 @@
 import {
-  FLASHBOTS_MAINNET_FAST,
-  FLASHBOTS_MAINNET_STANDARD,
   MEV_BLOCKER_MAINNET,
   isValidSignedRawTxHex,
   isValidTxHash,
+  resolveFlashbotsRpcTarget,
 } from '../lib/flashbots.ts';
 import type { ChainKey, MevProtectionMode } from '../types/arbitrage.ts';
 
@@ -48,6 +47,8 @@ const CHAIN_KEYS = Object.fromEntries(
   Object.entries(CHAIN_IDS).map(([key, id]) => [id, key as ChainKey])
 ) as Partial<Record<number, ChainKey>>;
 
+const LOCAL_OR_TEST_CHAIN_IDS = new Set([5, 1337, 31337, 11155111]);
+
 const DIRECT_RPC_URLS: Partial<Record<number, string>> = {
   1: 'https://ethereum-rpc.publicnode.com',
   10: 'https://mainnet.optimism.io',
@@ -56,6 +57,7 @@ const DIRECT_RPC_URLS: Partial<Record<number, string>> = {
   8453: 'https://mainnet.base.org',
   42161: 'https://arb1.arbitrum.io/rpc',
   43114: 'https://api.avax.network/ext/bc/C/rpc',
+  11155111: 'https://rpc.sepolia.org',
 };
 
 function normalizeChainId(chainId: number | ChainKey): number {
@@ -90,6 +92,29 @@ function resolveConfiguredRpc(
     return { warning: `The configured private RPC URL for chain ${chainId} must use HTTPS.` };
   }
   return { endpointUrl: url.toString() };
+}
+
+export function assertLiveMevRoute(
+  route: Pick<MevRoute, 'protected' | 'providerLabel'> & Partial<Pick<MevRoute, 'status'>>,
+  chainId: number | ChainKey,
+  requestedMode?: MevProtectionMode
+): void {
+  if (requestedMode && requestedMode !== 'public_mempool' && route.status === 'public_mempool') {
+    throw new Error(
+      `No private relay is available for chain ${String(chainId)} in ${requestedMode} mode.`
+    );
+  }
+  if (route.protected) return;
+  const chainIdNum = normalizeChainId(chainId);
+  const allowPublicMempool =
+    typeof process !== 'undefined' &&
+    process.env.ALLOW_PUBLIC_MEMPOOL === 'true' &&
+    LOCAL_OR_TEST_CHAIN_IDS.has(chainIdNum);
+  if (!allowPublicMempool) {
+    throw new Error(
+      `Live execution requires a private relay or sequencer route; ${route.providerLabel} is unprotected. Set ALLOW_PUBLIC_MEMPOOL=true only for local/testnet testing.`
+    );
+  }
 }
 
 export function resolveMevRoute(
@@ -127,8 +152,8 @@ export function resolveMevRoute(
   }
 
   const mode = normalizeProtectionSetting(mevProtectionDefault);
-  if (chainIdNum === 1) {
-    if (mode === 'mev_blocker') {
+  if (chainIdNum === 1 || chainIdNum === 11155111) {
+    if (mode === 'mev_blocker' && chainIdNum === 1) {
       return {
         protected: true,
         status: 'private_relay',
@@ -139,7 +164,17 @@ export function resolveMevRoute(
       };
     }
     if (mode === 'flashbots' || mode === 'flashbots_fast') {
-      const target = mode === 'flashbots' ? FLASHBOTS_MAINNET_STANDARD : FLASHBOTS_MAINNET_FAST;
+      const target = resolveFlashbotsRpcTarget(mode, chainIdNum);
+      if (!target) {
+        return {
+          protected: false,
+          status: 'public_mempool',
+          endpointUrl: DIRECT_RPC_URLS[chainIdNum] ?? '',
+          providerLabel: 'Public RPC (Unprotected)',
+          revertProtection: false,
+          warning: `No private relay is available for chain ${chainIdNum}.`,
+        };
+      }
       return {
         protected: true,
         status: 'private_relay',
@@ -181,14 +216,7 @@ export async function sendMevProtectedTransaction({
   }
 
   const route = resolveMevRoute(chainId, customPrivateRpcUrls, mevProtectionDefault);
-  if (mevProtectionDefault === true && !route.protected) {
-    throw new Error(`MEV protection is required, but ${route.providerLabel} is unprotected.`);
-  }
-  if (typeof mevProtectionDefault !== 'boolean' &&
-    mevProtectionDefault !== 'public_mempool' &&
-    !route.protected) {
-    throw new Error(`MEV protection is required, but ${route.providerLabel} is unprotected.`);
-  }
+  assertLiveMevRoute(route, chainId);
   if (!route.endpointUrl) {
     throw new Error(`No transaction RPC endpoint is configured for chain ${String(chainId)}.`);
   }

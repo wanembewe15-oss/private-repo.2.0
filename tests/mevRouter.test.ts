@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveMevRoute, sendMevProtectedTransaction } from '../src/utils/mevRouter.ts';
+import {
+  assertLiveMevRoute,
+  resolveMevRoute,
+  sendMevProtectedTransaction,
+} from '../src/utils/mevRouter.ts';
 
 const noCustomRpc = {};
 const signedTx = `0x${'ab'.repeat(32)}`;
@@ -17,6 +21,10 @@ test('resolves Ethereum Flashbots and MEV Blocker routes', () => {
   assert.equal(mevBlocker.providerLabel, 'MEV Blocker');
   assert.equal(mevBlocker.revertProtection, true);
   assert.equal(mevBlocker.endpointUrl, 'https://rpc.mevblocker.io/noreverts');
+
+  const sepolia = resolveMevRoute(11155111, noCustomRpc, 'flashbots_fast');
+  assert.equal(sepolia.protected, true);
+  assert.equal(sepolia.endpointUrl, 'https://rpc-sepolia.flashbots.net');
 });
 
 test('resolves sequencer-direct and custom/private versus public routes', () => {
@@ -24,6 +32,7 @@ test('resolves sequencer-direct and custom/private versus public routes', () => 
   assert.equal(sequencer.status, 'sequencer_direct');
   assert.equal(sequencer.protected, true);
   assert.equal(sequencer.providerLabel, 'Sequencer Direct');
+  assert.doesNotThrow(() => assertLiveMevRoute(sequencer, 42161, 'flashbots_fast'));
 
   const privatePolygon = resolveMevRoute(137, { polygon: 'https://rpc.example.test' }, true);
   assert.equal(privatePolygon.protected, true);
@@ -33,6 +42,10 @@ test('resolves sequencer-direct and custom/private versus public routes', () => 
   assert.equal(publicPolygon.protected, false);
   assert.equal(publicPolygon.status, 'public_mempool');
   assert.equal(publicPolygon.providerLabel, 'Public RPC (Unprotected)');
+  assert.throws(
+    () => assertLiveMevRoute(publicPolygon, 137, 'flashbots_fast'),
+    /No private relay is available for chain 137/
+  );
 });
 
 test('blocks a signed transaction before broadcasting when protection is required', async () => {
@@ -48,10 +61,51 @@ test('blocks a signed transaction before broadcasting when protection is require
         customPrivateRpcUrls: noCustomRpc,
         mevProtectionDefault: true,
       }),
-      /MEV protection is required/
+      /requires a private relay or sequencer route/
     );
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('rejects public-mempool live routing unless explicitly enabled for a test chain', () => {
+  const previous = process.env.ALLOW_PUBLIC_MEMPOOL;
+  try {
+    delete process.env.ALLOW_PUBLIC_MEMPOOL;
+    const publicMainnet = resolveMevRoute(1, noCustomRpc, 'public_mempool');
+    assert.throws(() => assertLiveMevRoute(publicMainnet, 1), /requires a private relay or sequencer route/);
+
+    process.env.ALLOW_PUBLIC_MEMPOOL = 'true';
+    const publicSepolia = resolveMevRoute(11155111, noCustomRpc, 'public_mempool');
+    assert.doesNotThrow(() => assertLiveMevRoute(publicSepolia, 11155111));
+    assert.throws(() => assertLiveMevRoute(publicMainnet, 1), /local\/testnet testing/);
+  } finally {
+    if (previous === undefined) delete process.env.ALLOW_PUBLIC_MEMPOOL;
+    else process.env.ALLOW_PUBLIC_MEMPOOL = previous;
+  }
+});
+
+test('public-mempool transactions are rejected before network submission by default', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('Public submission should never be reached.');
+  };
+  const previous = process.env.ALLOW_PUBLIC_MEMPOOL;
+  delete process.env.ALLOW_PUBLIC_MEMPOOL;
+  try {
+    await assert.rejects(
+      sendMevProtectedTransaction({
+        chainId: 1,
+        signedTx,
+        customPrivateRpcUrls: noCustomRpc,
+        mevProtectionDefault: 'public_mempool',
+      }),
+      /requires a private relay or sequencer route/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous === undefined) delete process.env.ALLOW_PUBLIC_MEMPOOL;
+    else process.env.ALLOW_PUBLIC_MEMPOOL = previous;
   }
 });
 

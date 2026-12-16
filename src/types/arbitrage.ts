@@ -236,6 +236,7 @@ export interface SimulationResult {
   chainIdNum: number;
   baseDecimals: number;
   quoteDecimals: number;
+  assetPriceUsd?: number;
   borrowAmountTokens: number;
   minProfitTokens: number;
   borrowUsd: number;
@@ -248,6 +249,7 @@ export interface SimulationResult {
   gasCostUsd: number;
   l1DataFeeUsd: number;
   mevBribeUsd: number;
+  builderTipBps?: number;
   netProfitUsd: number;
   netRoiBps: number;
   breakEvenBorrowUsd: number;
@@ -344,6 +346,7 @@ export interface ForkSimulationRequest {
   minProfitUsd: number;
   executorAddress: string;
   executionMode?: 'simulation' | 'live';
+  mevProtection?: MevProtectionMode;
   callerAddress?: string;
   buyCalldata?: string;
   sellCalldata?: string;
