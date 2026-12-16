@@ -469,6 +469,7 @@ export function ForkSimulator({
         if (cancelled) return;
         if (!('buyPool' in resolved)) {
           setPoolResolutionFallback(true);
+          setError(null);
           return;
         }
         if (!manualBuyPool) setBuyPoolAddressInput(resolved.buyPool.poolAddress);
@@ -558,6 +559,10 @@ export function ForkSimulator({
       : 'simulation';
 
   const runSimulation = async () => {
+    if (poolResolutionFallback) {
+      setError(null);
+      return;
+    }
     if (!isAuthenticated) {
       setError('Sign in with Google to run server-side fork simulations.');
       onRequestAuth?.();
@@ -1014,7 +1019,7 @@ export function ForkSimulator({
               {poolResolutionLoading
                 ? 'Resolving and verifying both pools on-chain...'
                 : poolResolutionError ?? (poolResolutionFallback
-                  ? 'No verified pools found; spot-price fallback is active.'
+                  ? 'No verified pools found; spot fallback is active, but simulation requires verified pool addresses.'
                   : 'Pool addresses and DEX metadata are resolved for the selected pair.')}
             </div>
             <input
@@ -1049,7 +1054,7 @@ export function ForkSimulator({
             {mevRoute.status === 'sequencer_direct' ? 'Sequencer Direct' : mevRoute.protected && mevRoute.revertProtection ? `${mevRoute.providerLabel.startsWith('Flashbots Protect') ? 'Flashbots Protect' : mevRoute.providerLabel} · Revert-Safe` : mevRoute.protected ? mevRoute.providerLabel : 'Public RPC Warning'}
           </div>
           <div className="mt-3 space-y-2">
-            <button type="button" onClick={() => void runSimulation()} disabled={loading} className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded vektor-tricolor-btn font-sans text-xs disabled:opacity-50 cursor-pointer">
+            <button type="button" onClick={() => void runSimulation()} disabled={loading || poolResolutionLoading || poolResolutionFallback || Boolean(poolResolutionError) || !ethers.isAddress(buyPoolAddressInput) || !ethers.isAddress(sellPoolAddressInput)} className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded vektor-tricolor-btn font-sans text-xs disabled:opacity-50 cursor-pointer">
               <Play className="h-3.5 w-3.5" />
               <span>{loading ? 'Running fork simulation...' : 'Run fork simulation'}</span>
             </button>

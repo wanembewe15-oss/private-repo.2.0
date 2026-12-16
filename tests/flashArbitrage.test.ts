@@ -56,7 +56,11 @@ import {
   getDirectPoolDexType,
 } from '../src/lib/swapCalldata.ts';
 import { getBuilderTipBps } from '../src/lib/builderTips.ts';
-import { findIndexedDexPool, findIndexedDexPoolCandidates } from '../src/lib/poolResolution.ts';
+import {
+  findIndexedDexPool,
+  findIndexedDexPoolCandidates,
+  mergeIndexedDexPools,
+} from '../src/lib/poolResolution.ts';
 import {
   applySlippageFloor,
   quoteDexLegOnChain,
@@ -902,6 +906,16 @@ test('Quote Data & Pool Parsing: extracts Curve/Balancer compound pool IDs and s
     assert.equal(findIndexedDexPool(pools, 'base', 'PancakeSwap V2', tokenA, tokenB)?.pairAddress,
       '0x4444444444444444444444444444444444444444');
     assert.equal(findIndexedDexPool(pools, 'base', 'PancakeSwap V3', tokenA, tokenA), null);
+    const mergedPairIndexes = mergeIndexedDexPools(
+      [pools[0]],
+      [{ ...pools[0], liquidity: { usd: 2_000 } }, pools[1]]
+    );
+    assert.equal(mergedPairIndexes.length, 2);
+    assert.equal(mergedPairIndexes[0].liquidity?.usd, 2_000);
+    assert.equal(
+      findIndexedDexPool(mergedPairIndexes, 'base', 'PancakeSwap V3', tokenB, tokenA)?.pairAddress,
+      pools[0].pairAddress
+    );
   });
   assert.equal(usdcOut, 6_400_000_000n);
   assert.equal(applySlippageFloor(usdcOut, 25), 6_384_000_000n);

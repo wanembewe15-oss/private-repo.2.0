@@ -11,6 +11,20 @@ export interface IndexedDexPool {
   liquidity?: { usd?: number };
 }
 
+export function mergeIndexedDexPools(
+  ...poolGroups: readonly (readonly IndexedDexPool[])[]
+): IndexedDexPool[] {
+  const merged = new Map<string, IndexedDexPool>();
+  for (const pool of poolGroups.flat()) {
+    const key = pool.pairAddress.toLowerCase();
+    const existing = merged.get(key);
+    if (!existing || (pool.liquidity?.usd ?? 0) > (existing.liquidity?.usd ?? 0)) {
+      merged.set(key, pool);
+    }
+  }
+  return [...merged.values()];
+}
+
 const DEX_BRANDS: Record<string, string[]> = {
   uniswap: ['uniswap'],
   pancakeswap: ['pancake', 'pancakeswap'],

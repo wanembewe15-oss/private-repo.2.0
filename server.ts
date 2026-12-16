@@ -88,6 +88,7 @@ import {
 } from './src/lib/dexQuoter.ts';
 import {
   findIndexedDexPoolCandidates,
+  mergeIndexedDexPools,
   type IndexedDexPool,
 } from './src/lib/poolResolution.ts';
 import { encodeDexLegSwapCalldata, getDirectPoolDexType } from './src/lib/swapCalldata.ts';
@@ -5646,12 +5647,27 @@ async function getDexScreenerPools(tokenAddress: string, chainId: ChainKey): Pro
   return pools;
 }
 
+async function getDexScreenerPoolsForPair(
+  tokenA: string,
+  tokenB: string,
+  chainId: ChainKey
+): Promise<IndexedDexPool[]> {
+  const results = await Promise.allSettled([
+    getDexScreenerPools(tokenA, chainId),
+    getDexScreenerPools(tokenB, chainId),
+  ]);
+  return mergeIndexedDexPools(
+    ...results.map((result) => result.status === 'fulfilled' ? result.value : [])
+  );
+}
+
 async function resolveForkPool(params: {
   chainId: ChainKey;
   dexName: string;
   tokenIn: string;
   tokenOut: string;
   rpcUrls: string[];
+  indexedPools?: IndexedDexPool[];
   manualPoolAddress?: string;
   manualPoolId?: string;
 }): Promise<ResolvedForkPool> {
@@ -5668,7 +5684,7 @@ async function resolveForkPool(params: {
   }
   const indexedPools = manualPool
     ? []
-    : await getDexScreenerPools(params.tokenIn, params.chainId);
+    : params.indexedPools ?? await getDexScreenerPools(params.tokenIn, params.chainId);
   const candidates = manualPool
     ? [{ pairAddress: ethers.getAddress(manualPool) }]
     : findIndexedDexPoolCandidates(
@@ -5810,6 +5826,9 @@ app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
       res.status(400).json({ error: 'Both Buy and Sell DEX selections are required.' });
       return;
     }
+    const indexedPools = body.buyPairAddress?.trim() && body.sellPairAddress?.trim()
+      ? []
+      : await getDexScreenerPoolsForPair(asset, quote, body.chainId);
     let buyPool: ResolvedForkPool;
     let sellPool: ResolvedForkPool;
     try {
@@ -5820,6 +5839,7 @@ app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
           tokenIn: quote,
           tokenOut: asset,
           rpcUrls: cfg.rpcUrls,
+          indexedPools,
           manualPoolAddress: body.buyPairAddress,
           manualPoolId: body.buyPoolId,
         }),
@@ -5829,6 +5849,7 @@ app.post('/api/fork-resolve-pools', requireFirebaseAuth, async (req, res) => {
           tokenIn: asset,
           tokenOut: quote,
           rpcUrls: cfg.rpcUrls,
+          indexedPools,
           manualPoolAddress: body.sellPairAddress,
           manualPoolId: body.sellPoolId,
         }),
