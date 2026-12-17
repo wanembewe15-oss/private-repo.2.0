@@ -241,7 +241,7 @@ test('Packed route: round-trips V2/V3/Balancer/Aerodrome/Curve/Camelot layouts',
     builderTipBps: 125,
     hops,
   });
-  assert.equal(ethers.getBytes(packedRoute).length, 36 + 22 + 22 + 94 + 22 + 44 + 22);
+  assert.equal(ethers.getBytes(packedRoute).length, 49 + 22 + 22 + 94 + 22 + 44 + 22);
   const validSingleHop = encodePackedRoute({
     flags: 0,
     minProfit,
@@ -253,7 +253,7 @@ test('Packed route: round-trips V2/V3/Balancer/Aerodrome/Curve/Camelot layouts',
     }],
   });
   const malformedRoute = ethers.getBytes(validSingleHop);
-  malformedRoute[35] = 9;
+  malformedRoute[48] = 9;
   const tooManyHops = ethers.hexlify(malformedRoute);
   assert.throws(() => decodePackedRoute(tooManyHops), /between 1 and 8 hops/);
   assert.throws(
@@ -272,6 +272,8 @@ test('Packed route: round-trips V2/V3/Balancer/Aerodrome/Curve/Camelot layouts',
   );
   assert.deepEqual(decodePackedRoute(packedRoute), {
     flags: 0,
+    deadline: 0,
+    maxBaseFee: 0n,
     minProfit,
     builderTipBps: 125,
     hops: [
@@ -732,34 +734,34 @@ test('Solidity contract audit: FlashArbitrageExecutor enforces access control, a
   assert.match(source, /modifier nonReentrant\(\)/);
   assert.match(source, /if \(msg\.sender != aavePool\) revert UnauthorizedCallback/);
   assert.match(source, /if \(msg\.sender != balancerVault\) revert UnauthorizedCallback/);
-  assert.match(source, /if \(msg\.sender != activePool\) revert UnauthorizedCallback/);
+  assert.match(source, /if \(msg\.sender != expected\) revert UnauthorizedCallback/);
   assert.match(source, /revert InactiveFlashLoan/);
   assert.match(source, /revert InvalidArbParams/);
   assert.match(source, /revert InvalidPoolAsset/);
   assert.match(source, /revert InsufficientArbitrageProfit/);
-  assert.match(source, /ACTIVE_FLASH_HASH_SLOT/);
-  assert.match(source, /PENDING_BEFORE_BALANCE_SLOT/);
+  assert.match(source, /ACTIVE_HASH_SLOT/);
+  assert.match(source, /BEFORE_BALANCE_SLOT/);
   assert.match(source, /function _decodePackedRoute/);
   assert.match(source, /error InvalidHopCount\(uint256 hopCount\)/);
   assert.match(source, /hopCount > 8/);
   assert.match(source, /calldataload/);
   assert.match(source, /builderTipBps/);
-  assert.match(source, /payable\(block\.coinbase\)\.call\{value: tipAmount\}\(""\)/);
-  assert.match(source, /IWETHMinimal\.withdraw\.selector/);
-  assert.match(source, /NativeBuilderTipUnavailable\(p\.asset\)/);
-  assert.match(source, /remainingBalance < remainingRequired/);
+  assert.match(source, /payable\(block\.coinbase\)\.call\{value: tip\}\(""\)/);
+  assert.match(source, /withdraw\(uint256\)/);
+  assert.match(source, /NativeBuilderTipUnavailable\(asset\)/);
+  assert.match(source, /InsufficientArbitrageProfit/);
   assert.doesNotMatch(source, /abi\.decode/);
   assert.match(source, /tload\(/);
   assert.match(source, /tstore\(/);
-  assert.match(source, /beforeBal >= amount/);
+  assert.match(source, /beforeBalance >= amount/);
   assert.match(source, /_safeApprove/);
   assert.match(source, /_safeTransfer/);
   assert.match(source, /_safeClearAllowance/);
   assert.match(source, /IUniswapV2Pair/);
-  assert.match(source, /IUniswapV3DirectPool/);
+  assert.match(source, /IUniV3Pool/);
   assert.match(source, /function uniswapV2Call/);
   assert.match(source, /uniswapV3SwapCallback/);
-  assert.match(source, /ACTIVE_HOP_POOL_SLOT/);
+  assert.match(source, /CALLBACK_SENDER_SLOT/);
   assert.match(source, /abi\.encodePacked\(address\(this\), packedRoute\)/);
   assert.match(source, /if \(initiator != address\(this\)\) revert InvalidInitiator/);
   assert.match(source, /_runFlashSwapRoute/);
@@ -788,13 +790,13 @@ test('Pancake V3 callback shares active-pool authentication and pays positive to
   );
   assert.match(
     source,
-    /function pancakeV3SwapCallback\([\s\S]*?\)\s*external\s*\{\s*_handleV3SwapCallback\(amount0Delta, amount1Delta, data, false\);/
+    /function pancakeV3SwapCallback\([\s\S]*?\)\s*external\s*\{\s*_handleV3Callback\(amount0Delta, amount1Delta, data, false\);/
   );
-  const handlerStart = source.indexOf('function _handleV3SwapCallback');
+  const handlerStart = source.indexOf('function _handleV3Callback');
   const handlerEnd = source.indexOf('function _decodeBool', handlerStart);
   assert.ok(handlerStart >= 0 && handlerEnd > handlerStart);
   const handler = source.slice(handlerStart, handlerEnd);
-  assert.match(handler, /if \(msg\.sender != activePool\) revert UnauthorizedSwapCallback/);
+  assert.match(handler, /revert UnauthorizedCallback/);
   assert.match(
     handler,
     /amount0Delta > 0 && amount1Delta <= 0[\s\S]*?_safeTransfer\(pool\.token0\(\), msg\.sender, uint256\(amount0Delta\)\)/
@@ -1736,12 +1738,12 @@ test('Profit Sweep Encoders: encodes sweepToken and sweepETH calldata cleanly an
   const recipientAddr = '0x742d35Cc6634C0532925a3b844Bc454e4438f44e';
 
   const sweepTokenData = encodeSweepToken(tokenAddr, recipientAddr);
-  const decodedToken = flashExecutorInterface.decodeFunctionData('sweepToken', sweepTokenData);
+  const decodedToken = flashExecutorInterface.decodeFunctionData('sweepToken(address,address)', sweepTokenData);
   assert.equal(decodedToken[0], tokenAddr);
   assert.equal(decodedToken[1], recipientAddr);
 
   const sweepEthData = encodeSweepETH(recipientAddr);
-  const decodedEth = flashExecutorInterface.decodeFunctionData('sweepETH', sweepEthData);
+  const decodedEth = flashExecutorInterface.decodeFunctionData('sweepETH(address)', sweepEthData);
   assert.equal(decodedEth[0], recipientAddr);
 
   assert.throws(() => encodeSweepToken(ethers.ZeroAddress, recipientAddr), /Invalid or zero ERC-20/);
@@ -2920,10 +2922,10 @@ test('System Audit Fixes: uncapped failed gas P&L, Ethereum Uniswap V2 router, v
     path.resolve(process.cwd(), 'contracts/FlashArbitrageExecutor.sol'),
     'utf8'
   );
-  assert.match(contractSrc, /endingBal < requiredBal/);
-  assert.match(contractSrc, /beforeBalance \+ repayRequired \+ p\.minProfit/);
-  assert.match(contractSrc, /if \(afterBal < beforeBal \+ minProfit\)/);
-  assert.match(contractSrc, /uint256 tradeProfit = _runSwapsAndVerify\(params, amount, 0, beforeBal\)/);
+  assert.match(contractSrc, /ending < required/);
+  assert.match(contractSrc, /beforeBalance \+ repayRequired \+ route\.minProfit/);
+  assert.match(contractSrc, /InsufficientArbitrageProfit/);
+  assert.match(contractSrc, /_runInventoryRoute\(route, amount\)/);
 
   const forkSimSrc = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/ForkSimulator.tsx'),

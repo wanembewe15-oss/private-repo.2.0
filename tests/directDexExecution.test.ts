@@ -306,7 +306,7 @@ test(
             ) {
               return false;
             }
-            return error.revert.name === 'UnauthorizedSwapCallback';
+            return error.revert.name === 'UnauthorizedCallback';
           }
         );
       }

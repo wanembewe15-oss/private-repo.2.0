@@ -8,10 +8,15 @@ export const FLASH_EXECUTOR_SOLC_VERSION = FLASH_EXECUTOR_ARTIFACT.solcVersion;
 
 export const flashExecutorInterface = new ethers.Interface(FLASH_EXECUTOR_ABI);
 
+export const FLAG_AUTO_SWEEP = 0x01;
+export const FLAG_INVENTORY_ONLY = 0x02;
+const ALLOWED_FLAGS_MASK = FLAG_AUTO_SWEEP | FLAG_INVENTORY_ONLY;
+
 export const LENDER_TYPE_INDEX = {
   aave_v3: 0,
   balancer_v2: 1,
   uniswap_v3: 2,
+  uniswap_v2: 3,
 } as const;
 
 export type SupportedExecutorLender = keyof typeof LENDER_TYPE_INDEX;
@@ -19,7 +24,12 @@ export type SupportedExecutorLender = keyof typeof LENDER_TYPE_INDEX;
 export function isSupportedExecutorLender(
   provider: FlashLoanProviderKey | string
 ): provider is SupportedExecutorLender {
-  return provider === 'aave_v3' || provider === 'balancer_v2' || provider === 'uniswap_v3';
+  return (
+    provider === 'aave_v3' ||
+    provider === 'balancer_v2' ||
+    provider === 'uniswap_v3' ||
+    provider === 'uniswap_v2'
+  );
 }
 
 export interface EncodeFlashArbitrageParams {
@@ -28,6 +38,8 @@ export interface EncodeFlashArbitrageParams {
   amount: bigint;
   minProfit: bigint;
   flags?: number;
+  deadline?: number | bigint;
+  maxBaseFee?: bigint;
   builderTipBps?: number;
   hops: readonly EncodeDirectPoolHop[];
 }
@@ -43,21 +55,24 @@ export interface EncodeDirectPoolHop {
   curveJ?: number;
 }
 
-/**
- * Packs flags:uint8, minProfit:uint256, builderTipBps:uint16, hopCount:uint8, then
- * 22-byte hops (dexType:uint8, direction:uint8, pool:address). Balancer appends
- * poolId:bytes32 | tokenIn:address | tokenOut:address; Curve appends i:uint8 | j:uint8 |
- * tokenIn:address. Aerodrome, V3 forks, and Camelot V3 use the standard layout.
- */
 export function encodePackedRoute(params: Pick<
   EncodeFlashArbitrageParams,
-  'flags' | 'minProfit' | 'builderTipBps' | 'hops'
+  'flags' | 'deadline' | 'maxBaseFee' | 'minProfit' | 'builderTipBps' | 'hops'
 >): string {
   const flags = params.flags ?? 0;
+  const deadline = BigInt(params.deadline ?? 0);
+  const maxBaseFee = params.maxBaseFee ?? 0n;
   const builderTipBps = params.builderTipBps ?? 0;
   const hops = params.hops;
-  if (!Number.isInteger(flags) || flags !== 0) {
-    throw new Error('Packed route flags must be zero until flags are defined.');
+
+  if (!Number.isInteger(flags) || (flags & ~ALLOWED_FLAGS_MASK) !== 0) {
+    throw new Error('Packed route flags may only set FLAG_AUTO_SWEEP (0x01) or FLAG_INVENTORY_ONLY (0x02).');
+  }
+  if (deadline < 0n || deadline >= 1n << 40n) {
+    throw new Error('deadline must fit in uint40.');
+  }
+  if (maxBaseFee < 0n || maxBaseFee >= 1n << 64n) {
+    throw new Error('maxBaseFee must fit in uint64.');
   }
   if (!Number.isInteger(builderTipBps) || builderTipBps < 0 || builderTipBps > 10_000) {
     throw new Error('builderTipBps must be an integer between 0 and 10000.');
@@ -71,10 +86,11 @@ export function encodePackedRoute(params: Pick<
 
   const packedParts: string[] = [
     ethers.solidityPacked(
-      ['uint8', 'uint256', 'uint16', 'uint8'],
-      [flags, params.minProfit, builderTipBps, hops.length]
+      ['uint8', 'uint40', 'uint64', 'uint256', 'uint16', 'uint8'],
+      [flags, deadline, maxBaseFee, params.minProfit, builderTipBps, hops.length]
     ),
   ];
+
   for (const [index, hop] of hops.entries()) {
     if (!ethers.isAddress(hop.pool) || ethers.getAddress(hop.pool) === ethers.ZeroAddress) {
       throw new Error(`Hop #${index + 1}: invalid or zero pool address.`);
@@ -89,6 +105,7 @@ export function encodePackedRoute(params: Pick<
         [hop.dexType, hop.zeroForOne ? 1 : 0, ethers.getAddress(hop.pool)]
       )
     );
+
     if (hop.dexType === 2) {
       const poolId = hop.poolId;
       const tokenIn = hop.tokenIn;
@@ -144,6 +161,8 @@ export function encodePackedRoute(params: Pick<
 
 export interface DecodedPackedRoute {
   flags: number;
+  deadline: number;
+  maxBaseFee: bigint;
   minProfit: bigint;
   builderTipBps: number;
   hops: Array<{
@@ -160,20 +179,23 @@ export interface DecodedPackedRoute {
 
 export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
   const bytes = ethers.getBytes(packedRoute);
-  if (bytes.length < 36) throw new Error('Packed route is shorter than its 36-byte header.');
+  if (bytes.length < 49) throw new Error('Packed route is shorter than its 49-byte header.');
   const flags = bytes[0]!;
-  const minProfit = BigInt(ethers.hexlify(bytes.slice(1, 33)));
-  const builderTipBps = Number(BigInt(ethers.hexlify(bytes.slice(33, 35))));
-  const hopCount = bytes[35]!;
+  const deadline = Number(BigInt(ethers.hexlify(bytes.slice(1, 6))));
+  const maxBaseFee = BigInt(ethers.hexlify(bytes.slice(6, 14)));
+  const minProfit = BigInt(ethers.hexlify(bytes.slice(14, 46)));
+  const builderTipBps = Number(BigInt(ethers.hexlify(bytes.slice(46, 48))));
+  const hopCount = bytes[48]!;
+
   if (hopCount === 0 || hopCount > 8) {
     throw new Error('Packed route must contain between 1 and 8 hops.');
   }
-  if (flags !== 0 || builderTipBps > 10_000) {
+  if ((flags & ~ALLOWED_FLAGS_MASK) !== 0 || builderTipBps > 10_000) {
     throw new Error('Packed route header contains unsupported values.');
   }
 
   const hops: DecodedPackedRoute['hops'] = [];
-  let cursor = 36;
+  let cursor = 49;
   for (let i = 0; i < hopCount; i++) {
     if (cursor + 22 > bytes.length) throw new Error(`Packed route hop #${i + 1} is truncated.`);
     const dexType = bytes[cursor]!;
@@ -188,9 +210,7 @@ export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
     };
     cursor += 22;
     if (hop.dexType === 2) {
-      if (cursor + 72 > bytes.length) {
-        throw new Error(`Packed Balancer hop #${i + 1} is truncated.`);
-      }
+      if (cursor + 72 > bytes.length) throw new Error(`Packed Balancer hop #${i + 1} is truncated.`);
       const poolId = ethers.hexlify(bytes.slice(cursor, cursor + 32));
       const tokenIn = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 32, cursor + 52)));
       const tokenOut = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 52, cursor + 72)));
@@ -206,9 +226,7 @@ export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
       Object.assign(hop, { poolId, tokenIn, tokenOut });
       cursor += 72;
     } else if (hop.dexType === 4) {
-      if (cursor + 22 > bytes.length) {
-        throw new Error(`Packed Curve hop #${i + 1} is truncated.`);
-      }
+      if (cursor + 22 > bytes.length) throw new Error(`Packed Curve hop #${i + 1} is truncated.`);
       const curveI = bytes[cursor]!;
       const curveJ = bytes[cursor + 1]!;
       const tokenIn = ethers.getAddress(ethers.hexlify(bytes.slice(cursor + 2, cursor + 22)));
@@ -221,7 +239,7 @@ export function decodePackedRoute(packedRoute: string): DecodedPackedRoute {
     hops.push(hop);
   }
   if (cursor !== bytes.length) throw new Error('Packed route has trailing bytes.');
-  return { flags, minProfit, builderTipBps, hops };
+  return { flags, deadline, maxBaseFee, minProfit, builderTipBps, hops };
 }
 
 function validateFlashCall(
@@ -238,9 +256,13 @@ function validateFlashCall(
   if (params.amount <= 0n) throw new Error(`${prefix}flash borrow amount must be greater than 0.`);
   if (
     params.lender === 'uniswap_v3' &&
-    (params.hops[0]?.dexType !== 0 && params.hops[0]?.dexType !== 1)
+    params.hops[0]?.dexType !== 0 &&
+    params.hops[0]?.dexType !== 1
   ) {
     throw new Error(`${prefix}This first-hop DEX requires an Aave V3 or Balancer V2 fallback lender.`);
+  }
+  if ((params.lender as string) === 'uniswap_v2' && params.hops[0]?.dexType !== 0) {
+    throw new Error(`${prefix}Uniswap V2 flash swap requires a Uniswap V2 first hop.`);
   }
   return {
     lender: params.lender,
@@ -272,6 +294,8 @@ export function updateExecuteFlashArbitrageCalldata(
   const route = decodePackedRoute(String(parsed.args[3]));
   const updatedRoute = encodePackedRoute({
     flags: route.flags,
+    deadline: route.deadline,
+    maxBaseFee: route.maxBaseFee,
     minProfit: route.minProfit + additionalMinProfit,
     builderTipBps: builderTipBps ?? route.builderTipBps,
     hops: route.hops,
@@ -289,9 +313,7 @@ export function calculateNativeBuilderTip(
   minProfit: bigint,
   builderTipBps: number
 ): bigint {
-  if (profitAfterRepayment < minProfit) {
-    throw new Error('Profit after repayment is below minProfit.');
-  }
+  if (profitAfterRepayment < minProfit) throw new Error('Profit after repayment is below minProfit.');
   if (!Number.isInteger(builderTipBps) || builderTipBps < 0 || builderTipBps > 10_000) {
     throw new Error('builderTipBps must be an integer between 0 and 10000.');
   }
@@ -304,7 +326,6 @@ export function encodeExecuteBatchFlashArbitrage(calls: readonly EncodeFlashArbi
   if (!Array.isArray(calls) || calls.length === 0 || calls.length > 10) {
     throw new Error('Batch arbitrage transaction must contain between 1 and 10 calls.');
   }
-
   const formattedCalls = calls.map((params, index) => {
     const validated = validateFlashCall(params, index);
     return {
@@ -314,45 +335,27 @@ export function encodeExecuteBatchFlashArbitrage(calls: readonly EncodeFlashArbi
       route: validated.route,
     };
   });
-
   return flashExecutorInterface.encodeFunctionData('executeBatchFlashArbitrage', [formattedCalls]);
 }
 
-/**
- * Encodes `FlashArbitrageExecutor.sweepToken(address token, address to)`
- * strictly using the compiled Solidity artifact ABI.
- */
 export function encodeSweepToken(tokenAddress: string, recipientAddress: string): string {
   if (!ethers.isAddress(tokenAddress) || ethers.getAddress(tokenAddress) === ethers.ZeroAddress) {
     throw new Error('Invalid or zero ERC-20 token address to sweep.');
   }
-  if (
-    !ethers.isAddress(recipientAddress) ||
-    ethers.getAddress(recipientAddress) === ethers.ZeroAddress
-  ) {
+  if (!ethers.isAddress(recipientAddress) || ethers.getAddress(recipientAddress) === ethers.ZeroAddress) {
     throw new Error('Invalid or zero recipient wallet address.');
   }
-
-  return flashExecutorInterface.encodeFunctionData('sweepToken', [
+  return flashExecutorInterface.encodeFunctionData('sweepToken(address,address)', [
     ethers.getAddress(tokenAddress),
     ethers.getAddress(recipientAddress),
   ]);
 }
 
-/**
- * Encodes `FlashArbitrageExecutor.sweepETH(address payable to)`
- * strictly using the compiled Solidity artifact ABI.
- */
 export function encodeSweepETH(recipientAddress: string): string {
-  if (
-    !ethers.isAddress(recipientAddress) ||
-    ethers.getAddress(recipientAddress) === ethers.ZeroAddress
-  ) {
+  if (!ethers.isAddress(recipientAddress) || ethers.getAddress(recipientAddress) === ethers.ZeroAddress) {
     throw new Error('Invalid or zero recipient wallet address.');
   }
-
-  return flashExecutorInterface.encodeFunctionData('sweepETH', [
+  return flashExecutorInterface.encodeFunctionData('sweepETH(address)', [
     ethers.getAddress(recipientAddress),
   ]);
 }
-
