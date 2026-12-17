@@ -21,7 +21,7 @@ interface Props {
   chains: ChainTelemetry[];
   dryRunLedger: DryRunLedgerSummary;
   executorAddress: string;
-  getExecutorAddress: (chainId: 'ethereum' | 'arbitrum' | 'base') => string;
+  getExecutorAddress: (chainId: 'ethereum' | 'arbitrum' | 'base' | 'ethereum_sepolia' | 'base_sepolia') => string;
   isLiveMode: boolean;
   emergencyPaused: boolean;
   isSignedIn: boolean;
@@ -31,7 +31,7 @@ interface Props {
   onConnect: () => void;
   onNavigateWorkflowStep?: (step: TradeWorkflowStepId) => void;
   onOpenFullGuide?: () => void;
-  onManageExecutors?: (chainId: 'ethereum' | 'arbitrum' | 'base') => void;
+  onManageExecutors?: (chainId: 'ethereum' | 'arbitrum' | 'base' | 'ethereum_sepolia' | 'base_sepolia') => void;
 }
 
 interface TransactionReceiptRequest {
@@ -83,7 +83,7 @@ export function WalletFunds({
   onManageExecutors,
 }: Props) {
   const [sampleMode, setSampleMode] = useState(true);
-  const [selectedChain, setSelectedChain] = useState<'ethereum' | 'arbitrum' | 'base'>('ethereum');
+  const [selectedChain, setSelectedChain] = useState<'ethereum' | 'arbitrum' | 'base' | 'ethereum_sepolia' | 'base_sepolia'>('ethereum');
   const [asset, setAsset] = useState<'ETH' | 'USDC'>('ETH');
   const [amount, setAmount] = useState('6.1279');
   const [reviewing, setReviewing] = useState(false);
@@ -414,10 +414,12 @@ export function WalletFunds({
     }
   }, [authUserEmail, liveBalance, sendTransactionReceipt, wallet.address, wallet.connected]);
 
-  const sampleBalances: Record<'ethereum' | 'arbitrum' | 'base', { eth: number; usdc: number }> = {
+  const sampleBalances: Record<'ethereum' | 'arbitrum' | 'base' | 'ethereum_sepolia' | 'base_sepolia', { eth: number; usdc: number }> = {
     ethereum: { eth: 0.1597, usdc: 125 },
     arbitrum: { eth: 0.1279, usdc: 0 },
     base: { eth: 0.0002, usdc: 45 },
+    ethereum_sepolia: { eth: 0.0460, usdc: 0 },
+    base_sepolia: { eth: 0.0100, usdc: 0 },
   };
 
   const selectedChainTelemetryForPct = chains.find((c) => c.chainId === selectedChain);
@@ -452,14 +454,14 @@ export function WalletFunds({
         { chain: 'Avalanche', native: '0.5000 AVAX', usdc: '0.00', profit: '$0.00', value: '$0.00', highlight: false },
       ];
     }
-    const targetChains = ['ethereum', 'arbitrum', 'base', 'optimism', 'polygon', 'avalanche'] as const;
+    const targetChains = ['ethereum', 'arbitrum', 'base', 'ethereum_sepolia', 'base_sepolia', 'optimism'] as const;
     return targetChains.map((cKey) => {
       const liveChain = liveBalance?.chains.find((c) => c.chainId === cKey);
       const execMatches =
         executorBalanceReport &&
         executorBalanceReport.chainId === cKey &&
         executorBalanceReport.executorAddress.toLowerCase() ===
-          (cKey === 'ethereum' || cKey === 'arbitrum' || cKey === 'base'
+          (cKey === 'ethereum' || cKey === 'arbitrum' || cKey === 'base' || cKey === 'ethereum_sepolia' || cKey === 'base_sepolia'
             ? getExecutorAddress(cKey).toLowerCase()
             : '');
       const execUsd =
@@ -467,7 +469,7 @@ export function WalletFunds({
           ? executorBalanceReport.nativeBalanceUsd +
             executorBalanceReport.tokens.reduce((sum, t) => sum + (t.usdValue ?? 0), 0)
           : 0;
-      const label = cKey.charAt(0).toUpperCase() + cKey.slice(1);
+      const label = cKey === 'ethereum_sepolia' ? 'Ethereum Sepolia' : cKey === 'base_sepolia' ? 'Base Sepolia' : cKey.charAt(0).toUpperCase() + cKey.slice(1);
       return {
         chain: label,
         native: liveChain ? `${liveChain.nativeBalance.toFixed(4)} ${liveChain.nativeSymbol}` : '0.0000 ETH',
@@ -504,11 +506,17 @@ export function WalletFunds({
     setReviewed(false);
     setWithdrawalNotice(null);
     try {
-      const chainIdNum = selectedChain === 'ethereum' ? 1 : selectedChain === 'arbitrum' ? 42161 : 8453;
+      const chainIdNum =
+        selectedChain === 'ethereum' ? 1 :
+        selectedChain === 'arbitrum' ? 42161 :
+        selectedChain === 'base' ? 8453 :
+        selectedChain === 'ethereum_sepolia' ? 11155111 : 84532;
       const usdcAddresses: Record<typeof selectedChain, string> = {
         ethereum: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
         arbitrum: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
         base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bDa02913',
+        ethereum_sepolia: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238',
+        base_sepolia: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
       };
       const dryRunOnly = sampleMode || !isLiveMode || emergencyPaused || !wallet.connected;
       const receipt = await sweepExecutorProfit({
@@ -636,11 +644,17 @@ export function WalletFunds({
     setAutoSweepBusy(true);
     setAutoSweepMessage(null);
     try {
-      const chainIdNum = selectedChain === 'ethereum' ? 1 : selectedChain === 'arbitrum' ? 42161 : 8453;
+      const chainIdNum =
+        selectedChain === 'ethereum' ? 1 :
+        selectedChain === 'arbitrum' ? 42161 :
+        selectedChain === 'base' ? 8453 :
+        selectedChain === 'ethereum_sepolia' ? 11155111 : 84532;
       const usdcAddresses: Record<typeof selectedChain, string> = {
         ethereum: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
         arbitrum: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
         base: '0x833589fCD6eDb6E08f4c7C32D4f71b54bDa02913',
+        ethereum_sepolia: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238',
+        base_sepolia: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
       };
       const amountForReceipt =
         autoSweepAsset === 'ETH'
@@ -682,7 +696,7 @@ export function WalletFunds({
         pendingSweepCreditsRef.current.delete(sweepCreditKey);
       }
     } catch (error) {
-      const chainIdNum = selectedChain === 'ethereum' ? 1 : selectedChain === 'arbitrum' ? 42161 : 8453;
+      const chainIdNum = selectedChain === 'ethereum' ? 1 : selectedChain === 'arbitrum' ? 42161 : selectedChain === 'base' ? 8453 : selectedChain === 'ethereum_sepolia' ? 11155111 : 84532;
       pendingSweepCreditsRef.current.delete(`${chainIdNum}:${autoSweepAsset}`);
       setAutoSweepMessage(error instanceof Error ? error.message : 'Sweep transaction failed');
     } finally {
@@ -786,9 +800,9 @@ export function WalletFunds({
                 Manage executors
               </button>
             </div>
-            {(['ethereum', 'arbitrum', 'base'] as const).map((chKey) => {
+            {(['ethereum', 'arbitrum', 'base', 'ethereum_sepolia', 'base_sepolia'] as const).map((chKey) => {
               const addr = getExecutorAddress(chKey);
-              const label = chKey === 'ethereum' ? 'Ethereum' : chKey === 'arbitrum' ? 'Arbitrum' : 'Base';
+              const label = chKey === 'ethereum' ? 'Ethereum' : chKey === 'arbitrum' ? 'Arbitrum' : chKey === 'base' ? 'Base' : chKey === 'ethereum_sepolia' ? 'Sepolia' : 'Base Sepolia';
               const isConfigured = /^0x[0-9a-fA-F]{40}$/.test(addr) && !/^0x0+$/i.test(addr) && !addr.toLowerCase().endsWith('dead');
               return (
                 <div key={chKey} className="grid grid-cols-[1.2fr_1.3fr_1fr] border-t border-slate-800 py-2">
@@ -812,6 +826,8 @@ export function WalletFunds({
               ['ethereum', 'Ethereum', '0.1597 ETH', '125 USDC'],
               ['arbitrum', 'Arbitrum', '0.1279 ETH', '0 USDC'],
               ['base', 'Base', '0.0002 ETH', '45 USDC'],
+              ['ethereum_sepolia', 'Sepolia', '0.0460 ETH', '0 USDC'],
+              ['base_sepolia', 'Base Sepolia', '0.0100 ETH', '0 USDC'],
             ] as const).map(([key, label, sampleEth, sampleUsdc]) => {
               const liveMatch =
                 !sampleMode && executorBalanceReport?.chainId === key ? executorBalanceReport : null;
