@@ -72,6 +72,10 @@ export function StrategyBacktester({
   const [chains, setChains] = useState<ChainKey[]>(['arbitrum', 'base']);
   const [pair, setPair] = useState<string>('WETH/USDC');
   const [strategyType, setStrategyType] = useState<BacktestStrategyType>('cross_dex_spatial');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('');
+  const [savedPresets, setSavedPresets] = useState<Array<{ id: string; label: string; config: Partial<BacktestRequest> }>>(() => {
+    try { return JSON.parse(localStorage.getItem('vektor_imported_presets') || '[]'); } catch { return []; }
+  });
   const [lookbackDays, setLookbackDays] = useState<7 | 30 | 90>(30);
   const [maxBorrowUsd, setMaxBorrowUsd] = useState<number>(50000);
   const [minNetProfitUsd, setMinNetProfitUsd] = useState<number>(12);
@@ -168,6 +172,17 @@ export function StrategyBacktester({
     if (initialConfig.maxSlippageBps) setMaxSlippageBps(initialConfig.maxSlippageBps);
     if (initialConfig.gasCeilingGwei) setGasCeilingGwei(initialConfig.gasCeilingGwei);
     if (initialConfig.flashLoanProvider) setFlashLoanProvider(initialConfig.flashLoanProvider);
+    const chainTag = (initialConfig.chains?.[0] ?? 'custom').toUpperCase();
+    const pairTag = initialConfig.pair ?? 'WETH/USDC';
+    const borrowTag = initialConfig.maxBorrowUsd ? `$${Math.round(initialConfig.maxBorrowUsd / 1000)}k` : '';
+    const label = `${chainTag} · ${pairTag}${borrowTag ? ` (${borrowTag})` : ''}`;
+    const id = label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    setSelectedPresetId(id);
+    setSavedPresets((prev) => {
+      const next = [{ id, label, config: initialConfig }, ...prev.filter((p) => p.id !== id)].slice(0, 12);
+      try { localStorage.setItem('vektor_imported_presets', JSON.stringify(next)); } catch {}
+      return next;
+    });
   }, [initialConfig]);
 
   const runBacktest = async (
@@ -541,14 +556,44 @@ export function StrategyBacktester({
           <label className="block text-[9px] text-slate-400">
             Execution strategy
             <select
-              value={strategyType}
-              onChange={(event) => setStrategyType(event.target.value as BacktestStrategyType)}
+              value={selectedPresetId ? `preset:${selectedPresetId}` : strategyType}
+              onChange={(event) => {
+                const val = event.target.value;
+                if (val.startsWith('preset:')) {
+                  const id = val.slice(7);
+                  const found = savedPresets.find((p) => p.id === id);
+                  setSelectedPresetId(id);
+                  if (found?.config) {
+                    const c = found.config;
+                    if (c.chains?.length) setChains(c.chains);
+                    if (c.pair) setPair(c.pair);
+                    if (c.strategyType) setStrategyType(c.strategyType);
+                    if (c.maxBorrowUsd) setMaxBorrowUsd(c.maxBorrowUsd);
+                    if (c.minNetProfitUsd !== undefined) setMinNetProfitUsd(c.minNetProfitUsd);
+                    if (c.maxSlippageBps) setMaxSlippageBps(c.maxSlippageBps);
+                    if (c.gasCeilingGwei) setGasCeilingGwei(c.gasCeilingGwei);
+                    if (c.flashLoanProvider) setFlashLoanProvider(c.flashLoanProvider);
+                  }
+                } else {
+                  setSelectedPresetId('');
+                  setStrategyType(val as BacktestStrategyType);
+                }
+              }}
               className="mt-1 w-full rounded border border-slate-800 bg-[#090D16] px-2 py-1.5 text-slate-200"
             >
-              <option value="cross_dex_spatial">Cross-DEX Spatial Arbitrage</option>
-              <option value="triangular_cycle">Triangular Multi-Hop Cycle</option>
-              <option value="stablecoin_depeg">Stablecoin Peg Mean-Reversion</option>
-              <option value="liquidation_backrun">Oracle / Liquidation Backrun</option>
+              {savedPresets.length > 0 && (
+                <optgroup label="Imported Strategies">
+                  {savedPresets.map((p) => (
+                    <option key={p.id} value={`preset:${p.id}`}>★ {p.label}</option>
+                  ))}
+                </optgroup>
+              )}
+              <optgroup label="Built-in Simulation Models">
+                <option value="cross_dex_spatial">Cross-DEX Spatial Arbitrage</option>
+                <option value="triangular_cycle">Triangular Multi-Hop Cycle</option>
+                <option value="stablecoin_depeg">Stablecoin Peg Mean-Reversion</option>
+                <option value="liquidation_backrun">Oracle / Liquidation Backrun</option>
+              </optgroup>
             </select>
           </label>
 
