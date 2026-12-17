@@ -1,0 +1,16 @@
+{
+  "name": "Arbitrum One V3 + Camelot Direct Arb",
+  "version": "2.0",
+  "chains": ["arbitrum"],
+  "pairs": ["WETH/USDC", "WBTC/WETH", "ARB/USDC", "ARB/WETH"],
+  "dexes": ["Uniswap V3", "Camelot V3", "PancakeSwap V3", "SushiSwap"],
+  "flashLoanProvider": "uniswap_v3",
+  "borrowSizing": "auto_optimal",
+  "maxBorrowUsd": 40000,
+  "minNetProfitUsd": 1.75,
+  "maxSlippageBps": 20,
+  "gasCeilingGwei": 0.10,
+  "builderTipBps": 0,
+  "autoSweep": false,
+  "notes": "Exploits dynamic-fee Camelot V3 Algebra pools against static 5bps/30bps Uniswap V3 pools on Arbitrum One."
+}

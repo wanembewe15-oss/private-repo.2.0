@@ -5300,7 +5300,13 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
     // Map pair to DefiLlama historical chart coin ID
     const llamaCoin = pair.startsWith('WBTC')
       ? 'coingecko:bitcoin'
-      : pair.startsWith('ARB')
+      : pair.startsWith('CBBTC')
+        ? 'coingecko:coinbase-wrapped-btc'
+        : pair.startsWith('AERO')
+          ? 'coingecko:aerodrome-finance'
+          : pair.startsWith('WSTETH')
+            ? 'coingecko:wrapped-steth'
+            : pair.startsWith('ARB')
         ? 'coingecko:arbitrum'
         : pair.startsWith('OP')
           ? 'coingecko:optimism'

@@ -87,6 +87,7 @@ export function StrategyBacktester({
   const [costNotice, setCostNotice] = useState<string | null>(null);
   const [outcomeFilter, setOutcomeFilter] = useState<'all' | BacktestTradeRecord['outcome']>('all');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [hoveredBarId, setHoveredBarId] = useState<string | null>(null);
   const [costs, setCosts] = useState<[boolean, boolean, boolean, boolean]>([
     false,
     false,
@@ -806,8 +807,20 @@ export function StrategyBacktester({
             {chartGeometry ? (
               <svg
                 viewBox={`0 0 ${chartGeometry.w} ${chartGeometry.h}`}
-                className="mt-2 h-[175px] w-full select-none"
+                className="mt-2 h-[175px] w-full cursor-crosshair select-none"
                 onMouseLeave={() => setHoverIdx(null)}
+                onMouseMove={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (!rect.width || chartGeometry.coords.length === 0) return;
+                  const relX = ((e.clientX - rect.left) / rect.width) * chartGeometry.w;
+                  let best = 0;
+                  let bestDist = Infinity;
+                  for (let i = 0; i < chartGeometry.coords.length; i++) {
+                    const d = Math.abs(chartGeometry.coords[i]!.x - relX);
+                    if (d < bestDist) { bestDist = d; best = i; }
+                  }
+                  setHoverIdx(best);
+                }}
               >
                 <defs>
                   <linearGradient id="vektorBacktestEquity" x1="0" y1="0" x2="0" y2="1">
@@ -837,14 +850,24 @@ export function StrategyBacktester({
                 </text>
                 <path d={chartGeometry.areaPath} fill="url(#vektorBacktestEquity)" />
                 <path d={chartGeometry.linePath} fill="none" stroke="url(#vektorBacktestLine)" strokeWidth="2.2" strokeLinejoin="round" />
+                {hoverIdx !== null && chartGeometry.coords[hoverIdx] && (
+                  <line
+                    x1={chartGeometry.coords[hoverIdx]!.x}
+                    x2={chartGeometry.coords[hoverIdx]!.x}
+                    y1={chartGeometry.padY}
+                    y2={chartGeometry.h - chartGeometry.padY}
+                    stroke="#facc15"
+                    strokeWidth="1"
+                    strokeDasharray="2 2"
+                  />
+                )}
                 {chartGeometry.coords.map((c, idx) => (
                   <circle
                     key={`${c.data.timestamp}-${idx}`}
                     cx={c.x}
                     cy={c.y}
-                    r={hoverIdx === idx ? 4.5 : 2.5}
-                    className={hoverIdx === idx ? 'fill-amber-300 opacity-100' : 'fill-emerald-400 opacity-25 hover:opacity-100'}
-                    onMouseEnter={() => setHoverIdx(idx)}
+                    r={hoverIdx === idx ? 5 : 2.5}
+                    className={hoverIdx === idx ? 'fill-amber-300 opacity-100' : 'fill-emerald-400 opacity-30'}
                   />
                 ))}
               </svg>
@@ -859,15 +882,29 @@ export function StrategyBacktester({
             <div className="min-h-[155px] rounded-md border border-slate-800 bg-[#0F1622] p-3">
               <div className="flex items-center justify-between">
                 <span className="font-sans text-xs font-semibold text-slate-200">Net profit per trade</span>
-                <span className="text-[9px] text-slate-500">Latest {tradeBars.length} simulated trades</span>
+                <span className="text-[9px] text-amber-300">
+                  {hoveredBarId
+                    ? (() => {
+                        const active = tradeBars.find((b) => b.id === hoveredBarId);
+                        return active ? `${active.label}: ${active.net >= 0 ? '+' : '-'}$${Math.abs(active.net).toFixed(2)}` : `Latest ${tradeBars.length} simulated trades`;
+                      })()
+                    : `Latest ${tradeBars.length} simulated trades`}
+                </span>
               </div>
               {tradeBars.length > 0 ? (
-                <div className="mt-4 flex h-[100px] items-end gap-1">
+                <div className="mt-4 flex h-[100px] items-end gap-1" onMouseLeave={() => setHoveredBarId(null)}>
                   {tradeBars.map((bar) => (
                     <span
                       key={bar.id}
+                      onMouseEnter={() => setHoveredBarId(bar.id)}
                       title={`${bar.label}: ${bar.net >= 0 ? '+' : '-'}$${Math.abs(bar.net).toFixed(2)}`}
-                      className={`flex-1 rounded-t ${bar.net >= 0 ? 'bg-emerald-400/80' : 'bg-red-400/80'}`}
+                      className={`flex-1 cursor-pointer rounded-t transition-all ${
+                        hoveredBarId === bar.id
+                          ? 'bg-amber-300 ring-1 ring-amber-200'
+                          : bar.net >= 0
+                            ? 'bg-emerald-400/80 hover:bg-emerald-300'
+                            : 'bg-red-400/80 hover:bg-red-300'
+                      }`}
                       style={{ height: `${bar.pctHeight}%` }}
                     />
                   ))}
