@@ -5,6 +5,7 @@ import {
   Play,
 } from 'lucide-react';
 import type {
+  ArbitrageOpportunity,
   ChainKey,
   ContractExecutionRecord,
   ForkSimulationRequest,
@@ -164,6 +165,7 @@ interface ForkSimulatorProps {
   onQueueExecution?: (
     payload: Omit<ContractExecutionRecord, 'id' | 'chainIdNum' | 'chainName' | 'createdAt' | 'executedAt'>
   ) => Promise<ContractExecutionRecord>;
+  onExecuteLive?: (opportunity: ArbitrageOpportunity, optimalLoanUsd: number, effectiveNetUsd: number) => Promise<void>;
   liveExecutionEnabled?: boolean;
   executionMode?: 'simulation' | 'live';
   isAuthenticated?: boolean;
@@ -196,6 +198,7 @@ export function ForkSimulator({
   onChangeExecutorAddress,
   onOpenExecutorSetup,
   onQueueExecution,
+  onExecuteLive,
   liveExecutionEnabled = false,
   executionMode = 'simulation',
   isAuthenticated = true,
@@ -273,6 +276,8 @@ export function ForkSimulator({
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [queuedOk, setQueuedOk] = useState<boolean>(false);
+  const [liveExecPending, setLiveExecPending] = useState(false);
+  const [liveExecNotice, setLiveExecNotice] = useState<string | null>(null);
 
   // Standalone Raw Revert Hex Decoder
   const [rawHexInput, setRawHexInput] = useState<string>('');
@@ -1362,6 +1367,70 @@ export function ForkSimulator({
                 <span>{queuedOk ? 'Queued to My Trades ✓' : 'Queue Contract to My Trades'}</span>
               </button>
             )}
+            {currentResult && liveExecutionEnabled && onExecuteLive && currentResult.netProfitUsd > 0 && (
+              <button
+                type="button"
+                disabled={liveExecPending}
+                onClick={async () => {
+                  setLiveExecPending(true);
+                  setLiveExecNotice(null);
+                  try {
+                    const baseSym = assetSymbol.trim().toUpperCase() || 'WETH';
+                    const spreadBps = buyPriceUsd > 0 ? ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000 : 25;
+                    const customOpp: ArbitrageOpportunity = {
+                      id: `fork-custom-${Date.now()}`,
+                      chainId,
+                      chainIdNum: CHAIN_ID_NUMBERS[chainId] ?? 8453,
+                      chainName: chainId === 'base' ? 'Base' : chainId === 'arbitrum' ? 'Arbitrum One' : chainId,
+                      pair: `${baseSym}/${quoteAssetSymbol}`,
+                      baseSymbol: baseSym,
+                      quoteSymbol: quoteAssetSymbol,
+                      baseAddress: assetAddress,
+                      quoteAddress: quoteAssetAddress,
+                      baseDecimals: Number(assetDecimalsInput) || 18,
+                      quoteDecimals: quoteAssetDecimals,
+                      buyDex,
+                      sellDex,
+                      buyPairAddress: buyPoolAddressInput.trim() || ethers.ZeroAddress,
+                      sellPairAddress: sellPoolAddressInput.trim() || ethers.ZeroAddress,
+                      buyPriceUsd,
+                      sellPriceUsd,
+                      grossSpreadBps: spreadBps,
+                      optimalBorrowUsd: borrowUsd,
+                      flashLoanProvider: FORK_SIMULATION_LENDER_PROVIDER[lender],
+                      flashLoanFeeBps: 0,
+                      flashLoanFeeUsd: 0,
+                      dexFeesUsd: 0,
+                      slippageImpactUsd: 0,
+                      estGasUsd: 0.05,
+                      netProfitUsd: currentResult.netProfitUsd,
+                      netRoiBps: borrowUsd > 0 ? (currentResult.netProfitUsd / borrowUsd) * 10_000 : 0,
+                      buyLiquidityUsd: Math.max(100_000, borrowUsd * 5),
+                      sellLiquidityUsd: Math.max(100_000, borrowUsd * 5),
+                      volume24hUsd: Math.max(250_000, borrowUsd * 10),
+                      status: 'executable',
+                      blockNumber: currentResult.pinnedBlock,
+                      liquidityBlockHeight: currentResult.pinnedBlock,
+                      blockAge: 1,
+                      detectedAt: Date.now(),
+                      dataSource: 'live_dex',
+                      safetyNotes: ['Custom Fork Sim verified route'],
+                    };
+                    await onExecuteLive(customOpp, borrowUsd, currentResult.netProfitUsd);
+                    setLiveExecNotice('Live wallet execution triggered ✓');
+                  } catch (err) {
+                    setLiveExecNotice(err instanceof Error ? err.message : 'Live execution failed');
+                  } finally {
+                    setLiveExecPending(false);
+                  }
+                }}
+                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border border-amber-400/60 bg-amber-400/15 font-sans text-[11px] font-semibold text-amber-200 hover:bg-amber-400/25 disabled:opacity-50 cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>{liveExecPending ? 'Sending Live Tx...' : 'Execute Live Trade ⚡'}</span>
+              </button>
+            )}
+            {liveExecNotice && <div className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[9px] text-emerald-200">{liveExecNotice}</div>}
           </div>
           {error && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[9px] text-red-300">

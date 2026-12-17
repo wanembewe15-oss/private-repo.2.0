@@ -2608,6 +2608,7 @@ export default function App() {
             onSetChainExecutorAddress={(ch, addr) => setChainExecutorAddress(ch, addr)}
             onOpenExecutorSetup={openExecutorSetup}
             onQueueExecution={handleCreateExecution}
+            onExecuteLive={handleFastExec}
             liveExecutionEnabled={effectiveLiveMode}
             executionMode={modeResolution.mode}
             prefill={forkSimPrefill}

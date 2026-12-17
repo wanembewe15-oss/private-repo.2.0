@@ -83,6 +83,9 @@ export function ArbitrageFeed(props: Props) {
   const [chainFilter, setChainFilter] = useState<'all' | 'l2_midcap' | 'profitable' | '20bps'>('all');
   const [feedMode, setFeedMode] = useState<OpportunityFeedMode>('live');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
+  const [customBorrowById, setCustomBorrowById] = useState<Record<string, string>>({});
+  const [customBuyDexById, setCustomBuyDexById] = useState<Record<string, string>>({});
+  const [customSellDexById, setCustomSellDexById] = useState<Record<string, string>>({});
   const [toastVisible, setToastVisible] = useState(true);
   const [scanCountdown, setScanCountdown] = useState(48);
   const [now, setNow] = useState(Date.now());
@@ -350,6 +353,44 @@ export function ArbitrageFeed(props: Props) {
               <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-red-500/20 text-red-300">1</span><div><span className="text-slate-200">Buy on {selected.buyDex}</span><span className="ml-2 text-slate-500">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}{selected.buyPriceUsd.toFixed(4)}</span></div></div>
               <div className="my-1 ml-2 h-3 border-l border-slate-700" />
               <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-emerald-500/20 text-emerald-300">2</span><div><span className="text-slate-200">Sell on {selected.sellDex}</span><span className="ml-2 text-slate-500">{selected.grossSpreadBps.toFixed(1)} bps</span></div></div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5 border-t border-slate-800 pt-2">
+                <div>
+                  <label className="block text-[8px] text-slate-500">Custom Borrow ($)</label>
+                  <input
+                    type="number"
+                    min={10}
+                    step={50}
+                    placeholder={String(Math.round(selectedLoan?.optimalLoanUsd ?? 1000))}
+                    value={customBorrowById[selected.id] ?? ''}
+                    onChange={(e) => setCustomBorrowById((prev) => ({ ...prev, [selected.id]: e.target.value }))}
+                    className="mt-0.5 h-7 w-full rounded border border-slate-700 bg-[#090D16] px-1.5 text-[10px] text-slate-100 outline-none focus:border-amber-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[8px] text-slate-500">Buy DEX</label>
+                  <select
+                    value={customBuyDexById[selected.id] ?? selected.buyDex}
+                    onChange={(e) => setCustomBuyDexById((prev) => ({ ...prev, [selected.id]: e.target.value }))}
+                    className="mt-0.5 h-7 w-full rounded border border-slate-700 bg-[#090D16] px-1 text-[10px] text-slate-100 outline-none focus:border-amber-400"
+                  >
+                    {['Uniswap V3', 'PancakeSwap V3', 'Aerodrome', 'Camelot V3', 'Uniswap V2', 'SushiSwap', 'Curve'].map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[8px] text-slate-500">Sell DEX</label>
+                  <select
+                    value={customSellDexById[selected.id] ?? selected.sellDex}
+                    onChange={(e) => setCustomSellDexById((prev) => ({ ...prev, [selected.id]: e.target.value }))}
+                    className="mt-0.5 h-7 w-full rounded border border-slate-700 bg-[#090D16] px-1 text-[10px] text-slate-100 outline-none focus:border-amber-400"
+                  >
+                    {['Uniswap V3', 'PancakeSwap V3', 'Aerodrome', 'Camelot V3', 'Uniswap V2', 'SushiSwap', 'Curve'].map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
               <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2">
                 <span className="rounded border vektor-tricolor-pill px-2 py-1 text-[9px] text-amber-200">Q* Loan Size · {selectedLoan?.optimalLoanFormatted ?? '$0.00'} · {selectedLoan?.lenderUsed ?? 'Balancer V2'}</span>
                 <span className="text-[9px] text-slate-500">Price impact {selectedLoan?.priceImpactBps.toFixed(2) ?? '0.00'} bps</span>
@@ -364,7 +405,7 @@ export function ArbitrageFeed(props: Props) {
                 {selectedMevRoute && <span title={`${selectedMevRoute.providerLabel} · ${selectedMevRoute.warning ?? selectedMevRoute.endpointUrl}`} className={`max-w-[180px] shrink truncate rounded border px-2 py-1 text-[9px] ${selectedMevRoute.protected ? 'border-emerald-500/25 bg-emerald-500/[0.06] text-emerald-300' : 'border-amber-500/25 bg-amber-500/[0.06] text-amber-300'}`}>
                   {selectedMevRoute.endpointUrl || selectedMevRoute.providerLabel}
                 </span>}
-                <button type="button" onClick={() => simulate(selected, selectedLoan?.optimalLoanUsd ?? 0)} className="h-8 shrink-0 rounded vektor-tricolor-btn px-3 font-sans cursor-pointer">Simulate this route</button>
+                <button type="button" onClick={() => { const b = Number(customBorrowById[selected.id]); const loan = Number.isFinite(b) && b > 0 ? b : (selectedLoan?.optimalLoanUsd ?? 0); simulate({ ...selected, buyDex: customBuyDexById[selected.id] ?? selected.buyDex, sellDex: customSellDexById[selected.id] ?? selected.sellDex }, loan); }} className="h-8 shrink-0 rounded vektor-tricolor-btn px-3 font-sans cursor-pointer">Simulate this route</button>
               </div>
             </div>}
           </div>
