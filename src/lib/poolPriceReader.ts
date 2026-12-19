@@ -5,6 +5,8 @@ export const POOL_SELECTORS = {
   token0: '0x0dfe1681',
   token1: '0xd21220a7',
   decimals: '0x313ce567',
+  // Algebra (Camelot V3): first word of the result is the sqrt price, like slot0.
+  globalState: '0xe76c01e4',
 } as const;
 
 const SCALE = 10n ** 36n;

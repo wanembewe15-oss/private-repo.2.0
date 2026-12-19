@@ -142,6 +142,9 @@ export interface ArbitrageOpportunity {
   liquidityBlockHeight: number;
   blockAge?: number;
   wsConnected?: boolean;
+  /** 'event_requote' = re-read on-chain by the swap-event strategy; absent or 'scanner' = normal scan. */
+  verifiedBy?: 'scanner' | 'event_requote';
+  verifiedAtBlock?: number;
   detectedAt: number;
   dataSource: OpportunityDataSource;
   balancerVerifiedLiquidityUsd?: number | null;

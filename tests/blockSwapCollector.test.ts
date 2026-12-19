@@ -150,3 +150,15 @@ test('start() polls on a timer, stop() halts it, and failures are recorded', asy
   assert.equal(bad.getStatus().consecutiveFailures, 1);
   assert.equal(bad.getStatus().lastError, 'boom');
 });
+
+test('status reports the latest chain head even when the log fetch fails', async () => {
+  const h = makeHarness(100);
+  const c = make(h);
+  await c.pollOnce();
+  assert.equal(c.getStatus().latestBlock, 100);
+  h.head = 105;
+  h.failLogs = 1;
+  await assert.rejects(() => c.pollOnce());
+  assert.equal(c.getStatus().latestBlock, 105);
+  assert.equal(c.getStatus().lastScannedBlock, 100);
+});

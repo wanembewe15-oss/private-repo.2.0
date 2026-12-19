@@ -133,6 +133,8 @@ import {
 } from './src/lib/poolPriceReader.ts';
 import { MevShareStreamClient } from './src/lib/mevShareStream.ts';
 import { BlockSwapCollector } from './src/lib/blockSwapCollector.ts';
+import { ReserveRequoteStrategy } from './src/lib/reserveRequote.ts';
+import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
 import {
   DEFAULT_DRY_RUN_WORKER_CONFIG,
   DryRunWorker,
@@ -2413,13 +2415,10 @@ app.get('/api/opportunities', async (req, res) => {
       const currentBlock = Math.max(opp.blockNumber || 0, t?.blockNumber || 0);
       const liqBlock = opp.liquidityBlockHeight > 0 ? opp.liquidityBlockHeight : currentBlock;
       const blockAge = currentBlock > 0 && liqBlock > 0 ? Math.max(0, currentBlock - liqBlock) : 0;
-      return {
-        ...opp,
-        blockNumber: currentBlock,
-        liquidityBlockHeight: liqBlock,
-        blockAge,
-        wsConnected: false,
-      };
+      return verifiedOverlay.applyTo(
+        { ...opp, blockNumber: currentBlock, liquidityBlockHeight: liqBlock, blockAge, wsConnected: false },
+        currentBlock
+      );
     });
     res.json({
       opportunities: enriched,
@@ -2474,7 +2473,7 @@ export type PriceBoardLeg = {
   quoteSymbol: string;
 };
 const POOL_CACHE_MS = 10_000;
-const USD_QUOTES = new Set(['USDC', 'USDT', 'DAI', 'USDC.E', 'USDBC']);
+const USD_QUOTES = new Set(['USDC', 'USDT', 'DAI', 'USDC.E', 'USDBC', 'USD₮0', 'USDT0']);
 const poolPriceCache = new Map<string, { at: number; value: number | null }>();
 const tokenDecimalsCache = new Map<string, number>();
 
@@ -2483,14 +2482,15 @@ const tokenDecimalsCache = new Map<string, number>();
 export async function readOnChainUsdPrice(
   chainId: ChainKey,
   leg: PriceBoardLeg,
-  wethUsd: number | null = null
+  wethUsd: number | null = null,
+  maxAgeMs: number = POOL_CACHE_MS
 ): Promise<number | null> {
   const usdQuote = USD_QUOTES.has(leg.quoteSymbol);
   const wethQuote = leg.quoteSymbol === 'WETH' && wethUsd !== null && wethUsd > 0;
   if (!leg.pairAddress || !leg.baseAddress || !(usdQuote || wethQuote)) return null;
   const key = `${chainId}:${leg.pairAddress}`;
   const hit = poolPriceCache.get(key);
-  if (hit && Date.now() - hit.at < POOL_CACHE_MS) return hit.value;
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.value;
   const rpcUrls = CHAIN_CONFIGS[chainId].rpcUrls;
   const call = (to: string, data: string) =>
     jsonRpcWithFallback(rpcUrls, 'eth_call', [{ to, data }, 'latest']);
@@ -2512,10 +2512,19 @@ export async function readOnChainUsdPrice(
     const base = leg.baseAddress.toLowerCase();
     if (base !== token0.toLowerCase() && base !== token1.toLowerCase()) throw new Error('base mismatch');
     const [d0, d1] = await Promise.all([decimalsOf(token0), decimalsOf(token1)]);
-    let price1Per0: number;
-    try {
-      price1Per0 = v3Price1Per0(readWord(await call(leg.pairAddress, POOL_SELECTORS.slot0), 0), d0, d1);
-    } catch {
+    let price1Per0: number | null = null;
+    const v3Selectors = /camelot/i.test(leg.dex)
+      ? [POOL_SELECTORS.globalState, POOL_SELECTORS.slot0]
+      : [POOL_SELECTORS.slot0, POOL_SELECTORS.globalState];
+    for (const selector of v3Selectors) {
+      try {
+        price1Per0 = v3Price1Per0(readWord(await call(leg.pairAddress, selector), 0), d0, d1);
+        break;
+      } catch {
+        // not this pool type; try the next reader
+      }
+    }
+    if (price1Per0 === null) {
       const res = await call(leg.pairAddress, POOL_SELECTORS.getReserves);
       price1Per0 = v2Price1Per0(readWord(res, 0), readWord(res, 1), d0, d1);
     }
@@ -2529,7 +2538,7 @@ export async function readOnChainUsdPrice(
 
 export async function collectDexLegs(minLiqUsd: number) {
   const slugs: Record<string, ChainKey> = { base: 'base', arbitrum: 'arbitrum' };
-  const USD_STABLES = new Set(['USDC', 'USDT', 'DAI', 'USDC.E', 'USDBC']);
+  const USD_STABLES = new Set(['USDC', 'USDT', 'DAI', 'USDC.E', 'USDBC', 'USD₮0', 'USDT0']);
   const results = await Promise.allSettled(
     TOKEN_WATCHLIST.map(async (item) => {
       const r = await fetchWithTimeout(
@@ -2594,14 +2603,13 @@ app.get('/api/price-board', async (req, res) => {
       .filter((g) => !chain || g.chainId === chain)
       .map(async (g) => {
         const legs = [...g.dex.values()];
-        const prices = legs.map((l) => l.priceUsd).sort((a, b) => a - b);
-        const h = Math.floor(prices.length / 2);
-        const median = prices.length % 2 ? prices[h] : (prices[h - 1] + prices[h]) / 2;
+        // Reference = the deepest pool's price. A median flags every leg when only two disagree.
+        const reference = legs.reduce((best, l) => (l.liquidityUsd > best.liquidityUsd ? l : best), legs[0]).priceUsd;
         const flagged = legs
           .map((l) => ({
             ...l,
             executable: isExec(l.dex),
-            suspect: Math.abs(l.priceUsd - median) / median > 0.015,
+            suspect: Math.abs(l.priceUsd - reference) / reference > 0.015,
           }));
         const dex = (
           await Promise.all(
@@ -2620,8 +2628,8 @@ app.get('/api/price-board', async (req, res) => {
         ).sort((a, b) => a.priceUsd - b.priceUsd);
         const clean = dex.filter((d) => !d.suspect);
         const eff = clean.map((d) => d.onChainPriceUsd ?? d.priceUsd).sort((a, b) => a - b);
-        const lo = eff.length ? eff[0] : median;
-        const hi = eff.length ? eff[eff.length - 1] : median;
+        const lo = eff.length ? eff[0] : reference;
+        const hi = eff.length ? eff[eff.length - 1] : reference;
         const cex = quotes
           .filter((q) => q.pair.split('/')[0] === (g.base === 'CBBTC' ? 'WBTC' : g.base))
           .map((q) => ({ venue: q.venue, bid: q.bid, ask: q.ask, mid: (q.bid + q.ask) / 2 }));
@@ -2633,7 +2641,7 @@ app.get('/api/price-board', async (req, res) => {
           cex,
           dexSpreadUsd: hi - lo,
           dexSpreadBps: lo > 0 ? ((hi - lo) / lo) * 10000 : 0,
-          dexVsCexBps: cexAvg > 0 ? ((median - cexAvg) / cexAvg) * 10000 : null,
+          dexVsCexBps: cexAvg > 0 ? ((reference - cexAvg) / cexAvg) * 10000 : null,
         };
       }));
     res.json({ rows, quoteErrors: errors, timestamp: Date.now() });
@@ -2645,6 +2653,8 @@ app.get('/api/price-board', async (req, res) => {
 app.get('/api/collector/status', (_req, res) => {
   res.json({
     enabled: process.env.SWAP_COLLECTOR_ENABLED === 'true',
+    requote: requoteState.strategy?.getStats() ?? null,
+    overlayEntries: verifiedOverlay.size(),
     collectors: [...swapCollectors.values()].map((c) => {
       const status = c.getStatus();
       return { ...status, trackedPools: trackedPoolsByChain.get(status.chainId as ChainKey)?.length ?? 0 };
@@ -2811,12 +2821,14 @@ app.get('/api/scanner/stream', (req, res) => {
     timestamp: Date.now(),
   });
 
+  scannerStreamClients.add(sendEvent);
   const heartbeat = setInterval(() => {
     sendEvent({ type: 'heartbeat', timestamp: Date.now() });
   }, 15_000);
 
   req.on('close', () => {
     clearInterval(heartbeat);
+    scannerStreamClients.delete(sendEvent);
   });
 });
 
@@ -8500,6 +8512,12 @@ export async function refreshTrackedPools(): Promise<void> {
   const groups = await collectDexLegs(100_000);
   const next = new Map<ChainKey, Set<string>>();
   for (const g of groups.values()) {
+    if (g.base === 'WETH' && COLLECTOR_CHAINS.includes(g.chainId)) {
+      const best = [...g.dex.values()]
+        .filter((l) => !/v4/i.test(l.dex) && /uniswap|aerodrome|camelot/i.test(l.dex) && USD_QUOTES.has(l.quoteSymbol))
+        .sort((a, b) => b.liquidityUsd - a.liquidityUsd)[0];
+      if (best) wethLegByChain.set(g.chainId, best);
+    }
     for (const leg of g.dex.values()) {
       if (/v4/i.test(leg.dex) || !/uniswap|aerodrome|camelot/i.test(leg.dex)) continue;
       if (!/^0x[0-9a-fA-F]{40}$/.test(leg.pairAddress)) continue;
@@ -8507,6 +8525,17 @@ export async function refreshTrackedPools(): Promise<void> {
       set.add(leg.pairAddress.toLowerCase());
       next.set(g.chainId, set);
     }
+  }
+  // Also watch the pools of the scanner's cached routes: those are what the requote strategy can act on.
+  for (const opp of cachedOpportunities?.data ?? []) {
+    if (!COLLECTOR_CHAINS.includes(opp.chainId)) continue;
+    const set = next.get(opp.chainId) ?? new Set<string>();
+    for (const [dex, pool] of [[opp.buyDex, opp.buyPairAddress], [opp.sellDex, opp.sellPairAddress]] as const) {
+      if (!/v4/i.test(dex) && /uniswap|aerodrome|camelot/i.test(dex) && /^0x[0-9a-fA-F]{40}$/.test(pool)) {
+        set.add(pool.toLowerCase());
+      }
+    }
+    next.set(opp.chainId, set);
   }
   for (const chainId of COLLECTOR_CHAINS) {
     trackedPoolsByChain.set(chainId, [...(next.get(chainId) ?? [])]);
@@ -8521,12 +8550,25 @@ function startSwapCollectors(): void {
   if (process.env.SWAP_COLLECTOR_ENABLED !== 'true') return;
   const pollMs = Math.max(1000, Number(process.env.SWAP_COLLECTOR_POLL_MS) || 2000);
   const maxSpan = Math.min(200, Math.max(1, Number(process.env.SWAP_COLLECTOR_MAX_SPAN) || 50));
+  requoteState.strategy = new ReserveRequoteStrategy({
+    getOpportunities: () => cachedOpportunities?.data ?? [],
+    getChainHead: (chain) => swapCollectors.get(chain as ChainKey)?.getStatus().latestBlock ?? null,
+    readLegPrice: readRouteLegPrice,
+    evaluate: evaluateOpportunityEconomics,
+    onVerified: (updated) => {
+      verifiedOverlay.set(updated);
+      broadcastScannerEvent({ type: 'opportunity_update', opportunity: updated, timestamp: Date.now() });
+    },
+    onError: (err) => console.warn('[requote]', err instanceof Error ? err.message : err),
+    maxStaleBlocks: Math.max(1, Number(process.env.SWAP_REQUOTE_MAX_STALE_BLOCKS) || 40),
+    minIntervalMs: Math.max(50, Number(process.env.SWAP_REQUOTE_MIN_INTERVAL_MS) || 200),
+  });
   for (const chainId of COLLECTOR_CHAINS) {
     const collector = new BlockSwapCollector({
       chainId,
       rpc: (method, params) => jsonRpcResultWithFallback(CHAIN_CONFIGS[chainId].rpcUrls, method, params),
       getTrackedPools: () => trackedPoolsByChain.get(chainId) ?? [],
-      onSwap: () => {},
+      onSwap: (swap) => requoteState.strategy?.handleSwap(swap),
       onError: (err) => console.warn(`[collector:${chainId}]`, err instanceof Error ? err.message : err),
       pollIntervalMs: pollMs,
       maxSpan,
@@ -8540,6 +8582,43 @@ function startSwapCollectors(): void {
     );
   refresh();
   setInterval(refresh, COLLECTOR_POOL_REFRESH_MS).unref();
+}
+
+export const verifiedOverlay = new VerifiedOverlay({
+  ttlMs: Math.max(1000, Number(process.env.SWAP_OVERLAY_TTL_MS) || 5000),
+});
+export const requoteState: { strategy: ReserveRequoteStrategy | null } = { strategy: null };
+export const scannerStreamClients = new Set<(payload: Record<string, unknown>) => void>();
+const wethLegByChain = new Map<ChainKey, PriceBoardLeg>();
+
+export function broadcastScannerEvent(payload: Record<string, unknown>): void {
+  for (const send of scannerStreamClients) send(payload);
+}
+
+async function readWethUsd(chainId: ChainKey): Promise<number | null> {
+  const leg = wethLegByChain.get(chainId);
+  return leg ? readOnChainUsdPrice(chainId, leg, null, 2_000) : null;
+}
+
+// Fresh on-chain USD price of one leg of a route; null when the pool type or quote token is unsupported.
+export async function readRouteLegPrice(
+  chainId: string,
+  opp: ArbitrageOpportunity,
+  side: 'buy' | 'sell'
+): Promise<number | null> {
+  const key = chainId as ChainKey;
+  const buy = side === 'buy';
+  const leg: PriceBoardLeg = {
+    dex: buy ? opp.buyDex : opp.sellDex,
+    priceUsd: buy ? opp.buyPriceUsd : opp.sellPriceUsd,
+    liquidityUsd: buy ? opp.buyLiquidityUsd : opp.sellLiquidityUsd,
+    pairAddress: buy ? opp.buyPairAddress : opp.sellPairAddress,
+    baseAddress: opp.baseAddress,
+    quoteAddress: opp.quoteAddress,
+    quoteSymbol: opp.quoteSymbol.toUpperCase(),
+  };
+  const wethUsd = leg.quoteSymbol === 'WETH' ? await readWethUsd(key) : null;
+  return readOnChainUsdPrice(key, leg, wethUsd, 0);
 }
 
 async function startServer() {

@@ -19,6 +19,7 @@ export interface CollectorStatus {
   chainId: string;
   running: boolean;
   lastScannedBlock: number | null;
+  latestBlock: number | null;
   swapsSeen: number;
   consecutiveFailures: number;
   lastError: string | null;
@@ -30,6 +31,7 @@ export class BlockSwapCollector {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private lastScanned: number | null = null;
+  private latestHead: number | null = null;
   private failures = 0;
   private swapsSeen = 0;
   private lastError: string | null = null;
@@ -61,6 +63,7 @@ export class BlockSwapCollector {
       chainId: this.opts.chainId,
       running: this.running,
       lastScannedBlock: this.lastScanned,
+      latestBlock: this.latestHead,
       swapsSeen: this.swapsSeen,
       consecutiveFailures: this.failures,
       lastError: this.lastError,
@@ -98,6 +101,7 @@ export class BlockSwapCollector {
     const pools = this.opts.getTrackedPools().slice(0, this.maxPools);
     if (pools.length === 0) return;
     const latest = Number(BigInt((await this.opts.rpc('eth_blockNumber', [])) as string));
+    this.latestHead = latest;
     const range = nextPollRange(this.lastScanned, latest, this.maxSpan);
     if (!range) return;
     const logs = await this.opts.rpc('eth_getLogs', [
