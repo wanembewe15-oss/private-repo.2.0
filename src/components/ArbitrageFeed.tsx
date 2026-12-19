@@ -30,6 +30,9 @@ import {
 } from '../lib/priorityBoost.ts';
 import type { TradeWorkflowStepId } from '../lib/workflowPrompts.ts';
 import { TradeWorkflowPrompts } from './TradeWorkflowPrompts.tsx';
+import { PriceBoard } from './PriceBoard.tsx';
+import type { LoadRoutePreset } from './PriceBoard.tsx';
+import { CustomTradeBuilder } from './CustomTradeBuilder.tsx';
 
 export { L2_MIDCAP_PRIORITY_TOKENS, isL2MidCapOpportunity, prioritizeL2MidCapOpportunities };
 
@@ -86,6 +89,7 @@ export function ArbitrageFeed(props: Props) {
   const [customBorrowById, setCustomBorrowById] = useState<Record<string, string>>({});
   const [customBuyDexById, setCustomBuyDexById] = useState<Record<string, string>>({});
   const [customSellDexById, setCustomSellDexById] = useState<Record<string, string>>({});
+  const [builderPreset, setBuilderPreset] = useState<(LoadRoutePreset & { nonce: number }) | null>(null);
   const [toastVisible, setToastVisible] = useState(true);
   const [scanCountdown, setScanCountdown] = useState(48);
   const [now, setNow] = useState(Date.now());
@@ -258,6 +262,9 @@ export function ArbitrageFeed(props: Props) {
         </div>
         <span className="text-slate-500">Updated {updatedSec}s ago</span>
       </div>
+
+      <PriceBoard onLoadRoute={(p) => setBuilderPreset({ ...p, nonce: Date.now() })} />
+      <CustomTradeBuilder opportunities={props.opportunities} onSimulate={simulate} preset={builderPreset} />
 
       <section className="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
         {[

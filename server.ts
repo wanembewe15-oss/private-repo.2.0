@@ -121,6 +121,15 @@ import {
   calculateCexDexNetSpreads,
   fetchCexTopOfBookQuotes,
 } from './src/lib/cexDexScanner.ts';
+import {
+  POOL_SELECTORS,
+  quotePerBase,
+  readAddress,
+  readWord,
+  v2Price1Per0,
+  v3Price1Per0,
+  driftBps as computeDriftBps,
+} from './src/lib/poolPriceReader.ts';
 import { MevShareStreamClient } from './src/lib/mevShareStream.ts';
 import {
   DEFAULT_DRY_RUN_WORKER_CONFIG,
@@ -2450,6 +2459,184 @@ app.get('/api/cex-dex/opportunities', async (_req, res) => {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'Failed to scan CEX-DEX spreads.',
     });
+  }
+});
+
+export type PriceBoardLeg = {
+  dex: string;
+  priceUsd: number;
+  liquidityUsd: number;
+  pairAddress: string;
+  baseAddress: string;
+  quoteAddress: string;
+  quoteSymbol: string;
+};
+const POOL_CACHE_MS = 10_000;
+const USD_QUOTES = new Set(['USDC', 'USDT', 'DAI', 'USDC.E', 'USDBC']);
+const poolPriceCache = new Map<string, { at: number; value: number | null }>();
+const tokenDecimalsCache = new Map<string, number>();
+
+// Reads a pool directly on-chain (slot0 first, getReserves second). Returns USD
+// per base token, or null when the pool type is unsupported or the read fails.
+export async function readOnChainUsdPrice(
+  chainId: ChainKey,
+  leg: PriceBoardLeg,
+  wethUsd: number | null = null
+): Promise<number | null> {
+  const usdQuote = USD_QUOTES.has(leg.quoteSymbol);
+  const wethQuote = leg.quoteSymbol === 'WETH' && wethUsd !== null && wethUsd > 0;
+  if (!leg.pairAddress || !leg.baseAddress || !(usdQuote || wethQuote)) return null;
+  const key = `${chainId}:${leg.pairAddress}`;
+  const hit = poolPriceCache.get(key);
+  if (hit && Date.now() - hit.at < POOL_CACHE_MS) return hit.value;
+  const rpcUrls = CHAIN_CONFIGS[chainId].rpcUrls;
+  const call = (to: string, data: string) =>
+    jsonRpcWithFallback(rpcUrls, 'eth_call', [{ to, data }, 'latest']);
+  const decimalsOf = async (token: string) => {
+    const known = tokenDecimalsCache.get(token);
+    if (known !== undefined) return known;
+    const d = Number(readWord(await call(token, POOL_SELECTORS.decimals), 0));
+    tokenDecimalsCache.set(token, d);
+    return d;
+  };
+  let value: number | null = null;
+  try {
+    const [t0Hex, t1Hex] = await Promise.all([
+      call(leg.pairAddress, POOL_SELECTORS.token0),
+      call(leg.pairAddress, POOL_SELECTORS.token1),
+    ]);
+    const token0 = readAddress(t0Hex, 0);
+    const token1 = readAddress(t1Hex, 0);
+    const base = leg.baseAddress.toLowerCase();
+    if (base !== token0.toLowerCase() && base !== token1.toLowerCase()) throw new Error('base mismatch');
+    const [d0, d1] = await Promise.all([decimalsOf(token0), decimalsOf(token1)]);
+    let price1Per0: number;
+    try {
+      price1Per0 = v3Price1Per0(readWord(await call(leg.pairAddress, POOL_SELECTORS.slot0), 0), d0, d1);
+    } catch {
+      const res = await call(leg.pairAddress, POOL_SELECTORS.getReserves);
+      price1Per0 = v2Price1Per0(readWord(res, 0), readWord(res, 1), d0, d1);
+    }
+    value = quotePerBase(price1Per0, token0, leg.baseAddress) * (usdQuote ? 1 : (wethUsd ?? 0));
+  } catch {
+    value = null;
+  }
+  poolPriceCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+export async function collectDexLegs(minLiqUsd: number) {
+  const slugs: Record<string, ChainKey> = { base: 'base', arbitrum: 'arbitrum' };
+  const USD_STABLES = new Set(['USDC', 'USDT', 'DAI', 'USDC.E', 'USDBC']);
+  const results = await Promise.allSettled(
+    TOKEN_WATCHLIST.map(async (item) => {
+      const r = await fetchWithTimeout(
+        `https://api.dexscreener.com/latest/dex/tokens/${item.address}`,
+        { method: 'GET' },
+        4000
+      );
+      if (!r.ok) return [] as DexScreenerPair[];
+      return ((await r.json()) as { pairs?: DexScreenerPair[] }).pairs ?? [];
+    })
+  );
+  const groups = new Map<
+    string,
+    { chainId: ChainKey; base: string; dex: Map<string, PriceBoardLeg> }
+  >();
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    for (const p of result.value) {
+      const chainId = slugs[p.chainId ?? ''];
+      const base = p.baseToken?.symbol?.toUpperCase();
+      const priceUsd = Number.parseFloat(p.priceUsd ?? '');
+      const liquidityUsd = p.liquidity?.usd ?? 0;
+      if (!chainId || !base || !p.dexId || !p.pairAddress) continue;
+      if (USD_STABLES.has(base) || !(priceUsd > 0) || liquidityUsd < minLiqUsd) continue;
+      const key = `${chainId}:${base}`;
+      const g = groups.get(key) ?? { chainId, base, dex: new Map<string, PriceBoardLeg>() };
+      const label = formatDexName(p.dexId, p.labels);
+      const prev = g.dex.get(label);
+      if (!prev || liquidityUsd > prev.liquidityUsd) {
+        g.dex.set(label, {
+        dex: label,
+        priceUsd,
+        liquidityUsd,
+        pairAddress: p.pairAddress,
+        baseAddress: p.baseToken?.address ?? '',
+        quoteAddress: p.quoteToken?.address ?? '',
+        quoteSymbol: p.quoteToken?.symbol?.toUpperCase() ?? '',
+      });
+      }
+      groups.set(key, g);
+    }
+  }
+  return groups;
+}
+
+app.get('/api/price-board', async (req, res) => {
+  try {
+    const chain = typeof req.query.chain === 'string' ? req.query.chain : null;
+    const groups = await collectDexLegs(10_000);
+    const { quotes, errors } = await fetchCexTopOfBookQuotes();
+    const isExec = (n: string) =>
+      !/v4/i.test(n) && /uniswap|balancer|aerodrome|curve|camelot/i.test(n);
+    const wethUsdByChain = new Map<string, number | null>();
+    for (const g of groups.values()) {
+      if (g.base !== 'WETH' || (chain && g.chainId !== chain)) continue;
+      const best = [...g.dex.values()]
+        .filter((l) => isExec(l.dex) && USD_QUOTES.has(l.quoteSymbol))
+        .sort((a, b) => b.liquidityUsd - a.liquidityUsd)[0];
+      wethUsdByChain.set(g.chainId, best ? await readOnChainUsdPrice(g.chainId, best) : null);
+    }
+    const rows = await Promise.all([...groups.values()]
+      .filter((g) => !chain || g.chainId === chain)
+      .map(async (g) => {
+        const legs = [...g.dex.values()];
+        const prices = legs.map((l) => l.priceUsd).sort((a, b) => a - b);
+        const h = Math.floor(prices.length / 2);
+        const median = prices.length % 2 ? prices[h] : (prices[h - 1] + prices[h]) / 2;
+        const flagged = legs
+          .map((l) => ({
+            ...l,
+            executable: isExec(l.dex),
+            suspect: Math.abs(l.priceUsd - median) / median > 0.015,
+          }));
+        const dex = (
+          await Promise.all(
+            flagged.map(async (l) => {
+              const onChainPriceUsd =
+                l.executable && !l.suspect && l.liquidityUsd >= 100_000
+                  ? await readOnChainUsdPrice(g.chainId, l, wethUsdByChain.get(g.chainId) ?? null)
+                  : null;
+              return {
+                ...l,
+                onChainPriceUsd,
+                driftBps: onChainPriceUsd !== null ? computeDriftBps(onChainPriceUsd, l.priceUsd) : null,
+              };
+            })
+          )
+        ).sort((a, b) => a.priceUsd - b.priceUsd);
+        const clean = dex.filter((d) => !d.suspect);
+        const eff = clean.map((d) => d.onChainPriceUsd ?? d.priceUsd).sort((a, b) => a - b);
+        const lo = eff.length ? eff[0] : median;
+        const hi = eff.length ? eff[eff.length - 1] : median;
+        const cex = quotes
+          .filter((q) => q.pair.split('/')[0] === (g.base === 'CBBTC' ? 'WBTC' : g.base))
+          .map((q) => ({ venue: q.venue, bid: q.bid, ask: q.ask, mid: (q.bid + q.ask) / 2 }));
+        const cexAvg = cex.length ? cex.reduce((a, c) => a + c.mid, 0) / cex.length : 0;
+        return {
+          chainId: g.chainId,
+          token: g.base,
+          dex,
+          cex,
+          dexSpreadUsd: hi - lo,
+          dexSpreadBps: lo > 0 ? ((hi - lo) / lo) * 10000 : 0,
+          dexVsCexBps: cexAvg > 0 ? ((median - cexAvg) / cexAvg) * 10000 : null,
+        };
+      }));
+    res.json({ rows, quoteErrors: errors, timestamp: Date.now() });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to build price board.' });
   }
 });
 

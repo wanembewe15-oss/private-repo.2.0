@@ -1,0 +1,16 @@
+{
+  "name": "Base L2 Aerodrome + Uniswap V3 Direct Arb",
+  "version": "2.0",
+  "chains": ["base"],
+  "pairs": ["WETH/USDC", "AERO/USDC", "cbBTC/WETH", "WETH/wstETH"],
+  "dexes": ["Aerodrome", "Uniswap V3", "PancakeSwap V3", "BaseSwap"],
+  "flashLoanProvider": "uniswap_v3",
+  "borrowSizing": "auto_optimal",
+  "maxBorrowUsd": 35000,
+  "minNetProfitUsd": 1.25,
+  "maxSlippageBps": 20,
+  "gasCeilingGwei": 0.15,
+  "builderTipBps": 0,
+  "autoSweep": false,
+  "notes": "Targets Base L2 price divergences between Aerodrome volatile/stable pools, Uniswap V3 (5bps/30bps), and PancakeSwap V3 with ultra-low L2 gas."
+}
