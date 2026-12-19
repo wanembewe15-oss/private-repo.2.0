@@ -20,6 +20,9 @@ function isHexQuantity(value: string): boolean {
 }
 
 function isValidMethodResult(method: string, value: unknown): boolean {
+  if (method === 'eth_getLogs') {
+    return Array.isArray(value) && value.every(isValidLogEntry);
+  }
   if (method === 'eth_getTransactionReceipt') {
     return value === null || isRecord(value);
   }
@@ -27,6 +30,20 @@ function isValidMethodResult(method: string, value: unknown): boolean {
   if (method === 'eth_call' || method === 'eth_getCode') return isHexBytes(value);
   if (method === 'eth_sendRawTransaction') return /^0x[0-9a-fA-F]{64}$/.test(value);
   return isHexQuantity(value);
+}
+
+function isValidLogEntry(entry: unknown): boolean {
+  return (
+    isRecord(entry) &&
+    typeof entry.address === 'string' &&
+    /^0x[0-9a-fA-F]{40}$/.test(entry.address) &&
+    Array.isArray(entry.topics) &&
+    entry.topics.every((t) => typeof t === 'string' && /^0x[0-9a-fA-F]{64}$/.test(t)) &&
+    typeof entry.data === 'string' &&
+    /^0x(?:[0-9a-fA-F]{2})*$/.test(entry.data) &&
+    typeof entry.blockNumber === 'string' &&
+    /^0x[0-9a-fA-F]+$/.test(entry.blockNumber)
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

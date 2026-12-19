@@ -51,6 +51,7 @@ import {
   JsonRpcCallError,
   ReceiptVerificationError,
   jsonRpcCall,
+  jsonRpcCallResult,
   verifyConfirmedTransactionOnChain,
   type VerifiedTransactionReceipt,
 } from './src/lib/jsonRpc.ts';
@@ -131,6 +132,7 @@ import {
   driftBps as computeDriftBps,
 } from './src/lib/poolPriceReader.ts';
 import { MevShareStreamClient } from './src/lib/mevShareStream.ts';
+import { BlockSwapCollector } from './src/lib/blockSwapCollector.ts';
 import {
   DEFAULT_DRY_RUN_WORKER_CONFIG,
   DryRunWorker,
@@ -2638,6 +2640,17 @@ app.get('/api/price-board', async (req, res) => {
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to build price board.' });
   }
+});
+
+app.get('/api/collector/status', (_req, res) => {
+  res.json({
+    enabled: process.env.SWAP_COLLECTOR_ENABLED === 'true',
+    collectors: [...swapCollectors.values()].map((c) => {
+      const status = c.getStatus();
+      return { ...status, trackedPools: trackedPoolsByChain.get(status.chainId as ChainKey)?.length ?? 0 };
+    }),
+    timestamp: Date.now(),
+  });
 });
 
 app.get('/api/streams/status', (_req, res) => {
@@ -8462,9 +8475,77 @@ app.delete('/api/executions/:id', requireFirebaseAuth, (req: AuthenticatedReques
   res.json({ deleted: true, id });
 });
 
+const COLLECTOR_CHAINS: ChainKey[] = ['base', 'arbitrum'];
+const trackedPoolsByChain = new Map<ChainKey, string[]>();
+
+// Tries each configured RPC in order; unlike jsonRpcWithFallback it keeps non-string results (eth_getLogs).
+export async function jsonRpcResultWithFallback(
+  rpcUrls: string[],
+  method: string,
+  params: unknown[] = []
+): Promise<unknown> {
+  let lastErr: unknown = new Error(`No RPC endpoints configured for ${method}`);
+  for (const url of rpcUrls) {
+    try {
+      return await jsonRpcCallResult(url, method, params);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`RPC ${method} failed on all endpoints`);
+}
+
+// Pools whose Swap events the collector watches: V2/V3-style executable venues only (no V4, Balancer or Curve).
+export async function refreshTrackedPools(): Promise<void> {
+  const groups = await collectDexLegs(100_000);
+  const next = new Map<ChainKey, Set<string>>();
+  for (const g of groups.values()) {
+    for (const leg of g.dex.values()) {
+      if (/v4/i.test(leg.dex) || !/uniswap|aerodrome|camelot/i.test(leg.dex)) continue;
+      if (!/^0x[0-9a-fA-F]{40}$/.test(leg.pairAddress)) continue;
+      const set = next.get(g.chainId) ?? new Set<string>();
+      set.add(leg.pairAddress.toLowerCase());
+      next.set(g.chainId, set);
+    }
+  }
+  for (const chainId of COLLECTOR_CHAINS) {
+    trackedPoolsByChain.set(chainId, [...(next.get(chainId) ?? [])]);
+  }
+}
+
+const swapCollectors = new Map<ChainKey, BlockSwapCollector>();
+const COLLECTOR_POOL_REFRESH_MS = 60_000;
+
+// Off by default. Set SWAP_COLLECTOR_ENABLED=true to poll Swap logs on Base and Arbitrum.
+function startSwapCollectors(): void {
+  if (process.env.SWAP_COLLECTOR_ENABLED !== 'true') return;
+  const pollMs = Math.max(1000, Number(process.env.SWAP_COLLECTOR_POLL_MS) || 2000);
+  const maxSpan = Math.min(200, Math.max(1, Number(process.env.SWAP_COLLECTOR_MAX_SPAN) || 50));
+  for (const chainId of COLLECTOR_CHAINS) {
+    const collector = new BlockSwapCollector({
+      chainId,
+      rpc: (method, params) => jsonRpcResultWithFallback(CHAIN_CONFIGS[chainId].rpcUrls, method, params),
+      getTrackedPools: () => trackedPoolsByChain.get(chainId) ?? [],
+      onSwap: () => {},
+      onError: (err) => console.warn(`[collector:${chainId}]`, err instanceof Error ? err.message : err),
+      pollIntervalMs: pollMs,
+      maxSpan,
+    });
+    swapCollectors.set(chainId, collector);
+    collector.start();
+  }
+  const refresh = () =>
+    void refreshTrackedPools().catch((err) =>
+      console.warn('[collector] pool refresh failed:', err instanceof Error ? err.message : err)
+    );
+  refresh();
+  setInterval(refresh, COLLECTOR_POOL_REFRESH_MS).unref();
+}
+
 async function startServer() {
   const httpServer = http.createServer(app);
   mevShareStream.start();
+  startSwapCollectors();
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(serverDir, 'dist');
