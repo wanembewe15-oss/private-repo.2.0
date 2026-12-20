@@ -22,6 +22,7 @@ import { FORK_SIMULATION_LENDER_PROVIDER } from '../lib/forkSimulationLender.ts'
 import type { OptimalBorrowAmountResult } from '../lib/arbitrage.ts';
 import type { TradeWorkflowStepId } from '../lib/workflowPrompts.ts';
 import { TradeWorkflowPrompts } from './TradeWorkflowPrompts.tsx';
+import { evaluateProfitGate, FORK_PREFILLS_STORAGE_KEY, type SavedForkPrefill } from '../lib/forkPrefills.ts';
 
 const CUSTOM_ASSET = '__custom__';
 const SEPOLIA_DEFAULT_EXECUTOR = '0x275F6B0bbd83cb2B27dd39212aD3e2cA8a8A3676';
@@ -278,6 +279,11 @@ export function ForkSimulator({
   const [queuedOk, setQueuedOk] = useState<boolean>(false);
   const [liveExecPending, setLiveExecPending] = useState(false);
   const [liveExecNotice, setLiveExecNotice] = useState<string | null>(null);
+  const [prefillNameInput, setPrefillNameInput] = useState<string>('');
+  const [selectedSavedId, setSelectedSavedId] = useState<string>('');
+  const [savedPrefills, setSavedPrefills] = useState<SavedForkPrefill[]>(() => {
+    try { return JSON.parse(localStorage.getItem(FORK_PREFILLS_STORAGE_KEY) || '[]'); } catch { return []; }
+  });
 
   // Standalone Raw Revert Hex Decoder
   const [rawHexInput, setRawHexInput] = useState<string>('');
@@ -715,27 +721,27 @@ export function ForkSimulator({
     }
   };
 
-  const runSimulation = async () => {
+  const runSimulation = async (): Promise<ForkSimulationResult | null> => {
     if (poolResolutionFallback) {
       setError(null);
-      return;
+      return null;
     }
     if (!isAuthenticated) {
       setError('Sign in with Google to run server-side fork simulations.');
       onRequestAuth?.();
-      return;
+      return null;
     }
     if (!Number.isFinite(borrowUsd) || borrowUsd <= 0) {
       setError('Enter a loan amount greater than 0 before running Fork Sim.');
-      return;
+      return null;
     }
     if (!Number.isFinite(buyPriceUsd) || buyPriceUsd <= 0 || !Number.isFinite(sellPriceUsd) || sellPriceUsd <= 0) {
       setError('Buy price and sell price must both be greater than $0.');
-      return;
+      return null;
     }
     if (poolResolutionLoading) {
       setError('Wait for Buy and Sell pool resolution to finish before simulating.');
-      return;
+      return null;
     }
     if (
       poolResolutionError ||
@@ -743,7 +749,7 @@ export function ForkSimulator({
       !ethers.isAddress(sellPoolAddressInput)
     ) {
       setError(poolResolutionError ?? 'A verified Buy and Sell pool is required before simulation.');
-      return;
+      return null;
     }
     setLoading(true);
     setError(null);
@@ -807,8 +813,10 @@ export function ForkSimulator({
       const json = await readApiJson<ForkSimulationResult>(res, '/api/fork-simulate');
       setResult(json);
       setRawHexInput(json.revertInfo?.rawHex ?? '');
+      return json;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Fork simulation failed');
+      return null;
     } finally {
       setLoading(false);
     }
@@ -858,6 +866,53 @@ export function ForkSimulator({
           <div className="mb-3 flex items-center gap-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">
             <span className="grid h-5 w-5 place-items-center rounded-full bg-amber-400/20 text-amber-300">⌁</span>
             <div><span className="block text-slate-300">{isCustomOverride ? 'Custom override' : prefill ? 'Prefilled from feed' : 'Default asset'}</span><span className="text-[9px] text-slate-500">{assetSymbol || 'Custom ERC-20'}/{quoteAssetSymbol} · {buyDex} &rarr; {sellDex}</span></div>
+          </div>
+          <div className="mb-3 rounded border border-slate-800 bg-[#111A27] p-2">
+            <div className="flex items-center justify-between text-[9px] text-slate-400">
+              <span className="font-semibold text-slate-200">Saved Custom Prefills</span>
+              <span>{savedPrefills.length} saved</span>
+            </div>
+            {savedPrefills.length > 0 && (
+              <div className="mt-1.5 flex gap-1">
+                <select value={selectedSavedId} onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedSavedId(id);
+                  const item = savedPrefills.find((x) => x.id === id);
+                  if (!item) return;
+                  setChainId(item.chainId); setIsSepolia(item.chainIdNum === 11155111 || item.chainIdNum === 84532);
+                  setAssetSymbol(item.baseAsset); setAssetAddress(item.baseAssetAddress); setAssetDecimalsInput(String(item.baseAssetDecimals));
+                  setQuoteAssetSymbol(item.quoteAsset); setQuoteAssetAddress(item.quoteAssetAddress); setQuoteAssetDecimals(item.quoteAssetDecimals);
+                  setBuyDex(item.buyDex); setSellDex(item.sellDex);
+                  setBuyPoolAddressInput(item.buyPairAddress); setSellPoolAddressInput(item.sellPairAddress);
+                  setBorrowUsd(item.optimalLoanUsd); setMinProfitUsd(item.minProfitUsd); setSlippageBps(item.slippageBps); setLender(item.lender);
+                  setIsCustomOverride(true); setLiveExecNotice(`Loaded prefill "${item.name}"`);
+                }} className="h-7 flex-1 rounded border border-slate-700 bg-[#090D16] px-1.5 text-[10px] text-slate-100">
+                  <option value="">Select saved prefill...</option>
+                  {savedPrefills.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.chainId} · {item.baseAsset}/{item.quoteAsset})</option>)}
+                </select>
+                {selectedSavedId && <button type="button" onClick={() => {
+                  const next = savedPrefills.filter((x) => x.id !== selectedSavedId);
+                  setSavedPrefills(next); setSelectedSavedId('');
+                  try { localStorage.setItem(FORK_PREFILLS_STORAGE_KEY, JSON.stringify(next)); } catch {}
+                }} className="h-7 rounded border border-red-500/40 px-2 text-[9px] text-red-300 hover:bg-red-500/10">Del</button>}
+              </div>
+            )}
+            <div className="mt-1.5 flex gap-1">
+              <input type="text" placeholder="Preset name (e.g. Base WETH 5k)" value={prefillNameInput} onChange={(e) => setPrefillNameInput(e.target.value)} className="h-7 flex-1 rounded border border-slate-700 bg-[#090D16] px-1.5 text-[10px] text-slate-100 outline-none focus:border-amber-400" />
+              <button type="button" onClick={() => {
+                const name = prefillNameInput.trim() || `${chainId.toUpperCase()} ${assetSymbol}/${quoteAssetSymbol}`;
+                const entry: SavedForkPrefill = {
+                  id: `pf-${Date.now()}`, name, chainId, chainIdNum: CHAIN_ID_NUMBERS[chainId] ?? 8453,
+                  baseAsset: assetSymbol.trim() || 'WETH', baseAssetAddress: assetAddress.trim(), baseAssetDecimals: Number(assetDecimalsInput) || 18,
+                  quoteAsset: quoteAssetSymbol, quoteAssetAddress, quoteAssetDecimals,
+                  buyDex, sellDex, buyPairAddress: buyPoolAddressInput.trim(), sellPairAddress: sellPoolAddressInput.trim(),
+                  optimalLoanUsd: borrowUsd, minProfitUsd, slippageBps, lender, savedAt: Date.now(),
+                };
+                const next = [entry, ...savedPrefills.filter((x) => x.name !== name)].slice(0, 15);
+                setSavedPrefills(next); setSelectedSavedId(entry.id); setPrefillNameInput('');
+                try { localStorage.setItem(FORK_PREFILLS_STORAGE_KEY, JSON.stringify(next)); } catch {}
+              }} className="h-7 rounded border border-emerald-500/40 bg-emerald-500/10 px-2.5 text-[9px] font-semibold text-emerald-300 hover:bg-emerald-500/20">Save</button>
+            </div>
           </div>
           <label className="block text-[9px] text-slate-500">Fault scenario</label>
           <div className="mt-1 grid grid-cols-2 gap-1.5">
@@ -1337,6 +1392,37 @@ export function ForkSimulator({
               <Play className="h-3.5 w-3.5" />
               <span>{loading ? 'Running fork simulation...' : 'Run fork simulation'}</span>
             </button>
+            {onExecuteLive && prefill?.dataSource !== 'demo' && (
+              <button type="button" disabled={loading || liveExecPending || poolResolutionLoading || !ethers.isAddress(buyPoolAddressInput) || !ethers.isAddress(sellPoolAddressInput)} onClick={async () => {
+                setLiveExecNotice(null);
+                const sim = await runSimulation();
+                const gate = evaluateProfitGate({ result: sim, minProfitUsd, liveExecutionEnabled, hasExecutor: !isZeroOrBurnAddress(activeExecutor) });
+                if (!gate.allowed || !sim) { setLiveExecNotice(`Gate blocked: ${gate.reason}`); return; }
+                setLiveExecPending(true);
+                try {
+                  const baseSym = assetSymbol.trim().toUpperCase() || 'WETH';
+                  await onExecuteLive({
+                    id: `fork-gated-${Date.now()}`, chainId, chainIdNum: CHAIN_ID_NUMBERS[chainId] ?? 8453,
+                    chainName: chainId === 'base' ? 'Base' : chainId === 'arbitrum' ? 'Arbitrum One' : chainId,
+                    pair: `${baseSym}/${quoteAssetSymbol}`, baseSymbol: baseSym, quoteSymbol: quoteAssetSymbol,
+                    baseAddress: assetAddress, quoteAddress: quoteAssetAddress, baseDecimals: Number(assetDecimalsInput) || 18, quoteDecimals: quoteAssetDecimals,
+                    buyDex, sellDex, buyPairAddress: buyPoolAddressInput.trim(), sellPairAddress: sellPoolAddressInput.trim(),
+                    buyPriceUsd, sellPriceUsd, grossSpreadBps: buyPriceUsd > 0 ? ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000 : 25,
+                    optimalBorrowUsd: borrowUsd, flashLoanProvider: FORK_SIMULATION_LENDER_PROVIDER[lender],
+                    flashLoanFeeBps: 0, flashLoanFeeUsd: 0, dexFeesUsd: 0, slippageImpactUsd: 0, estGasUsd: 0.05,
+                    netProfitUsd: sim.netProfitUsd, netRoiBps: borrowUsd > 0 ? (sim.netProfitUsd / borrowUsd) * 10_000 : 0,
+                    buyLiquidityUsd: Math.max(100_000, borrowUsd * 5), sellLiquidityUsd: Math.max(100_000, borrowUsd * 5), volume24hUsd: Math.max(250_000, borrowUsd * 10),
+                    status: 'executable', blockNumber: sim.pinnedBlock, liquidityBlockHeight: sim.pinnedBlock, blockAge: 0, detectedAt: Date.now(), dataSource: 'live_dex',
+                    safetyNotes: ['Profit-gated Fork Sim execution'],
+                  }, borrowUsd, sim.netProfitUsd);
+                  setLiveExecNotice(`Gate passed (+$${sim.netProfitUsd.toFixed(2)}) — live wallet execution triggered ✓`);
+                } catch (err) { setLiveExecNotice(err instanceof Error ? err.message : 'Gated execution failed'); }
+                finally { setLiveExecPending(false); }
+              }} className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded border border-emerald-400/50 bg-emerald-500/15 font-sans text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer">
+                <Play className="h-3.5 w-3.5" />
+                <span>{liveExecPending ? 'Executing Live...' : 'Test & Auto-Execute if Profitable ⚡'}</span>
+              </button>
+            )}
             {currentResult?.success && onQueueExecution && prefill?.dataSource !== 'demo' && (
               <button
                 type="button"
