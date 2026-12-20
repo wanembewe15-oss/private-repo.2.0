@@ -327,12 +327,19 @@ export function ArbitrageFeed(props: Props) {
                 <span className="flex flex-wrap items-center gap-1.5 font-bold text-slate-100">
                   <span>{item.pair}</span>
                   {isMidCap && <span className="whitespace-nowrap rounded bg-emerald-500/15 px-1 py-0.5 text-[8px] font-semibold text-emerald-300">L2 MID-CAP</span>}
-                  {item.verifiedBy === 'event_requote' && (
+                  {(item.verifiedBy === 'event_requote' || item.verifiedBy === 'periodic_requote') ? (
                     <span
                       title={`Prices re-read on-chain at block ${item.verifiedAtBlock ?? '?'} (${item.blockAge ?? 0} blocks old)`}
-                      className={`whitespace-nowrap rounded px-1 py-0.5 text-[8px] font-semibold ${(item.blockAge ?? 0) > 20 ? 'bg-amber-400/15 text-amber-300' : 'bg-sky-500/15 text-sky-300'}`}
+                      className={`whitespace-nowrap rounded px-1 py-0.5 text-[8px] font-semibold ${(item.blockAge ?? 0) > 20 ? 'bg-amber-400/15 text-amber-300' : item.verifiedBy === 'event_requote' ? 'bg-sky-500/15 text-sky-300' : 'bg-emerald-500/15 text-emerald-300'}`}
                     >
-                      EVENT-VERIFIED · {item.blockAge ?? 0}b
+                      {item.verifiedBy === 'event_requote' ? 'EVENT-VERIFIED' : 'ON-CHAIN'} · {item.blockAge ?? 0}b
+                    </span>
+                  ) : (
+                    <span
+                      title={item.unverifiedReason ?? 'Scanner data only — verify in Fork Sim before executing'}
+                      className="whitespace-nowrap rounded bg-slate-800 px-1 py-0.5 text-[8px] font-semibold text-slate-400"
+                    >
+                      UNVERIFIED
                     </span>
                   )}
                 </span>
@@ -364,9 +371,13 @@ export function ArbitrageFeed(props: Props) {
           <div className="rounded-md border border-slate-800 bg-[#0F1622]">
             <div className="h-9 flex items-center border-b border-slate-800 px-3 font-sans font-semibold text-slate-200">Route Inspector</div>
             {selected && <div className="px-3 py-2.5">
-              {selected.verifiedBy === 'event_requote' && (
-                <div className="mb-2 rounded border border-sky-400/30 bg-sky-400/10 px-2 py-1 text-[9px] text-sky-300">
-                  Event-verified · prices re-read on-chain at block {selected.verifiedAtBlock ?? '?'} · {selected.blockAge ?? 0} blocks old
+              {(selected.verifiedBy === 'event_requote' || selected.verifiedBy === 'periodic_requote') ? (
+                <div className={`mb-2 rounded border px-2 py-1 text-[9px] ${selected.verifiedBy === 'event_requote' ? 'border-sky-400/30 bg-sky-400/10 text-sky-300' : 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'}`}>
+                  {selected.verifiedBy === 'event_requote' ? 'Event-verified' : 'On-chain sweep verified'} · prices re-read on-chain at block {selected.verifiedAtBlock ?? '?'} · {selected.blockAge ?? 0} blocks old
+                </div>
+              ) : selected.unverifiedReason && (
+                <div className="mb-2 rounded border border-slate-700 bg-slate-800/60 px-2 py-1 text-[9px] text-slate-400">
+                  Unverified scanner quote · {selected.unverifiedReason}
                 </div>
               )}
               {selected.dataSource === 'demo' && <div className="mb-2 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[9px] text-amber-300">DEMO SAMPLE — prices, liquidity, and profit are illustrative, not live quotes.</div>}

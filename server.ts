@@ -137,6 +137,7 @@ import { ReserveRequoteStrategy } from './src/lib/reserveRequote.ts';
 import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
 import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
 import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib/autoExecutionGuard.ts';
+import { classifyUnverifiedReason, sweepCachedRoutesOnChain } from './src/lib/periodicSweep.ts';
 import {
   DEFAULT_DRY_RUN_WORKER_CONFIG,
   DryRunWorker,
@@ -2417,10 +2418,11 @@ app.get('/api/opportunities', async (req, res) => {
       const currentBlock = Math.max(opp.blockNumber || 0, t?.blockNumber || 0);
       const liqBlock = opp.liquidityBlockHeight > 0 ? opp.liquidityBlockHeight : currentBlock;
       const blockAge = currentBlock > 0 && liqBlock > 0 ? Math.max(0, currentBlock - liqBlock) : 0;
-      return verifiedOverlay.applyTo(
+      const merged = verifiedOverlay.applyTo(
         { ...opp, blockNumber: currentBlock, liquidityBlockHeight: liqBlock, blockAge, wsConnected: false },
         currentBlock
       );
+      return { ...merged, unverifiedReason: classifyUnverifiedReason(merged) };
     });
     res.json({
       opportunities: enriched,
@@ -8626,6 +8628,19 @@ function startSwapCollectors(): void {
     );
   refresh();
   setInterval(refresh, COLLECTOR_POOL_REFRESH_MS).unref();
+  setInterval(() => {
+    void sweepCachedRoutesOnChain({
+      opportunities: cachedOpportunities?.data ?? [],
+      getChainHead: (chain) => swapCollectors.get(chain as ChainKey)?.getStatus().latestBlock ?? null,
+      readLegPrice: readRouteLegPrice,
+      evaluate: evaluateOpportunityEconomics,
+      onVerified: (updated) => {
+        verifiedOverlay.set(updated);
+        broadcastScannerEvent({ type: 'opportunity_update', opportunity: updated, timestamp: Date.now() });
+      },
+      maxRoutes: Math.max(2, Number(process.env.SWAP_PERIODIC_SWEEP_MAX) || 8),
+    });
+  }, Math.max(5_000, Number(process.env.SWAP_PERIODIC_SWEEP_MS) || 15_000)).unref();
 }
 
 export const verifiedOverlay = new VerifiedOverlay({

@@ -93,7 +93,7 @@ export class VerifiedOverlay {
       blockNumber: head,
       blockAge: Math.max(0, head - verifiedAt),
       wsConnected: true,
-      verifiedBy: 'event_requote',
+      verifiedBy: v.verifiedBy ?? 'event_requote',
       verifiedAtBlock: verifiedAt,
       detectedAt: v.detectedAt,
     };
