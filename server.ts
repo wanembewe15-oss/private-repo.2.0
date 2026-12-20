@@ -2671,9 +2671,11 @@ app.get('/api/streams/status', (_req, res) => {
 
 let autoExecRules: AutoExecutionRules = { ...DEFAULT_AUTO_EXECUTION_RULES };
 function getConfiguredOperatorAddress(): string | null {
+  const pub = (process.env.OPERATOR_ADDRESS || '').trim();
+  if (ethers.isAddress(pub)) return ethers.getAddress(pub);
   const raw = (process.env.OPERATOR_PRIVATE_KEY || '').trim();
   if (!raw) return null;
-  try { return new ethers.Wallet(raw.startsWith('0x') ? raw : `0x${raw}`).address; } catch { return null; }
+  try { return ethers.computeAddress(raw.startsWith('0x') ? raw : `0x${raw}`); } catch { return null; }
 }
 app.get('/api/operator/guard', (_req, res) => {
   res.json({
