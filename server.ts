@@ -138,6 +138,7 @@ import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
 import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
 import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib/autoExecutionGuard.ts';
 import { classifyUnverifiedReason, sweepCachedRoutesOnChain } from './src/lib/periodicSweep.ts';
+import { quoteComplexLegSpotUsd } from './src/lib/complexPoolQuoter.ts';
 import {
   DEFAULT_DRY_RUN_WORKER_CONFIG,
   DryRunWorker,
@@ -8677,7 +8678,17 @@ export async function readRouteLegPrice(
     quoteSymbol: opp.quoteSymbol.toUpperCase(),
   };
   const wethUsd = leg.quoteSymbol === 'WETH' ? await readWethUsd(key) : null;
-  return readOnChainUsdPrice(key, leg, wethUsd, 0);
+  const direct = await readOnChainUsdPrice(key, leg, wethUsd, 0);
+  if (direct !== null) return direct;
+  const router = resolveVerifiedDexRouter(key, leg.dex);
+  if (!router.verified || !router.kind) return null;
+  const rpcUrls = CHAIN_CONFIGS[key].rpcUrls;
+  const ethCall = (to: string, data: string) => jsonRpcWithFallback(rpcUrls, 'eth_call', [{ to, data }, 'latest']);
+  return quoteComplexLegSpotUsd({
+    chainId: key, opp, side, router, baseDecimals: opp.baseDecimals ?? 18,
+    quoteDecimals: opp.quoteDecimals ?? (leg.quoteSymbol === 'WETH' ? 18 : 6),
+    wethUsd, ethCall, quoteLeg: quoteDexLegOnChain,
+  });
 }
 
 async function startServer() {
