@@ -1016,6 +1016,7 @@ export default function App() {
             chainId?: ChainKey;
             blockNumber?: number;
             latestWsBlocks?: Partial<Record<ChainKey, number>>;
+            opportunity?: ArbitrageOpportunity;
           };
           if (typeof data.wsBlockStreamsActive === 'number') {
             setWsStreamsActive(data.wsBlockStreamsActive);
@@ -1033,6 +1034,11 @@ export default function App() {
           }
           if (data.type === 'scan') {
             void fetchMarketData(false);
+          }
+          if (data.type === 'opportunity_update' && data.opportunity && typeof data.opportunity.id === 'string') {
+            const updated = data.opportunity;
+            // Replace only a row the feed already shows; the next poll reconciles everything else.
+            setOpportunities((prev) => prev.map((o) => (o.id === updated.id ? { ...o, ...updated } : o)));
           }
         } catch {
           // ignore malformed SSE chunk
