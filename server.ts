@@ -136,6 +136,7 @@ import { BlockSwapCollector } from './src/lib/blockSwapCollector.ts';
 import { ReserveRequoteStrategy } from './src/lib/reserveRequote.ts';
 import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
 import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
+import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib/autoExecutionGuard.ts';
 import {
   DEFAULT_DRY_RUN_WORKER_CONFIG,
   DryRunWorker,
@@ -2668,6 +2669,34 @@ app.get('/api/streams/status', (_req, res) => {
   res.json({ mevShare: mevShareStream.getStatus(), timestamp: Date.now() });
 });
 
+let autoExecRules: AutoExecutionRules = { ...DEFAULT_AUTO_EXECUTION_RULES };
+function getConfiguredOperatorAddress(): string | null {
+  const raw = (process.env.OPERATOR_PRIVATE_KEY || '').trim();
+  if (!raw) return null;
+  try { return new ethers.Wallet(raw.startsWith('0x') ? raw : `0x${raw}`).address; } catch { return null; }
+}
+app.get('/api/operator/guard', (_req, res) => {
+  res.json({
+    rules: autoExecRules,
+    operatorAddress: getConfiguredOperatorAddress(),
+    operatorKeyConfigured: Boolean(getConfiguredOperatorAddress()),
+    autoSweepFlagHex: '0x01',
+    timestamp: Date.now(),
+  });
+});
+app.post('/api/operator/guard', requireFirebaseAuth, (req, res) => {
+  const b = (req.body ?? {}) as Partial<AutoExecutionRules>;
+  autoExecRules = {
+    ...autoExecRules,
+    ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}),
+    ...(typeof b.minNetProfitUsd === 'number' && b.minNetProfitUsd >= 0 ? { minNetProfitUsd: b.minNetProfitUsd } : {}),
+    ...(typeof b.maxGasGwei === 'number' && b.maxGasGwei > 0 ? { maxGasGwei: b.maxGasGwei } : {}),
+    ...(typeof b.maxConsecutiveReverts === 'number' && b.maxConsecutiveReverts >= 1 ? { maxConsecutiveReverts: Math.round(b.maxConsecutiveReverts) } : {}),
+    ...(typeof b.dailyLossCapUsd === 'number' && b.dailyLossCapUsd > 0 ? { dailyLossCapUsd: b.dailyLossCapUsd } : {}),
+    requireAutoSweep: true,
+  };
+  res.json({ rules: autoExecRules, operatorAddress: getConfiguredOperatorAddress(), timestamp: Date.now() });
+});
 app.get('/api/worker/status', (_req, res) => {
   res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
 });

@@ -359,3 +359,10 @@ export function encodeSweepETH(recipientAddress: string): string {
     ethers.getAddress(recipientAddress),
   ]);
 }
+
+export function encodeSetOperator(operatorAddress: string, allowed: boolean): string {
+  return flashExecutorInterface.encodeFunctionData('setOperator', [
+    ethers.getAddress(operatorAddress.trim().toLowerCase()),
+    allowed,
+  ]);
+}

@@ -4,6 +4,7 @@ import type { CexDexOpportunity } from '../lib/cexDexScanner.ts';
 import type { DryRunWorkerStatus } from '../lib/dryRunWorker.ts';
 import type { MevShareStreamStatus } from '../lib/mevShareStream.ts';
 import { readApiJson } from '../lib/apiResponse.ts';
+import { OperatorGuardCard } from './OperatorGuardCard.tsx';
 
 interface PanelData {
   worker: DryRunWorkerStatus;
@@ -323,6 +324,8 @@ export function OperationalStreamsPanel({ maxGasGwei }: OperationalStreamsPanelP
           </p>
         )}
       </div>
+
+      <OperatorGuardCard />
 
       <div>
         <h3 className="mb-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
