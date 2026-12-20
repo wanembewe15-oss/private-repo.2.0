@@ -211,6 +211,11 @@ export interface SimulationRequest {
   sellDex: string;
   buyPairAddress?: string;
   sellPairAddress?: string;
+  midAssetAddress?: string;
+  midAssetSymbol?: string;
+  hop3Dex?: string;
+  hop3PairAddress?: string;
+  hop3PoolId?: string;
   buyPoolId?: string;
   sellPoolId?: string;
   buyCurveI?: number;
@@ -353,6 +358,11 @@ export interface ForkSimulationRequest {
   sellDex: string;
   buyPairAddress?: string;
   sellPairAddress?: string;
+  midAssetAddress?: string;
+  midAssetSymbol?: string;
+  hop3Dex?: string;
+  hop3PairAddress?: string;
+  hop3PoolId?: string;
   buyPoolId?: string;
   sellPoolId?: string;
   buyCurveI?: number;
@@ -843,6 +853,11 @@ export interface BatchSimulationItemInput {
   sellDex: string;
   buyPairAddress?: string;
   sellPairAddress?: string;
+  midAssetAddress?: string;
+  midAssetSymbol?: string;
+  hop3Dex?: string;
+  hop3PairAddress?: string;
+  hop3PoolId?: string;
   buyPoolId?: string;
   sellPoolId?: string;
   buyCurveI?: number;

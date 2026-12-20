@@ -279,7 +279,7 @@ export function ForkSimulator({
   const [queuedOk, setQueuedOk] = useState<boolean>(false);
   const [liveExecPending, setLiveExecPending] = useState(false);
   const [liveExecNotice, setLiveExecNotice] = useState<string | null>(null);
-  const [prefillNameInput, setPrefillNameInput] = useState<string>('');
+  const [prefillNameInput, setPrefillNameInput] = useState<string>(''); const [triEnabled, setTriEnabled] = useState(false); const [midAssetSymbolInput, setMidAssetSymbolInput] = useState('cbBTC'); const [midAssetAddressInput, setMidAssetAddressInput] = useState('0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf'); const [hop3DexInput, setHop3DexInput] = useState('Uniswap V3'); const [hop3PoolAddressInput, setHop3PoolAddressInput] = useState('');
   const [selectedSavedId, setSelectedSavedId] = useState<string>('');
   const [savedPrefills, setSavedPrefills] = useState<SavedForkPrefill[]>(() => {
     try { return JSON.parse(localStorage.getItem(FORK_PREFILLS_STORAGE_KEY) || '[]'); } catch { return []; }
@@ -695,7 +695,7 @@ export function ForkSimulator({
           buyDex,
           sellDex,
           buyPairAddress: buyPoolAddressInput.trim(),
-          sellPairAddress: sellPoolAddressInput.trim(),
+          sellPairAddress: sellPoolAddressInput.trim(), ...(triEnabled && ethers.isAddress(hop3PoolAddressInput.trim().toLowerCase()) && ethers.isAddress(midAssetAddressInput.trim().toLowerCase()) ? { midAssetAddress: midAssetAddressInput.trim(), midAssetSymbol: midAssetSymbolInput.trim() || 'MID', hop3Dex: hop3DexInput, hop3PairAddress: hop3PoolAddressInput.trim() } : {}),
           ...(buyPoolIdInput.trim() ? { buyPoolId: buyPoolIdInput.trim() } : {}),
           ...(sellPoolIdInput.trim() ? { sellPoolId: sellPoolIdInput.trim() } : {}),
         }),
@@ -777,7 +777,7 @@ export function ForkSimulator({
           buyDex,
           sellDex,
           buyPairAddress: buyPoolAddressInput.trim(),
-          sellPairAddress: sellPoolAddressInput.trim(),
+          sellPairAddress: sellPoolAddressInput.trim(), ...(triEnabled && ethers.isAddress(hop3PoolAddressInput.trim().toLowerCase()) && ethers.isAddress(midAssetAddressInput.trim().toLowerCase()) ? { midAssetAddress: midAssetAddressInput.trim(), midAssetSymbol: midAssetSymbolInput.trim() || 'MID', hop3Dex: hop3DexInput, hop3PairAddress: hop3PoolAddressInput.trim() } : {}),
           ...(buyPoolIdInput.trim() ? { buyPoolId: buyPoolIdInput.trim() } : {}),
           ...(sellPoolIdInput.trim() ? { sellPoolId: sellPoolIdInput.trim() } : {}),
           ...(Number.isInteger(Number(buyCurveIInput)) && buyCurveIInput !== ''
@@ -905,7 +905,7 @@ export function ForkSimulator({
                   id: `pf-${Date.now()}`, name, chainId, chainIdNum: CHAIN_ID_NUMBERS[chainId] ?? 8453,
                   baseAsset: assetSymbol.trim() || 'WETH', baseAssetAddress: assetAddress.trim(), baseAssetDecimals: Number(assetDecimalsInput) || 18,
                   quoteAsset: quoteAssetSymbol, quoteAssetAddress, quoteAssetDecimals,
-                  buyDex, sellDex, buyPairAddress: buyPoolAddressInput.trim(), sellPairAddress: sellPoolAddressInput.trim(),
+                  buyDex, sellDex, buyPairAddress: buyPoolAddressInput.trim(), sellPairAddress: sellPoolAddressInput.trim(), ...(triEnabled && ethers.isAddress(hop3PoolAddressInput.trim().toLowerCase()) && ethers.isAddress(midAssetAddressInput.trim().toLowerCase()) ? { midAssetAddress: midAssetAddressInput.trim(), midAssetSymbol: midAssetSymbolInput.trim() || 'MID', hop3Dex: hop3DexInput, hop3PairAddress: hop3PoolAddressInput.trim() } : {}),
                   optimalLoanUsd: borrowUsd, minProfitUsd, slippageBps, lender, savedAt: Date.now(),
                 };
                 const next = [entry, ...savedPrefills.filter((x) => x.name !== name)].slice(0, 15);
@@ -1239,6 +1239,45 @@ export function ForkSimulator({
             </details>
           )}
           <details className="mt-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">
+            <summary className="cursor-pointer text-[9px] text-amber-300">
+              3rd Hop (Triangular Cycle: {assetSymbol || 'WETH'} &rarr; {quoteAssetSymbol} &rarr; {midAssetSymbolInput || 'MID'} &rarr; {assetSymbol || 'WETH'})
+            </summary>
+            <div className="mt-2 space-y-1.5 text-[9px]">
+              <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                <input type="checkbox" checked={triEnabled} onChange={(e) => setTriEnabled(e.target.checked)} />
+                <span>Enable 3-hop packed triangular route</span>
+              </label>
+              <div className="flex flex-wrap gap-1">
+                {([
+                  ['cbBTC', '0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf'],
+                  ['AERO', '0x940181a94A35A4569E4529A3CDfB74e38FD98631'],
+                  ['ARB', '0x912CE59144191C1204E64559FE8253a0e49E6548'],
+                  ['wstETH', '0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452'],
+                ] as const).map(([sym, addr]) => (
+                  <button key={sym} type="button" onClick={() => { setMidAssetSymbolInput(sym); setMidAssetAddressInput(addr); setTriEnabled(true); }} className="rounded border border-slate-700 px-1.5 py-0.5 text-[8px] text-slate-300 hover:border-amber-400">
+                    {sym}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="text-slate-500">Mid Symbol
+                  <input value={midAssetSymbolInput} onChange={(e) => setMidAssetSymbolInput(e.target.value)} className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 text-slate-200" />
+                </label>
+                <label className="text-slate-500">Hop 3 DEX
+                  <select value={hop3DexInput} onChange={(e) => setHop3DexInput(e.target.value)} className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1 py-1 text-slate-200">
+                    {['Uniswap V3', 'Aerodrome', 'Camelot V3', 'Uniswap V2', 'Curve', 'Balancer V2'].map((d) => <option key={d} value={d}>{d}</option>)}
+                  </select>
+                </label>
+              </div>
+              <label className="block text-slate-500">Mid Token Address (0x...)
+                <input value={midAssetAddressInput} onChange={(e) => setMidAssetAddressInput(e.target.value)} className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-slate-200" />
+              </label>
+              <label className="block text-slate-500">Hop 3 Pool Address ({midAssetSymbolInput || 'MID'} &rarr; {assetSymbol || 'WETH'})
+                <input placeholder="0x..." value={hop3PoolAddressInput} onChange={(e) => setHop3PoolAddressInput(e.target.value)} className="mt-0.5 w-full rounded border border-slate-800 bg-[#090D16] px-1.5 py-1 font-mono text-slate-200" />
+              </label>
+            </div>
+          </details>
+          <details className="mt-2 rounded border border-slate-800 bg-[#111A27] px-2 py-1.5">
             <summary className="cursor-pointer text-[9px] text-slate-400">
               Advanced: prices, min profit, executor &amp; calldata
             </summary>
@@ -1406,7 +1445,7 @@ export function ForkSimulator({
                     chainName: chainId === 'base' ? 'Base' : chainId === 'arbitrum' ? 'Arbitrum One' : chainId,
                     pair: `${baseSym}/${quoteAssetSymbol}`, baseSymbol: baseSym, quoteSymbol: quoteAssetSymbol,
                     baseAddress: assetAddress, quoteAddress: quoteAssetAddress, baseDecimals: Number(assetDecimalsInput) || 18, quoteDecimals: quoteAssetDecimals,
-                    buyDex, sellDex, buyPairAddress: buyPoolAddressInput.trim(), sellPairAddress: sellPoolAddressInput.trim(),
+                    buyDex, sellDex, buyPairAddress: buyPoolAddressInput.trim(), sellPairAddress: sellPoolAddressInput.trim(), ...(triEnabled && ethers.isAddress(hop3PoolAddressInput.trim().toLowerCase()) && ethers.isAddress(midAssetAddressInput.trim().toLowerCase()) ? { midAssetAddress: midAssetAddressInput.trim(), midAssetSymbol: midAssetSymbolInput.trim() || 'MID', hop3Dex: hop3DexInput, hop3PairAddress: hop3PoolAddressInput.trim() } : {}),
                     buyPriceUsd, sellPriceUsd, grossSpreadBps: buyPriceUsd > 0 ? ((sellPriceUsd - buyPriceUsd) / buyPriceUsd) * 10_000 : 25,
                     optimalBorrowUsd: borrowUsd, flashLoanProvider: FORK_SIMULATION_LENDER_PROVIDER[lender],
                     flashLoanFeeBps: 0, flashLoanFeeUsd: 0, dexFeesUsd: 0, slippageImpactUsd: 0, estGasUsd: 0.05,

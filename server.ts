@@ -135,6 +135,7 @@ import { MevShareStreamClient } from './src/lib/mevShareStream.ts';
 import { BlockSwapCollector } from './src/lib/blockSwapCollector.ts';
 import { ReserveRequoteStrategy } from './src/lib/reserveRequote.ts';
 import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
+import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
 import {
   DEFAULT_DRY_RUN_WORKER_CONFIG,
   DryRunWorker,
@@ -7396,6 +7397,18 @@ app.post('/api/fork-simulate', requireFirebaseAuth, async (req, res) => {
         sellCurveJ: quoteData.sellCurveJ ?? body.sellCurveJ,
       }
     );
+    if (body.hop3PairAddress && body.midAssetAddress && sellPoolAddress && buyPoolAddress) {
+      const hop3Router = resolveConfiguredDexRouter(body.chainId, body.hop3Dex || buyDexName, cfg.chainIdNum);
+      const d1 = directHopDexType(sellRouter.kind), d2 = directHopDexType(buyRouter.kind), d3 = directHopDexType(hop3Router.kind);
+      if (d1 !== null && d2 !== null && d3 !== null && ethers.isAddress(body.hop3PairAddress.trim().toLowerCase())) {
+        directPoolHops.splice(0, directPoolHops.length, ...buildTriangularDirectHops({
+          asset: assetAddress, quoteAsset: quoteAddress, midAsset: body.midAssetAddress,
+          hop1Pool: sellPoolAddress, hop1DexType: d1, hop1PoolId: quoteData.sellPoolId ?? body.sellPoolId,
+          hop2Pool: buyPoolAddress, hop2DexType: d2, hop2PoolId: quoteData.buyPoolId ?? body.buyPoolId,
+          hop3Pool: body.hop3PairAddress.trim(), hop3DexType: d3, hop3PoolId: body.hop3PoolId,
+        }));
+      }
+    }
     const firstHop = directPoolHops[0];
     if (
       firstHop &&
