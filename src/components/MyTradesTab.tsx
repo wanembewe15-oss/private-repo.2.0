@@ -487,10 +487,10 @@ export function MyTradesTab({
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Cumulative P&amp;L
+              Cumulative P&L
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Cumulative net P&amp;L across executed arbitrages today
+              Cumulative net P&L across executed arbitrages today
             </p>
           </div>
           <span

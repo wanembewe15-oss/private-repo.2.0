@@ -966,7 +966,7 @@ export function StrategyBacktester({
               </div>
               <div className="grid grid-cols-[1.5fr_.55fr_.45fr_.5fr] border-b border-slate-800 py-1 text-[8px] text-slate-500">
                 <span>RUN</span>
-                <span>NET P&amp;L</span>
+                <span>NET P&L</span>
                 <span>WIN %</span>
                 <span>MAX DD</span>
               </div>

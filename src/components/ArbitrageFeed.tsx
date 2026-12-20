@@ -324,9 +324,17 @@ export function ArbitrageFeed(props: Props) {
               className={`grid w-full cursor-pointer grid-cols-[1.55fr_1.15fr_.9fr_.55fr_.55fr_.7fr] items-center border-b border-slate-800/70 px-3 py-2 text-left last:border-b-0 hover:bg-slate-800/30 ${selected?.id === item.id ? 'bg-gradient-to-r from-red-500/[0.06] via-amber-400/[0.06] to-emerald-500/[0.06]' : ''}`}
             >
               <span>
-                <span className="flex items-center gap-1.5 font-bold text-slate-100">
+                <span className="flex flex-wrap items-center gap-1.5 font-bold text-slate-100">
                   <span>{item.pair}</span>
-                  {isMidCap && <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[8px] font-semibold text-emerald-300">L2 MID-CAP</span>}
+                  {isMidCap && <span className="whitespace-nowrap rounded bg-emerald-500/15 px-1 py-0.5 text-[8px] font-semibold text-emerald-300">L2 MID-CAP</span>}
+                  {item.verifiedBy === 'event_requote' && (
+                    <span
+                      title={`Prices re-read on-chain at block ${item.verifiedAtBlock ?? '?'} (${item.blockAge ?? 0} blocks old)`}
+                      className={`whitespace-nowrap rounded px-1 py-0.5 text-[8px] font-semibold ${(item.blockAge ?? 0) > 20 ? 'bg-amber-400/15 text-amber-300' : 'bg-sky-500/15 text-sky-300'}`}
+                    >
+                      EVENT-VERIFIED · {item.blockAge ?? 0}b
+                    </span>
+                  )}
                 </span>
                 <span className="text-[9px] text-slate-500">{item.chainName} · {lenderBadge} · {item.dataSource === 'demo' ? 'DEMO SAMPLE' : item.dataSource === 'live_dex' ? 'live DEX' : 'reference'}</span>
               </span>
@@ -356,6 +364,11 @@ export function ArbitrageFeed(props: Props) {
           <div className="rounded-md border border-slate-800 bg-[#0F1622]">
             <div className="h-9 flex items-center border-b border-slate-800 px-3 font-sans font-semibold text-slate-200">Route Inspector</div>
             {selected && <div className="px-3 py-2.5">
+              {selected.verifiedBy === 'event_requote' && (
+                <div className="mb-2 rounded border border-sky-400/30 bg-sky-400/10 px-2 py-1 text-[9px] text-sky-300">
+                  Event-verified · prices re-read on-chain at block {selected.verifiedAtBlock ?? '?'} · {selected.blockAge ?? 0} blocks old
+                </div>
+              )}
               {selected.dataSource === 'demo' && <div className="mb-2 rounded border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[9px] text-amber-300">DEMO SAMPLE — prices, liquidity, and profit are illustrative, not live quotes.</div>}
               <div className="flex items-center gap-2"><span className="grid h-5 w-5 place-items-center rounded-full bg-red-500/20 text-red-300">1</span><div><span className="text-slate-200">Buy on {selected.buyDex}</span><span className="ml-2 text-slate-500">{selected.dataSource === 'demo' ? 'DEMO · ' : ''}{selected.buyPriceUsd.toFixed(4)}</span></div></div>
               <div className="my-1 ml-2 h-3 border-l border-slate-700" />
@@ -424,10 +437,10 @@ export function ArbitrageFeed(props: Props) {
       </section>
 
       <section className="relative h-[142px] rounded-md border border-slate-800 bg-[#0F1622] px-3 py-2">
-        <div className="flex items-center justify-between"><div className="flex items-center gap-2 font-sans font-semibold text-slate-200">{feedMode === 'demo' ? 'Demo sample P&amp;L' : 'Recorded dry-run P&amp;L'} <span className="rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">{feedMode === 'demo' ? 'DEMO SAMPLE' : 'SIM'}</span></div>{feedMode === 'demo' && <span className="text-[9px] text-slate-500">Illustrative total +${samplePnlTotal.toFixed(2)}</span>}</div>
+        <div className="flex items-center justify-between"><div className="flex items-center gap-2 font-sans font-semibold text-slate-200">{feedMode === 'demo' ? 'Demo sample P&L' : 'Recorded dry-run P&L'} <span className="rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] font-mono text-amber-300">{feedMode === 'demo' ? 'DEMO SAMPLE' : 'SIM'}</span></div>{feedMode === 'demo' && <span className="text-[9px] text-slate-500">Illustrative total +${samplePnlTotal.toFixed(2)}</span>}</div>
         {feedMode === 'demo' ? <div className="absolute inset-x-3 bottom-3 top-9 flex items-end justify-between gap-2">
           {samplePnl.map((value, index) => <div key={index} className="flex h-full flex-1 flex-col items-center justify-end"><span className={`mb-1 text-[8px] ${value >= 0 ? 'text-emerald-300' : 'text-red-400'}`}>{value >= 0 ? '+' : ''}${value}</span><span className={`w-full max-w-5 ${value >= 0 ? 'bg-emerald-400' : 'bg-red-400/80'}`} style={{ height: `${Math.max(14, Math.abs(value) * 2.2)}px` }} /><span className="mt-1 text-[8px] text-slate-600">{index + 1}</span></div>)}
-        </div> : <div className="absolute inset-x-3 bottom-3 top-9 grid place-items-center text-[10px] text-slate-500">No live realized P&amp;L series available.</div>}
+        </div> : <div className="absolute inset-x-3 bottom-3 top-9 grid place-items-center text-[10px] text-slate-500">No live realized P&L series available.</div>}
       </section>
 
       {fastExecMessage && <div role="alert" className="fixed bottom-5 right-5 z-50 max-w-sm rounded-md border border-amber-500/40 bg-[#111A27] p-3 text-[10px] text-amber-200 shadow-2xl">{fastExecMessage}</div>}

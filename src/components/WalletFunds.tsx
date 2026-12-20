@@ -785,7 +785,7 @@ export function WalletFunds({
               </div>
             ))}
             <div className="border-t border-slate-800 px-3 py-2 text-[9px] text-slate-500">
-              Dry-run P&amp;L ({dryRunPnl >= 0 ? '+' : '-'}${Math.abs(dryRunPnl).toFixed(2)} <span className="text-amber-300">SIM</span>) is simulated and never appears here. Only real on-chain funds are shown.
+              Dry-run P&L ({dryRunPnl >= 0 ? '+' : '-'}${Math.abs(dryRunPnl).toFixed(2)} <span className="text-amber-300">SIM</span>) is simulated and never appears here. Only real on-chain funds are shown.
             </div>
           </section>
 

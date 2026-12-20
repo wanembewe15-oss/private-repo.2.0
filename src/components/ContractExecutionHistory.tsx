@@ -514,10 +514,10 @@ export function ContractExecutionHistory({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            Execution Ledger, P&amp;L Analytics &amp; Balance Dashboard
+            Execution Ledger, P&L Analytics &amp; Balance Dashboard
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Track simulated dry-run equity alongside live wallet balances, daily P&amp;L intensity, and chronological execution history.
+            Track simulated dry-run equity alongside live wallet balances, daily P&L intensity, and chronological execution history.
           </p>
         </div>
 
@@ -638,7 +638,7 @@ export function ContractExecutionHistory({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
-              <span>Reset P&amp;L</span>
+              <span>Reset P&L</span>
             </button>
           </div>
         </div>
@@ -785,10 +785,10 @@ export function ContractExecutionHistory({
               <TrendingUp className="w-4 h-4 text-amber-400" />
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Cumulative P&amp;L Growth (Dry-Run vs Real-Time Money)
+                  Cumulative P&L Growth (Dry-Run vs Real-Time Money)
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Plots cumulative dry-run ledger P&amp;L alongside real-time wallet balance delta and confirmed on-chain P&amp;L.
+                  Plots cumulative dry-run ledger P&L alongside real-time wallet balance delta and confirmed on-chain P&L.
                 </p>
               </div>
             </div>
@@ -804,7 +804,7 @@ export function ContractExecutionHistory({
                       : 'border-transparent text-slate-500 dark:text-slate-400'
                   }`}
                 >
-                  Cum. P&amp;L ($)
+                  Cum. P&L ($)
                 </button>
                 <button
                   type="button"
@@ -906,7 +906,7 @@ export function ContractExecutionHistory({
               <CalendarDays className="w-4 h-4 text-emerald-500" />
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Daily P&amp;L Calendar Heatmap
+                  Daily P&L Calendar Heatmap
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Daily buckets in {APP_TIMEZONE_LABEL} · Click a day to filter
@@ -1200,7 +1200,7 @@ export function ContractExecutionHistory({
               Transaction History by Date &amp; Time
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Chronologically grouped by execution date ({APP_TIMEZONE_LABEL}) with exact timestamps, route details, and P&amp;L attribution.
+              Chronologically grouped by execution date ({APP_TIMEZONE_LABEL}) with exact timestamps, route details, and P&L attribution.
             </p>
           </div>
         </div>
@@ -1406,7 +1406,7 @@ export function ContractExecutionHistory({
                                   : 'text-red-600 dark:text-red-400 font-semibold'
                               }
                             >
-                              Net P&amp;L: {formatSignedUsd(item.netPnlUsd ?? item.expectedNetProfitUsd)}
+                              Net P&L: {formatSignedUsd(item.netPnlUsd ?? item.expectedNetProfitUsd)}
                             </span>
                             {typeof (item.gasPaidUsd ?? item.feesAndGasUsd) === 'number' && (
                               <span className="text-slate-500 dark:text-slate-400">
