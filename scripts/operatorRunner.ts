@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import { ethers } from 'ethers';
 import { evaluateAutoExecutionGuard, type AutoExecutionRules } from '../src/lib/autoExecutionGuard.ts';
-import { enforceAutoSweepOnCalldata } from '../src/lib/executorAbi.ts';
+import { encodeExecuteFlashArbitrage, FLAG_AUTO_SWEEP } from '../src/lib/executorAbi.ts';
 import type { ArbitrageOpportunity, ChainKey } from '../src/types/arbitrage.ts';
 
 dotenv.config();
@@ -18,6 +18,9 @@ const RPCS: Record<'base' | 'arbitrum', string> = {
   arbitrum: process.env.RPC_URL_ARBITRUM || 'https://arbitrum.io',
 };
 
+const dexCode = (d: string): 0 | 1 | 2 | 3 | 4 | 5 =>
+  /camelot/i.test(d) ? 5 : /curve/i.test(d) ? 4 : /aerodrome/i.test(d) ? 3 : /balancer/i.test(d) ? 2 : /v2/i.test(d) ? 0 : 1;
+
 let consecutiveReverts = 0;
 let todayLossUsd = 0;
 
@@ -29,7 +32,7 @@ async function tick(): Promise<void> {
   const { opportunities = [] } = (await oRes.json()) as { opportunities: ArbitrageOpportunity[] };
 
   for (const opp of opportunities) {
-    if (opp.chainId !== 'base' && opp.chainId !== 'arbitrum') continue;
+    if ((opp.chainId !== 'base' && opp.chainId !== 'arbitrum') || !ethers.isAddress(opp.buyPairAddress) || !ethers.isAddress(opp.sellPairAddress)) continue;
     const provider = new ethers.JsonRpcProvider(RPCS[opp.chainId]);
     const feeData = await provider.getFeeData();
     const gasGwei = Number(ethers.formatUnits(feeData.gasPrice ?? 0n, 'gwei'));
@@ -39,9 +42,16 @@ async function tick(): Promise<void> {
       operatorAddress: opWallet.address, ownerAddress: OWNER_ADDR,
     });
     if (!check.allowed) { console.log(`[skip] ${opp.chainId} ${opp.pair}: ${check.reason}`); continue; }
-    const rawCalldata = (opp as unknown as { calldata?: string }).calldata;
-    if (!rawCalldata || rawCalldata === '0x') continue;
-    const calldata = enforceAutoSweepOnCalldata(rawCalldata);
+    const dec = opp.baseDecimals ?? 18;
+    const amount = ethers.parseUnits((opp.optimalBorrowUsd / Math.max(opp.buyPriceUsd, 1)).toFixed(Math.min(dec, 6)), dec);
+    const minProfit = ethers.parseUnits((guard.rules.minNetProfitUsd / Math.max(opp.buyPriceUsd, 1)).toFixed(Math.min(dec, 6)), dec);
+    const calldata = encodeExecuteFlashArbitrage({
+      lender: opp.flashLoanProvider, asset: opp.baseAddress, amount, minProfit, flags: FLAG_AUTO_SWEEP,
+      hops: [
+        { pool: opp.sellPairAddress, dexType: dexCode(opp.sellDex), zeroForOne: opp.baseAddress.toLowerCase() < opp.quoteAddress.toLowerCase(), tokenIn: opp.baseAddress, tokenOut: opp.quoteAddress },
+        { pool: opp.buyPairAddress, dexType: dexCode(opp.buyDex), zeroForOne: opp.quoteAddress.toLowerCase() < opp.baseAddress.toLowerCase(), tokenIn: opp.quoteAddress, tokenOut: opp.baseAddress },
+      ],
+    });
     const executor = EXECUTORS[opp.chainId];
     try {
       await provider.call({ from: opWallet.address, to: executor, data: calldata });
