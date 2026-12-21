@@ -137,6 +137,7 @@ import { ReserveRequoteStrategy } from './src/lib/reserveRequote.ts';
 import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
 import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
 import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib/autoExecutionGuard.ts';
+import { evaluateAdminAccess } from './src/lib/adminAuth.ts';
 import { classifyUnverifiedReason, sweepCachedRoutesOnChain } from './src/lib/periodicSweep.ts';
 import { quoteComplexLegSpotUsd } from './src/lib/complexPoolQuoter.ts';
 import {
@@ -2711,6 +2712,31 @@ function getConfiguredOperatorAddress(): string | null {
   if (!raw) return null;
   try { return ethers.computeAddress(raw.startsWith('0x') ? raw : `0x${raw}`); } catch { return null; }
 }
+let adminBootstrapUid: string | null = null;
+function requireAdminAuth(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction): void {
+  void requireFirebaseAuth(req, res, () => {
+    const decision = evaluateAdminAccess(
+      { uid: req.authUid, email: req.authEmail },
+      { adminEmails: process.env.ADMIN_EMAILS, adminUids: process.env.ADMIN_UIDS },
+      adminBootstrapUid
+    );
+    adminBootstrapUid = decision.nextBootstrapUid;
+    if (!decision.allowed) {
+      res.status(403).json({ error: decision.reason });
+      return;
+    }
+    next();
+  });
+}
+app.get('/api/admin/me', requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  res.json({
+    ok: true,
+    uid: req.authUid ?? null,
+    email: req.authEmail ?? null,
+    allowlistConfigured: Boolean((process.env.ADMIN_EMAILS || process.env.ADMIN_UIDS || '').trim()),
+    timestamp: Date.now(),
+  });
+});
 app.get('/api/operator/guard', (_req, res) => {
   if (!autoExecUserToggled && process.env.AUTO_EXEC_ENABLED === 'true') {
     autoExecRules = { ...autoExecRules, enabled: true };

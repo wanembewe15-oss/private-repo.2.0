@@ -69,6 +69,7 @@ import { ContractsAndImport } from './components/ContractsAndImport.tsx';
 import { ContractTestsAndManual } from './components/ContractTestsAndManual.tsx';
 import { WalletConnectModal } from './components/WalletConnectModal.tsx';
 import { WalletFunds } from './components/WalletFunds.tsx';
+import { AdminOrgPanel } from './components/AdminOrgPanel.tsx';
 import { OperationalStreamsPanel } from './components/OperationalStreamsPanel.tsx';
 import {
   DEFAULT_PROFIT_ALERT_CONFIG,
@@ -112,7 +113,7 @@ import {
   type WalletState,
 } from './utils/wallet.ts';
 
-type NavTab = 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual' | 'wallet';
+type NavTab = 'admin_org' | 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual' | 'wallet';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('opportunities');
@@ -1782,6 +1783,7 @@ export default function App() {
                 ['fork_sim', 'Fork Sim'],
                 ['backtester', 'Backtester'],
                 ['wallet', 'Wallet & Funds'],
+                ['admin_org', 'AI Org & Admin'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -2685,6 +2687,10 @@ export default function App() {
               onNavigateWorkflowStep={handleNavigateWorkflowStep}
               onOpenFullGuide={handleOpenTradePlaybook}
             />
+          )}
+
+          {activeTab === 'admin_org' && (
+            <AdminOrgPanel />
           )}
 
           {activeTab === 'tests_manual' && (
