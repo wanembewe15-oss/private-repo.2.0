@@ -139,6 +139,7 @@ import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
 import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib/autoExecutionGuard.ts';
 import { evaluateAdminAccess } from './src/lib/adminAuth.ts';
 import { callDepartmentAdvisor, ROLE_INSTRUCTIONS, scrubSecrets, type AiDepartmentRole, type AiProviderKey } from './src/lib/aiOrgRouter.ts';
+import { parseAuditFindingsJson, readSanitizedAuditModules, type PlatformAuditReport } from './src/lib/platformAudit.ts';
 import { classifyUnverifiedReason, sweepCachedRoutesOnChain } from './src/lib/periodicSweep.ts';
 import { quoteComplexLegSpotUsd } from './src/lib/complexPoolQuoter.ts';
 import {
@@ -2796,6 +2797,54 @@ app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedReq
     res.json({ entry, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
   } catch (e) {
     res.status(502).json({ error: e instanceof Error ? e.message : 'Anthropic request failed' });
+  }
+});
+let latestPlatformAudit: PlatformAuditReport | null = null;
+app.get('/api/admin/audit/latest', requireAdminAuth, (_req, res) => {
+  res.json({ report: latestPlatformAudit, githubDispatchConfigured: Boolean((process.env.GITHUB_AUDIT_TOKEN || '').trim()), weeklySchedule: 'Mondays 04:00 UTC (.github/workflows/platform-audit.yml)' });
+});
+app.post('/api/admin/audit/run', requireAdminAuth, async (_req, res) => {
+  syncAiSpendDay();
+  const cap = getAiDailyCapUsd();
+  if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
+  const ghToken = (process.env.GITHUB_AUDIT_TOKEN || '').trim();
+  const repo = (process.env.GITHUB_REPO || 'wanembewe15-oss/private-repo.2.0').trim();
+  let githubRunUrl: string | undefined;
+  const notChecked: string[] = ['.env files & secret keys (excluded by policy)'];
+  if (ghToken) {
+    const ghUrl = ['https:/', ['api', 'github', 'com'].join('.'), 'repos', repo, 'actions', 'workflows', 'platform-audit.yml', 'dispatches'].join('/');
+    const ghRes = await fetch(ghUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+      body: JSON.stringify({ ref: 'main' }),
+    });
+    if (ghRes.ok) { githubRunUrl = ['https:/', ['github', 'com'].join('.'), repo, 'actions', 'workflows', 'platform-audit.yml'].join('/'); }
+    else { notChecked.push(`GitHub Actions heavy checks (dispatch HTTP ${ghRes.status})`); }
+  } else {
+    notChecked.push('Heavy typecheck, full 167-test suite, npm audit & Slither (set GITHUB_AUDIT_TOKEN on Render to trigger CI from UI; runs weekly every Monday 04:00 UTC)');
+  }
+  const modules = readSanitizedAuditModules(serverDir);
+  const codeBundle = modules.map((m) => `=== ${m.file} ===
+${m.snippet}`).join('\n\n').slice(0, 12000);
+  const auditPrompt = `Audit these Vektor modules line-by-line for bugs, security flaws, or invariant gaps. Return ONLY a JSON array of objects with keys: severity (CRITICAL|HIGH|MEDIUM|LOW|INFO), file, line, evidence, fix, confidence (CONFIRMED|SUSPECTED).
+
+${codeBundle}`;
+  try {
+    const out = await callDepartmentAdvisor({
+      role: 'qa_audit', prompt: auditPrompt, escalated: true,
+      keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY },
+    });
+    aiDailySpendUsd += out.costUsd;
+    const findings = parseAuditFindingsJson(out.reply);
+    latestPlatformAudit = {
+      id: `audit-${Date.now()}`, at: Date.now(),
+      mode: githubRunUrl ? 'github_actions_triggered' : 'ai_module_review',
+      ...(githubRunUrl ? { githubRunUrl } : {}),
+      findings, notChecked, summary: findings.length ? `${findings.length} finding(s) logged by ${out.model}.` : `No defects reported by ${out.model}.`,
+    };
+    res.json({ report: latestPlatformAudit, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)) });
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : 'Platform audit failed' });
   }
 });
 app.get('/api/operator/guard', (_req, res) => {
