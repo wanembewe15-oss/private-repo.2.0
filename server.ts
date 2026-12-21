@@ -8725,6 +8725,14 @@ async function startServer() {
   const httpServer = http.createServer(app);
   mevShareStream.start();
   startSwapCollectors();
+  if ((process.env.OPERATOR_PRIVATE_KEY || '').trim()) {
+    const child = execFile('npx', ['tsx', 'scripts/operatorRunner.ts'], {
+      cwd: serverDir,
+      env: { ...process.env, VEKTOR_APP_URL: `http://127.0.0.1:${PORT}` },
+    });
+    child.stdout?.on('data', (d) => process.stdout.write(String(d)));
+    child.stderr?.on('data', (d) => process.stderr.write(String(d)));
+  }
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(serverDir, 'dist');
