@@ -138,7 +138,7 @@ import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
 import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
 import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib/autoExecutionGuard.ts';
 import { evaluateAdminAccess } from './src/lib/adminAuth.ts';
-import { estimateClaudeCostUsd, ROLE_INSTRUCTIONS, scrubSecrets, selectAdvisorModel, type AiDepartmentRole } from './src/lib/aiOrgRouter.ts';
+import { callDepartmentAdvisor, ROLE_INSTRUCTIONS, scrubSecrets, type AiDepartmentRole, type AiProviderKey } from './src/lib/aiOrgRouter.ts';
 import { classifyUnverifiedReason, sweepCachedRoutesOnChain } from './src/lib/periodicSweep.ts';
 import { quoteComplexLegSpotUsd } from './src/lib/complexPoolQuoter.ts';
 import {
@@ -2750,10 +2750,20 @@ function syncAiSpendDay(): void {
   const today = new Date().toISOString().slice(0, 10);
   if (today !== aiSpendDay) { aiSpendDay = today; aiDailySpendUsd = 0; }
 }
+function getAiProviderFlags(): Record<AiProviderKey, boolean> {
+  return {
+    anthropic: Boolean((process.env.ANTHROPIC_API_KEY || '').trim()),
+    openai: Boolean((process.env.OPENAI_API_KEY || '').trim()),
+    deepseek: Boolean((process.env.DEEPSEEK_API_KEY || '').trim()),
+  };
+}
 app.get('/api/admin/ai/status', requireAdminAuth, (_req, res) => {
   syncAiSpendDay();
+  const providers = getAiProviderFlags();
   res.json({
-    anthropicConfigured: Boolean((process.env.ANTHROPIC_API_KEY || '').trim()),
+    anthropicConfigured: providers.anthropic,
+    openaiConfigured: providers.openai,
+    deepseekConfigured: providers.deepseek,
     dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)),
     dailyCapUsd: getAiDailyCapUsd(),
     logs: aiAuditLog.slice(-20).reverse(),
@@ -2770,24 +2780,16 @@ app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedReq
   syncAiSpendDay();
   const cap = getAiDailyCapUsd();
   if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
-  const apiKey = (process.env.ANTHROPIC_API_KEY || '').trim();
-  if (!apiKey) { res.status(503).json({ error: 'ANTHROPIC_API_KEY is not configured in server environment.' }); return; }
   const b = (req.body ?? {}) as { role?: AiDepartmentRole; prompt?: string; escalated?: boolean };
   const role: AiDepartmentRole = b.role && b.role in ROLE_INSTRUCTIONS ? b.role : 'chief_coordinator';
   const userPrompt = scrubSecrets(String(b.prompt || '').trim()).slice(0, 4000);
   if (!userPrompt) { res.status(400).json({ error: 'Prompt is required.' }); return; }
-  const routed = selectAdvisorModel(role, Boolean(b.escalated));
-  const system = `${ROLE_INSTRUCTIONS[role]} STRICT RULES: You are read-only. You have NO private keys, signing authority, trade execution ability, code-write access, or deployment access. Never ask for .env files or secret keys.`;
   try {
-    const r = await fetch(['https:/', ['api', 'anthropic', 'com'].join('.'), 'v1', 'messages'].join('/'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: routed.model, max_tokens: 900, system, messages: [{ role: 'user', content: userPrompt }] }),
+    const { model, tier, reply, costUsd } = await callDepartmentAdvisor({
+      role, prompt: userPrompt, escalated: Boolean(b.escalated),
+      keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY },
     });
-    const payload = (await r.json()) as { content?: Array<{ text?: string }>; usage?: { input_tokens?: number; output_tokens?: number }; error?: { message?: string } };
-    if (!r.ok) { res.status(r.status).json({ error: payload.error?.message || `Anthropic HTTP ${r.status}` }); return; }
-    const reply = (payload.content ?? []).map((c) => c.text || '').join('\\n').trim() || '(empty response)';
-    const costUsd = estimateClaudeCostUsd(routed.tier, payload.usage?.input_tokens ?? 400, payload.usage?.output_tokens ?? 300);
+    const routed = { model, tier };
     aiDailySpendUsd += costUsd;
     const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model: routed.model, tier: routed.tier, promptPreview: userPrompt.slice(0, 120), reply, costUsd };
     aiAuditLog.push(entry);
