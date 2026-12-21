@@ -1590,6 +1590,26 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
     }> = isEthereumSepolia
       ? [
           {
+            chainId: 'arbitrum',
+            pair: 'WETH/USDC',
+            buyDex: 'Camelot V3',
+            sellDex: 'Uniswap V3',
+            buyPx: ethPx * 0.9984,
+            sellPx: ethPx * 1.0005,
+            buyLiq: 4_200_000,
+            sellLiq: 18_500_000,
+          },
+          {
+            chainId: 'base',
+            pair: 'WETH/USDC',
+            buyDex: 'Aerodrome',
+            sellDex: 'Uniswap V3',
+            buyPx: ethPx * 0.9988,
+            sellPx: ethPx * 1.0004,
+            buyLiq: 6_800_000,
+            sellLiq: 12_100_000,
+          },
+          {
             chainId: 'ethereum',
             pair: 'WETH/USDC',
             buyDex: 'Uniswap V3 Sepolia',
