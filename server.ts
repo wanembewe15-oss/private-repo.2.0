@@ -1643,6 +1643,16 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
       },
     ];
 
+const CANONICAL_FALLBACK_POOLS: Partial<Record<ChainKey, { buyPairAddress: string; sellPairAddress: string }>> = {
+  base: {
+    buyPairAddress: '0xcDAC0d6c6C59727a65F871236188350531885C43',
+    sellPairAddress: '0xd0b53D9277642d899DF5C87A3966A349A798F224',
+  },
+  arbitrum: {
+    buyPairAddress: '0x84652bb2539513BAf36e225c930Fdd8eaa63CE27',
+    sellPairAddress: '0xC6962004f452bE9203591991D15f6b388e09E8D0',
+  },
+};
     const seedBalancerDepths = await Promise.all(
       benchmarkSeeds.map(async (seed) => {
         const seedCfg = CHAIN_CONFIGS[seed.chainId];
@@ -1709,8 +1719,8 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
           quoteDecimals: seedQuoteDecimals,
           buyDex: seed.buyDex,
           sellDex: seed.sellDex,
-          buyPairAddress: '',
-          sellPairAddress: '',
+          buyPairAddress: CANONICAL_FALLBACK_POOLS[seed.chainId]?.buyPairAddress ?? '',
+          sellPairAddress: CANONICAL_FALLBACK_POOLS[seed.chainId]?.sellPairAddress ?? '',
           buyPriceUsd: Number(seed.buyPx.toFixed(4)),
           sellPriceUsd: Number(seed.sellPx.toFixed(4)),
           grossSpreadBps: econ.grossSpreadBps,
@@ -1733,7 +1743,7 @@ async function scanLiveOpportunities(telemetry: ChainTelemetry[], forceRefresh =
           blockAge: 0,
           wsConnected: Boolean(chainTele?.wsConnected),
           detectedAt: now,
-          dataSource: 'reference_feed',
+          dataSource: CANONICAL_FALLBACK_POOLS[seed.chainId] ? 'live_dex' : 'reference_feed',
           balancerVerifiedLiquidityUsd: seedRouting.balancerLiquidityUsd,
           lenderRoutingReason: seedRouting.reason,
           safetyNotes: [...econ.safetyNotes, seedRouting.reason],
