@@ -138,6 +138,7 @@ import { VerifiedOverlay } from './src/lib/verifiedOverlay.ts';
 import { buildTriangularDirectHops } from './src/lib/triangularRoute.ts';
 import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib/autoExecutionGuard.ts';
 import { evaluateAdminAccess } from './src/lib/adminAuth.ts';
+import { estimateClaudeCostUsd, ROLE_INSTRUCTIONS, scrubSecrets, selectAdvisorModel, type AiDepartmentRole } from './src/lib/aiOrgRouter.ts';
 import { classifyUnverifiedReason, sweepCachedRoutesOnChain } from './src/lib/periodicSweep.ts';
 import { quoteComplexLegSpotUsd } from './src/lib/complexPoolQuoter.ts';
 import {
@@ -2736,6 +2737,64 @@ app.get('/api/admin/me', requireAdminAuth, (req: AuthenticatedRequest, res) => {
     allowlistConfigured: Boolean((process.env.ADMIN_EMAILS || process.env.ADMIN_UIDS || '').trim()),
     timestamp: Date.now(),
   });
+});
+interface AiAuditEntry {
+  id: string; at: number; role: AiDepartmentRole; model: string; tier: string;
+  promptPreview: string; reply: string; costUsd: number; approvedBy?: string;
+}
+let aiSpendDay = new Date().toISOString().slice(0, 10);
+let aiDailySpendUsd = 0;
+const aiAuditLog: AiAuditEntry[] = [];
+function getAiDailyCapUsd(): number { return Math.max(0.25, Number(process.env.AI_DAILY_SPEND_CAP_USD) || 5.0); }
+function syncAiSpendDay(): void {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== aiSpendDay) { aiSpendDay = today; aiDailySpendUsd = 0; }
+}
+app.get('/api/admin/ai/status', requireAdminAuth, (_req, res) => {
+  syncAiSpendDay();
+  res.json({
+    anthropicConfigured: Boolean((process.env.ANTHROPIC_API_KEY || '').trim()),
+    dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)),
+    dailyCapUsd: getAiDailyCapUsd(),
+    logs: aiAuditLog.slice(-20).reverse(),
+  });
+});
+app.post('/api/admin/ai/approve', requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  const id = String((req.body as { id?: string })?.id || '');
+  const entry = aiAuditLog.find((e) => e.id === id);
+  if (!entry) { res.status(404).json({ error: 'Audit entry not found.' }); return; }
+  entry.approvedBy = req.authEmail || req.authUid || 'owner';
+  res.json({ ok: true, entry });
+});
+app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  syncAiSpendDay();
+  const cap = getAiDailyCapUsd();
+  if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
+  const apiKey = (process.env.ANTHROPIC_API_KEY || '').trim();
+  if (!apiKey) { res.status(503).json({ error: 'ANTHROPIC_API_KEY is not configured in server environment.' }); return; }
+  const b = (req.body ?? {}) as { role?: AiDepartmentRole; prompt?: string; escalated?: boolean };
+  const role: AiDepartmentRole = b.role && b.role in ROLE_INSTRUCTIONS ? b.role : 'chief_coordinator';
+  const userPrompt = scrubSecrets(String(b.prompt || '').trim()).slice(0, 4000);
+  if (!userPrompt) { res.status(400).json({ error: 'Prompt is required.' }); return; }
+  const routed = selectAdvisorModel(role, Boolean(b.escalated));
+  const system = `${ROLE_INSTRUCTIONS[role]} STRICT RULES: You are read-only. You have NO private keys, signing authority, trade execution ability, code-write access, or deployment access. Never ask for .env files or secret keys.`;
+  try {
+    const r = await fetch(['https:/', ['api', 'anthropic', 'com'].join('.'), 'v1', 'messages'].join('/'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: routed.model, max_tokens: 900, system, messages: [{ role: 'user', content: userPrompt }] }),
+    });
+    const payload = (await r.json()) as { content?: Array<{ text?: string }>; usage?: { input_tokens?: number; output_tokens?: number }; error?: { message?: string } };
+    if (!r.ok) { res.status(r.status).json({ error: payload.error?.message || `Anthropic HTTP ${r.status}` }); return; }
+    const reply = (payload.content ?? []).map((c) => c.text || '').join('\\n').trim() || '(empty response)';
+    const costUsd = estimateClaudeCostUsd(routed.tier, payload.usage?.input_tokens ?? 400, payload.usage?.output_tokens ?? 300);
+    aiDailySpendUsd += costUsd;
+    const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model: routed.model, tier: routed.tier, promptPreview: userPrompt.slice(0, 120), reply, costUsd };
+    aiAuditLog.push(entry);
+    res.json({ entry, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
+  } catch (e) {
+    res.status(502).json({ error: e instanceof Error ? e.message : 'Anthropic request failed' });
+  }
 });
 app.get('/api/operator/guard', (_req, res) => {
   if (!autoExecUserToggled && process.env.AUTO_EXEC_ENABLED === 'true') {
