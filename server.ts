@@ -2703,6 +2703,7 @@ app.get('/api/streams/status', (_req, res) => {
 });
 
 let autoExecRules: AutoExecutionRules = { ...DEFAULT_AUTO_EXECUTION_RULES };
+let autoExecUserToggled = false;
 function getConfiguredOperatorAddress(): string | null {
   const pub = (process.env.OPERATOR_ADDRESS || '').trim();
   if (ethers.isAddress(pub)) return ethers.getAddress(pub);
@@ -2711,6 +2712,9 @@ function getConfiguredOperatorAddress(): string | null {
   try { return ethers.computeAddress(raw.startsWith('0x') ? raw : `0x${raw}`); } catch { return null; }
 }
 app.get('/api/operator/guard', (_req, res) => {
+  if (!autoExecUserToggled && process.env.AUTO_EXEC_ENABLED === 'true') {
+    autoExecRules = { ...autoExecRules, enabled: true };
+  }
   res.json({
     rules: autoExecRules,
     operatorAddress: getConfiguredOperatorAddress(),
@@ -2721,6 +2725,7 @@ app.get('/api/operator/guard', (_req, res) => {
 });
 app.post('/api/operator/guard', requireFirebaseAuth, (req, res) => {
   const b = (req.body ?? {}) as Partial<AutoExecutionRules>;
+  if (typeof b.enabled === 'boolean') autoExecUserToggled = true;
   autoExecRules = {
     ...autoExecRules,
     ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}),
