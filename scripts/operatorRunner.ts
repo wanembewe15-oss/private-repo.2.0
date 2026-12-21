@@ -7,7 +7,7 @@ import type { ArbitrageOpportunity, ChainKey } from '../src/types/arbitrage.ts';
 dotenv.config();
 
 const APP_URL = (process.env.VEKTOR_APP_URL || 'https://onrender.com').replace(/\/$/, '');
-const OP_KEY = (process.env.OPERATOR_PRIVATE_KEY || '').trim();
+const OP_KEY = (process.env.OPERATOR_PRIVATE_KEY || '').replace(/^["']+|["']+$/g, '').trim();
 const OWNER_ADDR = (process.env.OWNER_ADDRESS || '0x34bcBB17BA0A2F7F4723b7a3eFBE801068a0b091').trim();
 const EXECUTORS: Record<'base' | 'arbitrum', string> = {
   base: process.env.EXECUTOR_ADDRESS_BASE || '0x99Cd221088E91E6144A7A66a62AC6Da168303931',
@@ -26,7 +26,12 @@ let todayLossUsd = 0;
 
 async function tick(): Promise<void> {
   if (!OP_KEY) { console.error('[operator] Set OPERATOR_PRIVATE_KEY in environment to run.'); return; }
-  const opWallet = new ethers.Wallet(OP_KEY.startsWith('0x') ? OP_KEY : `0x${OP_KEY}`);
+  let opWallet: ethers.Wallet;
+  try {
+    const norm = OP_KEY.startsWith('0x') ? OP_KEY : `0x${OP_KEY}`;
+    if (!/^0x[0-9a-fA-F]{64}$/.test(norm)) { console.error('[operator] OPERATOR_PRIVATE_KEY must be 64 hex chars (got length ' + norm.length + ').'); return; }
+    opWallet = new ethers.Wallet(norm);
+  } catch (e) { console.error('[operator] Invalid OPERATOR_PRIVATE_KEY:', e instanceof Error ? e.message : e); return; }
   const [gRes, oRes] = await Promise.all([fetch(`${APP_URL}/api/operator/guard`), fetch(`${APP_URL}/api/opportunities`)]);
   const guard = (await gRes.json()) as { rules: AutoExecutionRules };
   const { opportunities = [] } = (await oRes.json()) as { opportunities: ArbitrageOpportunity[] };
