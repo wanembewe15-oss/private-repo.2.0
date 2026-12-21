@@ -113,7 +113,7 @@ import {
   type WalletState,
 } from './utils/wallet.ts';
 
-type NavTab = 'admin_org' | 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual' | 'wallet';
+type NavTab = 'admin_org' | 'admin_org' | 'opportunities' | 'lenders' | 'fork_sim' | 'backtester' | 'tests_manual' | 'wallet';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('opportunities');
