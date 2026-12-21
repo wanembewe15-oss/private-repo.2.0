@@ -5542,7 +5542,7 @@ app.post('/api/backtest', requireFirebaseAuth, async (req, res) => {
     const strategyType: BacktestStrategyType = body.strategyType || 'cross_dex_spatial';
     const lookbackDays: 7 | 30 | 90 = body.lookbackDays === 7 || body.lookbackDays === 90 ? body.lookbackDays : 30;
     const rawMaxBorrow = parseOptionalFiniteNumber(body.maxBorrowUsd, 50_000);
-    const rawMinNetProfit = parseOptionalFiniteNumber(body.minNetProfitUsd, 12);
+    const rawMinNetProfit = parseOptionalFiniteNumber(body.minNetProfitUsd, 0.10);
     const rawMaxSlippage = parseOptionalFiniteNumber(body.maxSlippageBps, 25);
     const rawGasCeiling = parseOptionalFiniteNumber(body.gasCeilingGwei, 35);
     const rawLatency = parseOptionalFiniteNumber(body.executionLatencyMs, 180);

@@ -11,7 +11,7 @@ test('evaluateAutoExecutionGuard blocks same-as-owner key, revert limit, gas cei
   assert.equal(evaluateAutoExecutionGuard({ rules, chainId: 'base', pair: 'WETH/USDC', netProfitUsd: 5, gasGwei: 0.05, consecutiveReverts: 0, todayLiveLossUsd: 0, operatorAddress: OWNER, ownerAddress: OWNER }).allowed, false);
   assert.equal(evaluateAutoExecutionGuard({ rules, chainId: 'base', pair: 'WETH/USDC', netProfitUsd: 5, gasGwei: 0.05, consecutiveReverts: 3, todayLiveLossUsd: 0, operatorAddress: OP, ownerAddress: OWNER }).allowed, false);
   assert.equal(evaluateAutoExecutionGuard({ rules, chainId: 'base', pair: 'WETH/USDC', netProfitUsd: 5, gasGwei: 0.5, consecutiveReverts: 0, todayLiveLossUsd: 0, operatorAddress: OP, ownerAddress: OWNER }).allowed, false);
-  assert.equal(evaluateAutoExecutionGuard({ rules, chainId: 'base', pair: 'WETH/USDC', netProfitUsd: 1.0, gasGwei: 0.05, consecutiveReverts: 0, todayLiveLossUsd: 0, operatorAddress: OP, ownerAddress: OWNER }).allowed, false);
+  assert.equal(evaluateAutoExecutionGuard({ rules, chainId: 'base', pair: 'WETH/USDC', netProfitUsd: 0.05, gasGwei: 0.05, consecutiveReverts: 0, todayLiveLossUsd: 0, operatorAddress: OP, ownerAddress: OWNER }).allowed, false);
 });
 
 test('evaluateAutoExecutionGuard approves valid isolated operator execution and encodes setOperator', () => {

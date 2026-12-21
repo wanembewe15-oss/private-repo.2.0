@@ -17,7 +17,6 @@ const RPCS: Record<'base' | 'arbitrum', string> = {
   base: process.env.RPC_URL_BASE || 'https://base.org',
   arbitrum: process.env.RPC_URL_ARBITRUM || 'https://arbitrum.io',
 };
-
 const dexCode = (d: string): 0 | 1 | 2 | 3 | 4 | 5 =>
   /camelot/i.test(d) ? 5 : /curve/i.test(d) ? 4 : /aerodrome/i.test(d) ? 3 : /balancer/i.test(d) ? 2 : /v2/i.test(d) ? 0 : 1;
 
@@ -25,13 +24,10 @@ let consecutiveReverts = 0;
 let todayLossUsd = 0;
 
 async function tick(): Promise<void> {
-  if (!OP_KEY) { console.error('[operator] Set OPERATOR_PRIVATE_KEY in environment to run.'); return; }
-  let opWallet: ethers.Wallet;
-  try {
-    const norm = OP_KEY.startsWith('0x') ? OP_KEY : `0x${OP_KEY}`;
-    if (!/^0x[0-9a-fA-F]{64}$/.test(norm)) { console.error('[operator] OPERATOR_PRIVATE_KEY must be 64 hex chars (got length ' + norm.length + ').'); return; }
-    opWallet = new ethers.Wallet(norm);
-  } catch (e) { console.error('[operator] Invalid OPERATOR_PRIVATE_KEY:', e instanceof Error ? e.message : e); return; }
+  if (!OP_KEY) return;
+  const norm = OP_KEY.startsWith('0x') ? OP_KEY : `0x${OP_KEY}`;
+  if (!/^0x[0-9a-fA-F]{64}$/.test(norm)) { console.error('[operator] Invalid OPERATOR_PRIVATE_KEY'); return; }
+  const opWallet = new ethers.Wallet(norm);
   const [gRes, oRes] = await Promise.all([fetch(`${APP_URL}/api/operator/guard`), fetch(`${APP_URL}/api/opportunities`)]);
   const guard = (await gRes.json()) as { rules: AutoExecutionRules };
   const { opportunities = [] } = (await oRes.json()) as { opportunities: ArbitrageOpportunity[] };
@@ -48,7 +44,8 @@ async function tick(): Promise<void> {
     });
     if (!check.allowed) { console.log(`[skip] ${opp.chainId} ${opp.pair}: ${check.reason}`); continue; }
     const dec = opp.baseDecimals ?? 18;
-    const amount = ethers.parseUnits((opp.optimalBorrowUsd / Math.max(opp.buyPriceUsd, 1)).toFixed(Math.min(dec, 6)), dec);
+    const safeBorrowUsd = Math.min(opp.optimalBorrowUsd, Math.max(250, Math.min(opp.buyLiquidityUsd, opp.sellLiquidityUsd) * 0.005));
+    const amount = ethers.parseUnits((safeBorrowUsd / Math.max(opp.buyPriceUsd, 1)).toFixed(Math.min(dec, 6)), dec);
     const minProfit = ethers.parseUnits((guard.rules.minNetProfitUsd / Math.max(opp.buyPriceUsd, 1)).toFixed(Math.min(dec, 6)), dec);
     const calldata = encodeExecuteFlashArbitrage({
       lender: opp.flashLoanProvider, asset: opp.baseAddress, amount, minProfit, flags: FLAG_AUTO_SWEEP,
@@ -61,7 +58,7 @@ async function tick(): Promise<void> {
     try {
       await provider.call({ from: opWallet.address, to: executor, data: calldata });
       const tx = await opWallet.connect(provider).sendTransaction({ to: executor, data: calldata });
-      console.log(`[exec] Broadcast ${opp.chainId} ${opp.pair} tx=${tx.hash}`);
+      console.log(`[exec] Broadcast ${opp.chainId} ${opp.pair} borrow=$${safeBorrowUsd.toFixed(0)} tx=${tx.hash}`);
       const receipt = await tx.wait();
       if (receipt?.status === 1) { consecutiveReverts = 0; console.log(`[confirmed] +$${opp.netProfitUsd.toFixed(2)} swept to ${OWNER_ADDR}`); }
       else { consecutiveReverts += 1; todayLossUsd += opp.estGasUsd; }

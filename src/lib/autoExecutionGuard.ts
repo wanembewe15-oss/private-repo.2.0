@@ -15,8 +15,8 @@ export interface AutoExecutionRules {
 export const DEFAULT_AUTO_EXECUTION_RULES: AutoExecutionRules = {
   enabled: process.env.AUTO_EXEC_ENABLED === 'true',
   allowedChains: ['base', 'arbitrum'],
-  allowedPairs: ['WETH/USDC', 'CBBTC/WETH', 'AERO/USDC', 'ARB/USDC'],
-  minNetProfitUsd: 2.0,
+  allowedPairs: ['*'],
+  minNetProfitUsd: 0.10,
   maxGasGwei: 0.15,
   maxConsecutiveReverts: 3,
   dailyLossCapUsd: 25,
