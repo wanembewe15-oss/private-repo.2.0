@@ -925,9 +925,9 @@ var require_http_errors = __commonJS({
   }
 });
 
-// node_modules/body-parser/node_modules/debug/node_modules/ms/index.js
+// node_modules/body-parser/node_modules/ms/index.js
 var require_ms = __commonJS({
-  "node_modules/body-parser/node_modules/debug/node_modules/ms/index.js"(exports2, module2) {
+  "node_modules/body-parser/node_modules/ms/index.js"(exports2, module2) {
     var s2 = 1e3;
     var m2 = s2 * 60;
     var h2 = m2 * 60;
@@ -16542,7 +16542,6 @@ var require_utils = __commonJS({
     var defineProperty = require_es_define_property();
     var has = Object.prototype.hasOwnProperty;
     var isArray = Array.isArray;
-    var objectToString = Object.prototype.toString;
     var overflowChannel = getSideChannel();
     var markOverflow = function markOverflow2(obj, maxIndex) {
       overflowChannel.set(obj, maxIndex);
@@ -16568,14 +16567,6 @@ var require_utils = __commonJS({
     var getConflictIndex = function getConflictIndex2(obj) {
       return conflictChannel.get(obj);
     };
-    var namedOverflowChannel = getSideChannel();
-    var markNamedOverflow = function markNamedOverflow2(obj) {
-      namedOverflowChannel.set(obj, true);
-    };
-    var isIndexKey = function isIndexKey2(key) {
-      var index = parseInt(key, 10);
-      return String(index) === key && index >= 0;
-    };
     var hexTable = (function() {
       var array = [];
       for (var i2 = 0; i2 < 256; ++i2) {
@@ -16583,27 +16574,15 @@ var require_utils = __commonJS({
       }
       return array;
     })();
-    var arrayIndices = function arrayIndices2(arr) {
-      var keys = Object.keys(arr);
-      var indices = [];
-      for (var i2 = 0; i2 < keys.length; ++i2) {
-        var index = parseInt(keys[i2], 10);
-        if (String(index) === keys[i2] && index >= 0 && index < arr.length) {
-          indices[indices.length] = index;
-        }
-      }
-      return indices;
-    };
     var compactQueue = function compactQueue2(queue) {
       while (queue.length > 1) {
         var item = queue.pop();
         var obj = item.obj[item.prop];
         if (isArray(obj)) {
           var compacted = [];
-          var indices = arrayIndices(obj);
-          for (var j = 0; j < indices.length; ++j) {
-            if (typeof obj[indices[j]] !== "undefined") {
-              compacted[compacted.length] = obj[indices[j]];
+          for (var j = 0; j < obj.length; ++j) {
+            if (typeof obj[j] !== "undefined") {
+              compacted[compacted.length] = obj[j];
             }
           }
           item.obj[item.prop] = compacted;
@@ -16612,10 +16591,9 @@ var require_utils = __commonJS({
     };
     var arrayToObject = function arrayToObject2(source, options) {
       var obj = options && options.plainObjects ? { __proto__: null } : {};
-      var indices = arrayIndices(source);
-      for (var i2 = 0; i2 < indices.length; ++i2) {
-        if (typeof source[indices[i2]] !== "undefined") {
-          obj[indices[i2]] = source[indices[i2]];
+      for (var i2 = 0; i2 < source.length; ++i2) {
+        if (typeof source[i2] !== "undefined") {
+          obj[i2] = source[i2];
         }
       }
       return obj;
@@ -16643,15 +16621,6 @@ var require_utils = __commonJS({
       }
       return max;
     };
-    var countElements = function countElements2(arr) {
-      var count = 0;
-      for (var i2 = 0; i2 < arr.length; ++i2) {
-        if (has.call(arr, i2)) {
-          count += 1;
-        }
-      }
-      return count;
-    };
     var limitedPair = function limitedPair2(first, second, options) {
       var pair = [first, second];
       if (options && typeof options.arrayLimit === "number" && pair.length > options.arrayLimit) {
@@ -16662,73 +16631,21 @@ var require_utils = __commonJS({
       }
       return pair;
     };
-    var isOpaqueObject = function isOpaqueObject2(value) {
-      return !!value && typeof value === "object" && !isArray(value) && objectToString.call(value) !== "[object Object]";
-    };
-    var mergeIntoOverflow = function mergeIntoOverflow2(merge2, target, source, options, merging) {
-      var keys = Object.keys(source);
-      for (var i2 = 0; i2 < keys.length; i2++) {
-        var key = keys[i2];
-        var item = source[key];
-        if (has.call(target, key)) {
-          var targetItem = target[key];
-          if (targetItem && typeof targetItem === "object" && item && typeof item === "object") {
-            setProperty(target, key, merge2(targetItem, item, options, merging));
-          } else {
-            var next = getMaxIndex(target) + 1;
-            target[next] = item;
-            setMaxIndex(target, next);
-          }
-        } else {
-          setProperty(target, key, item);
-          if (!isIndexKey(key)) {
-            markNamedOverflow(target);
-          } else if (parseInt(key, 10) > getMaxIndex(target)) {
-            setMaxIndex(target, parseInt(key, 10));
-          }
-        }
-      }
-      return target;
-    };
-    var arrayLikeOverflowTarget = function arrayLikeOverflowTarget2(target, source, options) {
-      if (!isArray(source)) {
-        if (!isOverflow(source) || isConflict(target)) {
-          return void 0;
-        }
-        if (isArray(target)) {
-          return markOverflow(arrayToObject(target, options), target.length - 1);
-        }
-      }
-      return isOverflow(target) && !namedOverflowChannel.has(target) ? target : void 0;
-    };
-    var mergeOnce = function mergeOnce2(merge2, target, source, options, merging) {
-      var inProgress = merging.get(target) || [];
-      for (var i2 = 0; i2 < inProgress.length; i2++) {
-        if (inProgress[i2] === source) {
-          return target;
-        }
-      }
-      inProgress[inProgress.length] = source;
-      merging.set(target, inProgress);
-      var merged = merge2(target, source, options, merging, true);
-      inProgress.length -= 1;
-      return merged;
-    };
-    var merge = function merge2(target, source, options, merging, entered) {
-      if (typeof source === "undefined") {
+    var merge = function merge2(target, source, options) {
+      if (!source) {
         return target;
       }
-      if (source === null || typeof source !== "object" && typeof source !== "function" || isOpaqueObject(source)) {
+      if (typeof source !== "object" && typeof source !== "function") {
         if (isArray(target)) {
           var nextIndex = target.length;
-          if (options && typeof options.arrayLimit === "number" && target.length >= options.arrayLimit && countElements(target) >= options.arrayLimit) {
+          if (options && typeof options.arrayLimit === "number" && nextIndex >= options.arrayLimit) {
             if (options.throwOnLimitExceeded) {
               throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
             }
             return markOverflow(arrayToObject(target.concat(source), options), nextIndex);
           }
           target[nextIndex] = source;
-        } else if (target && typeof target === "object" && !isOpaqueObject(target)) {
+        } else if (target && typeof target === "object") {
           if (isOverflow(target)) {
             var newIndex = getMaxIndex(target) + 1;
             target[newIndex] = source;
@@ -16743,9 +16660,7 @@ var require_utils = __commonJS({
           } else if (options && options.strictMerge) {
             var conflict = limitedPair(target, source, options);
             return isArray(conflict) ? markConflict(conflict, 1) : conflict;
-          } else if (isOpaqueObject(source)) {
-            return limitedPair(target, source, options);
-          } else if (source !== null && source !== "" && (options && (options.plainObjects || options.allowPrototypes) || !has.call(Object.prototype, source))) {
+          } else if (options && (options.plainObjects || options.allowPrototypes) || !has.call(Object.prototype, source)) {
             target[source] = true;
           }
         } else {
@@ -16753,47 +16668,38 @@ var require_utils = __commonJS({
         }
         return target;
       }
-      if (!target || typeof target !== "object" || isOpaqueObject(target)) {
+      if (!target || typeof target !== "object") {
         if (isOverflow(source)) {
-          var shift = has.call(source, 0) ? 1 : 0;
           var sourceKeys = Object.keys(source);
           var result = options && options.plainObjects ? { __proto__: null, 0: target } : { 0: target };
           for (var m2 = 0; m2 < sourceKeys.length; m2++) {
             var oldKey = parseInt(sourceKeys[m2], 10);
-            result[oldKey + shift] = source[sourceKeys[m2]];
+            result[oldKey + 1] = source[sourceKeys[m2]];
           }
-          return markOverflow(result, getMaxIndex(source) + shift);
+          return markOverflow(result, getMaxIndex(source) + 1);
         }
         var combined = [target].concat(source);
-        if (options && typeof options.arrayLimit === "number" && countElements(combined) > options.arrayLimit) {
+        if (options && typeof options.arrayLimit === "number" && combined.length > options.arrayLimit) {
           if (options.throwOnLimitExceeded) {
             throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
           }
           return markOverflow(arrayToObject(combined, options), combined.length - 1);
         }
-        if (options && options.strictMerge && !isArray(source)) {
-          markConflict(combined, combined.length - 1);
-        }
         return combined;
       }
-      if (merging && !entered) {
-        return mergeOnce(merge2, target, source, options, merging);
-      }
-      var overflowTarget = arrayLikeOverflowTarget(target, source, options);
-      if (overflowTarget) {
-        return mergeIntoOverflow(merge2, overflowTarget, source, options, merging);
-      }
-      var mergeTarget = isArray(target) && !isArray(source) ? arrayToObject(target, options) : target;
-      if (mergeTarget !== target && isConflict(target)) {
-        markConflict(mergeTarget, target.length - 1);
+      var mergeTarget = target;
+      if (isArray(target) && !isArray(source)) {
+        mergeTarget = arrayToObject(target, options);
+        if (isConflict(target)) {
+          markConflict(mergeTarget, target.length - 1);
+        }
       }
       if (isArray(target) && isArray(source)) {
-        Object.keys(source).forEach(function(i2) {
-          var item = source[i2];
+        source.forEach(function(item, i2) {
           if (has.call(target, i2)) {
             var targetItem = target[i2];
             if (targetItem && typeof targetItem === "object" && item && typeof item === "object") {
-              target[i2] = merge2(targetItem, item, options, merging);
+              target[i2] = merge2(targetItem, item, options);
             } else {
               target[target.length] = item;
             }
@@ -16801,7 +16707,7 @@ var require_utils = __commonJS({
             target[i2] = item;
           }
         });
-        if (options && typeof options.arrayLimit === "number" && target.length > options.arrayLimit && countElements(target) > options.arrayLimit) {
+        if (options && typeof options.arrayLimit === "number" && target.length > options.arrayLimit) {
           if (options.throwOnLimitExceeded) {
             throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
           }
@@ -16812,7 +16718,7 @@ var require_utils = __commonJS({
       return Object.keys(source).reduce(function(acc, key) {
         var value = source[key];
         if (has.call(acc, key)) {
-          setProperty(acc, key, merge2(acc[key], value, options, merging));
+          setProperty(acc, key, merge2(acc[key], value, options));
         } else {
           setProperty(acc, key, value);
         }
@@ -16820,9 +16726,9 @@ var require_utils = __commonJS({
           markOverflow(acc, maxNumericIndex(acc, getMaxIndex(source)));
         }
         if (isOverflow(acc)) {
-          markNamedOverflow(acc);
-          if (isIndexKey(key) && parseInt(key, 10) > getMaxIndex(acc)) {
-            setMaxIndex(acc, parseInt(key, 10));
+          var keyNum = parseInt(key, 10);
+          if (String(keyNum) === key && keyNum >= 0 && keyNum > getMaxIndex(acc)) {
+            setMaxIndex(acc, keyNum);
           }
         }
         if (isConflict(acc)) {
@@ -16857,10 +16763,8 @@ var require_utils = __commonJS({
     var hasToPrimitive = typeof Symbol === "function" && typeof Symbol.toPrimitive === "symbol";
     var arrayJoin = Array.prototype.join;
     var arrayToString = Array.prototype.toString;
+    var objectToString = Object.prototype.toString;
     var toCoercible = function toCoercible2(value, joining) {
-      if (typeof value === "symbol") {
-        return Symbol.prototype.toString.call(value);
-      }
       if (!value || typeof value !== "object" && typeof value !== "function") {
         return value;
       }
@@ -16903,12 +16807,8 @@ var require_utils = __commonJS({
       return objectToString.call(value);
     };
     var limit = 1024;
-    var reservedChar = /[^\w.-]/;
-    var isUnreserved = function isUnreserved2(c) {
-      return c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c === 45 || c === 46 || c === 95;
-    };
     var encode3 = function encode4(str, defaultEncoder, charset, kind, format) {
-      if (str.length === 0 && (typeof str === "string" || isArray(str))) {
+      if (str.length === 0) {
         return str;
       }
       var string = str;
@@ -16918,36 +16818,13 @@ var require_utils = __commonJS({
         string = String(toCoercible(str));
       }
       if (charset === "iso-8859-1") {
-        return escape(string).replace(/%u(D[89AB][0-9A-F]{2})%u(D[C-F][0-9A-F]{2})|%u([0-9A-F]{4})/gi, function($0, high, low, unit) {
-          var codePoint;
-          if (high) {
-            codePoint = 65536 + (parseInt(high, 16) - 55296 << 10) + (parseInt(low, 16) - 56320);
-          } else {
-            codePoint = parseInt(unit, 16);
-            if (codePoint >= 55296 && codePoint <= 57343) {
-              codePoint = 65533;
-            }
-          }
-          return "%26%23" + codePoint + "%3B";
+        return escape(string).replace(/%u[0-9a-f]{4}/gi, function($0) {
+          return "%26%23" + parseInt($0.slice(2), 16) + "%3B";
         }).replace(/\+/g, "%2B");
       }
-      var start = 0;
-      if (string.length > 16) {
-        start = string.search(reservedChar);
-        if (start === -1) {
-          start = string.length;
-        }
-      } else {
-        while (start < string.length && isUnreserved(string.charCodeAt(start))) {
-          start += 1;
-        }
-      }
-      if (start === string.length) {
-        return string;
-      }
-      var out = string.slice(0, start);
-      for (var j = start; j < string.length; j += limit) {
-        var segment = string.slice(j, j + limit);
+      var out = "";
+      for (var j = 0; j < string.length; j += limit) {
+        var segment = string.length >= limit ? string.slice(j, j + limit) : string;
         if (j + limit < string.length) {
           var last = segment.charCodeAt(segment.length - 1);
           if (last >= 55296 && last <= 56319) {
@@ -16955,37 +16832,30 @@ var require_utils = __commonJS({
             j -= 1;
           }
         }
-        var arr = string.length >= limit ? [] : null;
+        var arr = [];
         for (var i2 = 0; i2 < segment.length; ++i2) {
           var c = segment.charCodeAt(i2);
-          var piece;
           if (c === 45 || c === 46 || c === 95 || c === 126 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || format === formats.RFC1738 && (c === 40 || c === 41)) {
-            piece = segment.charAt(i2);
-          } else if (c < 128) {
-            piece = hexTable[c];
-          } else if (c < 2048) {
-            piece = hexTable[192 | c >> 6] + hexTable[128 | c & 63];
-          } else if (c < 55296 || c >= 57344) {
-            piece = hexTable[224 | c >> 12] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
-          } else {
-            var next = segment.charCodeAt(i2 + 1);
-            if (c <= 56319 && next >= 56320 && next <= 57343) {
-              i2 += 1;
-              c = 65536 + ((c & 1023) << 10 | next & 1023);
-              piece = hexTable[240 | c >> 18] + hexTable[128 | c >> 12 & 63] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
-            } else {
-              piece = "%EF%BF%BD";
-            }
+            arr[arr.length] = segment.charAt(i2);
+            continue;
           }
-          if (arr) {
-            arr[arr.length] = piece;
-          } else {
-            out += piece;
+          if (c < 128) {
+            arr[arr.length] = hexTable[c];
+            continue;
           }
+          if (c < 2048) {
+            arr[arr.length] = hexTable[192 | c >> 6] + hexTable[128 | c & 63];
+            continue;
+          }
+          if (c < 55296 || c >= 57344) {
+            arr[arr.length] = hexTable[224 | c >> 12] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
+            continue;
+          }
+          i2 += 1;
+          c = 65536 + ((c & 1023) << 10 | segment.charCodeAt(i2) & 1023);
+          arr[arr.length] = hexTable[240 | c >> 18] + hexTable[128 | c >> 12 & 63] + hexTable[128 | c >> 6 & 63] + hexTable[128 | c & 63];
         }
-        if (arr) {
-          out += arr.join("");
-        }
+        out += arr.join("");
       }
       return out;
     };
@@ -17017,23 +16887,10 @@ var require_utils = __commonJS({
       }
       return !!(obj.constructor && typeof obj.constructor.isBuffer === "function" && obj.constructor.isBuffer(obj));
     };
-    var isPrimitive = function isPrimitive2(value) {
-      return value === null || typeof value !== "object" && typeof value !== "function";
-    };
-    var appendOverflow = function appendOverflow2(target, offset, source) {
-      var keys = Object.keys(source);
-      for (var i2 = 0; i2 < keys.length; ++i2) {
-        target[offset + parseInt(keys[i2], 10)] = source[keys[i2]];
-      }
-      return markOverflow(target, offset + getMaxIndex(source));
-    };
     var combine = function combine2(a, b2, arrayLimit, plainObjects, throwOnLimitExceeded) {
       if (isOverflow(a)) {
         if (throwOnLimitExceeded) {
           throw new RangeError("Array limit exceeded. Only " + arrayLimit + " element" + (arrayLimit === 1 ? "" : "s") + " allowed in an array.");
-        }
-        if (isOverflow(b2)) {
-          return appendOverflow(a, getMaxIndex(a) + 1, b2);
         }
         var bValues = isArray(b2) ? b2 : [b2];
         var newIndex = getMaxIndex(a);
@@ -17044,11 +16901,7 @@ var require_utils = __commonJS({
         setMaxIndex(a, newIndex);
         return a;
       }
-      if (isOverflow(b2)) {
-        var head = [].concat(a);
-        return appendOverflow(arrayToObject(head, { plainObjects }), head.length, b2);
-      }
-      var result = isPrimitive(a) && isPrimitive(b2) ? [a, b2] : [].concat(a, b2);
+      var result = [].concat(a, b2);
       if (result.length > arrayLimit) {
         if (throwOnLimitExceeded) {
           throw new RangeError("Array limit exceeded. Only " + arrayLimit + " element" + (arrayLimit === 1 ? "" : "s") + " allowed in an array.");
@@ -17076,12 +16929,10 @@ var require_utils = __commonJS({
       encode: encode3,
       isBuffer,
       isOverflow,
-      isPrimitive,
       isRegExp,
       markOverflow,
       maybeMap,
       merge,
-      setProperty,
       toCoercible
     };
   }
@@ -17113,36 +16964,6 @@ var require_stringify = __commonJS({
       push.apply(arr, isArray(valueOrArray) ? valueOrArray : [valueOrArray]);
     };
     var toISO = Date.prototype.toISOString;
-    var arrayJoin = Array.prototype.join;
-    var arrayToString = Array.prototype.toString;
-    var serializeJoinedDates = function serializeJoinedDates2(value, serializeDate, ancestors) {
-      if (value instanceof Date) {
-        return serializeDate(value);
-      }
-      if (!isArray(value) || value.toString !== arrayToString || value.join !== arrayJoin) {
-        return value;
-      }
-      var joining = ancestors || getSideChannel();
-      if (joining.has(value)) {
-        return "";
-      }
-      joining.set(value, true);
-      var copy4;
-      for (var i2 = 0; i2 < value.length; i2 += 1) {
-        var serialized = serializeJoinedDates2(value[i2], serializeDate, joining);
-        if (!copy4 && serialized !== value[i2]) {
-          copy4 = [];
-          for (var j = 0; j < i2; j += 1) {
-            copy4[j] = value[j];
-          }
-        }
-        if (copy4) {
-          copy4[i2] = serialized;
-        }
-      }
-      joining["delete"](value);
-      return copy4 || value;
-    };
     var defaultFormat = formats["default"];
     var defaults = {
       addQueryPrefix: false,
@@ -17172,25 +16993,27 @@ var require_stringify = __commonJS({
     var isNonNullishPrimitive = function isNonNullishPrimitive2(v) {
       return typeof v === "string" || typeof v === "number" || typeof v === "boolean" || typeof v === "symbol" || typeof v === "bigint";
     };
-    var cannotCycle = function cannotCycle2(value, filter) {
-      return typeof filter !== "function" && (!value || typeof value !== "object" && typeof value !== "function");
-    };
-    var encodeKeysOnly = function encodeKeysOnly2(encoder2, encodedValue) {
-      return function(str, defaultEncoder, charset, type, format) {
-        return type === "value" && str === encodedValue ? str : encoder2(str, defaultEncoder, charset, type, format);
-      };
-    };
+    var sentinel = {};
     var stringify3 = function stringify4(object2, prefix, generateArrayPrefix, commaRoundTrip, allowEmptyArrays, strictNullHandling, skipNulls, encodeDotInKeys, encoder2, filter, sort, allowDots, serializeDate, format, formatter, encodeValuesOnly, charset, sideChannel, depth, currentDepth) {
       var obj = object2;
       if (currentDepth > depth) {
         throw new RangeError("Input depth exceeded depth option of " + depth);
       }
-      var ancestor = cannotCycle(object2, filter) ? void 0 : sideChannel.get(object2);
+      var tmpSc = sideChannel;
       var step = 0;
-      if (ancestor && ancestor.depth > 0) {
-        step = currentDepth - ancestor.depth;
-        if (ancestor.step === step) {
-          throw new RangeError("Cyclic object value");
+      var findFlag = false;
+      while ((tmpSc = tmpSc.get(sentinel)) !== void 0 && !findFlag) {
+        var pos = tmpSc.get(object2);
+        step += 1;
+        if (typeof pos !== "undefined") {
+          if (pos === step) {
+            throw new RangeError("Cyclic object value");
+          } else {
+            findFlag = true;
+          }
+        }
+        if (typeof tmpSc.get(sentinel) === "undefined") {
+          step = 0;
         }
       }
       obj = typeof filter === "function" ? filter(prefix, obj) : obj;
@@ -17198,7 +17021,10 @@ var require_stringify = __commonJS({
         obj = serializeDate(obj);
       } else if (generateArrayPrefix === "comma" && isArray(obj)) {
         obj = utils.maybeMap(obj, function(value2) {
-          return serializeJoinedDates(value2, serializeDate);
+          if (value2 instanceof Date) {
+            return serializeDate(value2);
+          }
+          return value2;
         });
       }
       if (obj === null) {
@@ -17220,12 +17046,12 @@ var require_stringify = __commonJS({
       }
       var objKeys;
       if (generateArrayPrefix === "comma" && isArray(obj)) {
-        if (encoder2) {
+        if (encodeValuesOnly && encoder2) {
           obj = utils.maybeMap(obj, function(v) {
             return v == null ? v : encoder2(v, defaults.encoder, charset, "value", format);
           });
         }
-        objKeys = [{ value: obj.length > 0 ? obj.length === 1 && obj[0] == null ? null : utils.toCoercible(obj).join(",") : void 0 }];
+        objKeys = [{ value: obj.length > 0 ? utils.toCoercible(obj).join(",") || null : void 0 }];
       } else if (isArray(filter)) {
         objKeys = filter;
       } else {
@@ -17237,15 +17063,17 @@ var require_stringify = __commonJS({
       if (allowEmptyArrays && isArray(obj) && obj.length === 0 && Object.keys(obj).length === 0) {
         return formatter(encoder2 && !encodeValuesOnly ? encoder2(adjustedPrefix, defaults.encoder, charset, "key", format) : adjustedPrefix) + "[]";
       }
-      sideChannel.set(object2, { depth: currentDepth, step });
       for (var j = 0; j < objKeys.length; ++j) {
         var key = objKeys[j];
         var value = typeof key === "object" && key && typeof key.value !== "undefined" ? key.value : obj[key];
-        if (key == null || skipNulls && value === null) {
+        if (skipNulls && value === null) {
           continue;
         }
         var encodedKey = allowDots && encodeDotInKeys ? String(key).replace(/\./g, "%2E") : String(key);
         var keyPrefix = isArray(obj) ? typeof generateArrayPrefix === "function" ? generateArrayPrefix(adjustedPrefix, encodedKey) : adjustedPrefix : adjustedPrefix + (allowDots ? "." + encodedKey : "[" + encodedKey + "]");
+        sideChannel.set(object2, step);
+        var valueSideChannel = getSideChannel();
+        valueSideChannel.set(sentinel, sideChannel);
         pushToArray(values, stringify4(
           value,
           keyPrefix,
@@ -17255,7 +17083,7 @@ var require_stringify = __commonJS({
           strictNullHandling,
           skipNulls,
           encodeDotInKeys,
-          generateArrayPrefix === "comma" && encoder2 && isArray(obj) ? !encodeValuesOnly && encodeKeysOnly(encoder2, value) || null : encoder2,
+          generateArrayPrefix === "comma" && encodeValuesOnly && isArray(obj) ? null : encoder2,
           filter,
           sort,
           allowDots,
@@ -17264,15 +17092,10 @@ var require_stringify = __commonJS({
           formatter,
           encodeValuesOnly,
           charset,
-          sideChannel,
+          valueSideChannel,
           depth,
           currentDepth + 1
         ));
-      }
-      if (ancestor) {
-        sideChannel.set(object2, ancestor);
-      } else {
-        sideChannel["delete"](object2);
       }
       return values;
     };
@@ -17313,7 +17136,7 @@ var require_stringify = __commonJS({
       } else {
         arrayFormat = defaults.arrayFormat;
       }
-      if (typeof opts.commaRoundTrip !== "undefined" && typeof opts.commaRoundTrip !== "boolean") {
+      if ("commaRoundTrip" in opts && typeof opts.commaRoundTrip !== "boolean") {
         throw new TypeError("`commaRoundTrip` must be a boolean, or absent");
       }
       var allowDots = typeof opts.allowDots === "undefined" ? opts.encodeDotInKeys === true ? true : defaults.allowDots : !!opts.allowDots;
@@ -17349,7 +17172,7 @@ var require_stringify = __commonJS({
         filter = options.filter;
         obj = filter("", obj);
       } else if (isArray(options.filter)) {
-        filter = options.filter.slice();
+        filter = options.filter;
         objKeys = filter;
       }
       var keys = [];
@@ -17385,7 +17208,7 @@ var require_stringify = __commonJS({
           options.skipNulls,
           options.encodeDotInKeys,
           options.encode ? options.encoder : null,
-          filter,
+          options.filter,
           options.sort,
           options.allowDots,
           options.serializeDate,
@@ -17421,7 +17244,6 @@ var require_parse = __commonJS({
     var has = Object.prototype.hasOwnProperty;
     var isArray = Array.isArray;
     var getPrototypeOf = Object.getPrototypeOf;
-    var fromCharCode = String.fromCharCode;
     var isPlainContainer = function isPlainContainer2(value) {
       if (!value || typeof value !== "object") {
         return false;
@@ -17432,15 +17254,15 @@ var require_parse = __commonJS({
       var proto = getPrototypeOf(value);
       return proto === Object.prototype || proto === null;
     };
-    var emptyCopyOf = function emptyCopyOf2(value, options) {
+    var emptyCopyOf = function emptyCopyOf2(value) {
       if (isArray(value)) {
         var arr = [];
         arr.length = value.length;
         return arr;
       }
-      return options.plainObjects || getPrototypeOf(value) === null ? { __proto__: null } : {};
+      return getPrototypeOf(value) === null ? { __proto__: null } : {};
     };
-    var copyInput = function copyInput2(input, options) {
+    var copyInput = function copyInput2(input) {
       var copies = getSideChannel();
       var result = {};
       var queue = [{ source: input, target: result }];
@@ -17452,13 +17274,13 @@ var require_parse = __commonJS({
           var value = source[keys[j]];
           if (isPlainContainer(value)) {
             if (!copies.has(value)) {
-              var copy4 = emptyCopyOf(value, options);
+              var copy4 = emptyCopyOf(value);
               copies.set(value, copy4);
               queue[queue.length] = { source: value, target: copy4 };
             }
-            utils.setProperty(target, keys[j], copies.get(value));
+            target[keys[j]] = copies.get(value);
           } else {
-            utils.setProperty(target, keys[j], value);
+            target[keys[j]] = value;
           }
         }
       }
@@ -17489,29 +17311,8 @@ var require_parse = __commonJS({
       throwOnLimitExceeded: false
     };
     var interpretNumericEntities = function(str) {
-      var skipLowSurrogate = false;
-      return str.replace(/&#(\d+);(?=(?:&#(\d+);)?)/g, function($0, numberStr, nextStr) {
-        if (skipLowSurrogate) {
-          skipLowSurrogate = false;
-          return "";
-        }
-        var c = parseInt(numberStr, 10);
-        if (c > 1114111) {
-          return "\uFFFD";
-        }
-        if (c > 65535) {
-          c -= 65536;
-          return fromCharCode(55296 | c >> 10, 56320 | c & 1023);
-        }
-        if (c >= 55296 && c <= 57343) {
-          var next = nextStr ? parseInt(nextStr, 10) : 0;
-          if (c <= 56319 && next >= 56320 && next <= 57343) {
-            skipLowSurrogate = true;
-            return fromCharCode(c, next);
-          }
-          return "\uFFFD";
-        }
-        return fromCharCode(c);
+      return str.replace(/&#(\d+);/g, function($0, numberStr) {
+        return String.fromCharCode(parseInt(numberStr, 10));
       });
     };
     var parseArrayValue = function(val, options, currentArrayLength) {
@@ -17529,27 +17330,141 @@ var require_parse = __commonJS({
         }
         return val.split(",");
       }
-      if (options.throwOnLimitExceeded && currentArrayLength >= options.arrayLimit && currentArrayLength > 0) {
+      if (options.throwOnLimitExceeded && currentArrayLength >= options.arrayLimit) {
         throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
       }
       return val;
     };
-    var combineDuplicate = function combineDuplicate2(existing, val, own, options) {
-      var values = isArray(val) ? val : [val];
-      if (own && isArray(existing) && !utils.isOverflow(val) && existing.length + values.length <= options.arrayLimit) {
-        var offset = existing.length;
-        for (var i2 = 0; i2 < values.length; ++i2) {
-          if (has.call(values, i2)) {
-            existing[offset + i2] = values[i2];
+    var isoSentinel = "utf8=%26%2310003%3B";
+    var charsetSentinel = "utf8=%E2%9C%93";
+    var parseValues = function parseQueryStringValues(str, options) {
+      var obj = { __proto__: null };
+      var cleanStr = options.ignoreQueryPrefix ? str.replace(/^\?/, "") : str;
+      cleanStr = cleanStr.replace(/%5B/gi, "[").replace(/%5D/gi, "]");
+      var limit = options.parameterLimit === Infinity ? void 0 : options.parameterLimit;
+      var parts = cleanStr.split(
+        options.delimiter,
+        options.throwOnLimitExceeded && typeof limit !== "undefined" ? limit + 1 : limit
+      );
+      if (options.throwOnLimitExceeded && typeof limit !== "undefined" && parts.length > limit) {
+        throw new RangeError("Parameter limit exceeded. Only " + limit + " parameter" + (limit === 1 ? "" : "s") + " allowed.");
+      }
+      var skipIndex = -1;
+      var i2;
+      var charset = options.charset;
+      if (options.charsetSentinel) {
+        for (i2 = 0; i2 < parts.length; ++i2) {
+          if (parts[i2].indexOf("utf8=") === 0) {
+            if (parts[i2] === charsetSentinel) {
+              charset = "utf-8";
+            } else if (parts[i2] === isoSentinel) {
+              charset = "iso-8859-1";
+            }
+            skipIndex = i2;
+            i2 = parts.length;
           }
         }
-        existing.length = offset + values.length;
-        return existing;
       }
-      return utils.combine(existing, val, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
+      for (i2 = 0; i2 < parts.length; ++i2) {
+        if (i2 === skipIndex) {
+          continue;
+        }
+        var part = parts[i2];
+        var bracketEqualsPos = part.indexOf("]=");
+        var pos = bracketEqualsPos === -1 ? part.indexOf("=") : bracketEqualsPos + 1;
+        var isEmptyBracketKey = pos > 1 && part.slice(pos - 2, pos) === "[]";
+        var key;
+        var val;
+        if (pos === -1) {
+          key = options.decoder(part, defaults.decoder, charset, "key");
+          val = options.strictNullHandling ? null : "";
+        } else {
+          key = options.decoder(part.slice(0, pos), defaults.decoder, charset, "key");
+          if (key !== null) {
+            val = utils.maybeMap(
+              parseArrayValue(
+                part.slice(pos + 1),
+                options,
+                isArray(obj[key]) ? obj[key].length : 0
+              ),
+              function(encodedVal) {
+                return options.decoder(encodedVal, defaults.decoder, charset, "value");
+              }
+            );
+          }
+        }
+        if (val && options.interpretNumericEntities && charset === "iso-8859-1") {
+          val = interpretNumericEntities(String(val));
+        }
+        if (isEmptyBracketKey) {
+          val = isArray(val) ? [val] : val;
+        }
+        if (options.comma && isArray(val) && val.length > options.arrayLimit) {
+          val = utils.combine([], val, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
+        }
+        if (key !== null) {
+          var existing = has.call(obj, key);
+          if (existing && (options.duplicates === "combine" || isEmptyBracketKey)) {
+            obj[key] = utils.combine(
+              obj[key],
+              val,
+              options.arrayLimit,
+              options.plainObjects,
+              options.throwOnLimitExceeded
+            );
+          } else if (!existing || options.duplicates === "last") {
+            obj[key] = val;
+          }
+        }
+      }
+      return obj;
     };
-    var isoSentinel = "utf8=%26%2310003%3b";
-    var charsetSentinel = "utf8=%e2%9c%93";
+    var parseObject = function(chain, val, options, valuesParsed) {
+      var currentArrayLength = 0;
+      if (chain.length > 0 && chain[chain.length - 1] === "[]") {
+        var parentKey = chain.slice(0, -1).join("");
+        currentArrayLength = Array.isArray(val) && val[parentKey] ? val[parentKey].length : 0;
+      }
+      var leaf = valuesParsed ? val : parseArrayValue(val, options, currentArrayLength);
+      for (var i2 = chain.length - 1; i2 >= 0; --i2) {
+        var obj;
+        var root = chain[i2];
+        if (root === "[]" && options.parseArrays) {
+          if (utils.isOverflow(leaf)) {
+            obj = leaf;
+          } else {
+            obj = options.allowEmptyArrays && (leaf === "" || options.strictNullHandling && leaf === null) ? [] : utils.combine(
+              [],
+              leaf,
+              options.arrayLimit,
+              options.plainObjects,
+              options.throwOnLimitExceeded
+            );
+          }
+        } else {
+          obj = options.plainObjects ? { __proto__: null } : {};
+          var cleanRoot = root.charAt(0) === "[" && root.charAt(root.length - 1) === "]" ? root.slice(1, -1) : root;
+          var decodedRoot = options.decodeDotInKeys ? cleanRoot.replace(/%2E/g, ".") : cleanRoot;
+          var index = parseInt(decodedRoot, 10);
+          var isValidArrayIndex = !isNaN(index) && root !== decodedRoot && String(index) === decodedRoot && index >= 0 && options.parseArrays;
+          if (!options.parseArrays && decodedRoot === "") {
+            obj = { 0: leaf };
+          } else if (isValidArrayIndex && index < options.arrayLimit) {
+            obj = [];
+            obj[index] = leaf;
+          } else if (isValidArrayIndex && options.throwOnLimitExceeded) {
+            throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
+          } else if (isValidArrayIndex) {
+            obj[index] = leaf;
+            utils.markOverflow(obj, index);
+          } else if (decodedRoot !== "__proto__") {
+            obj[decodedRoot] = leaf;
+          }
+        }
+        leaf = obj;
+      }
+      return leaf;
+    };
     var topLevelDotsToBrackets = function topLevelDotsToBrackets2(key) {
       var result = "";
       var depth = 0;
@@ -17577,158 +17492,10 @@ var require_parse = __commonJS({
       }
       return result;
     };
-    var parseValues = function parseQueryStringValues(str, options) {
-      var obj = { __proto__: null };
-      var combined = { __proto__: null };
-      var cleanStr = options.ignoreQueryPrefix ? str.replace(/^\?/, "") : str;
-      var rawStr = cleanStr;
-      cleanStr = cleanStr.replace(/%5B/gi, "[").replace(/%5D/gi, "]");
-      var limit = options.parameterLimit === Infinity ? void 0 : options.parameterLimit;
-      var splitLimit = options.throwOnLimitExceeded && typeof limit !== "undefined" ? limit + 1 : limit;
-      var parts = cleanStr.split(options.delimiter, splitLimit);
-      var rawParts;
-      var hasLiteralBracketEquals = function(index) {
-        if (!rawParts) {
-          rawParts = rawStr.split(options.delimiter, splitLimit);
-        }
-        return rawParts.length !== parts.length || rawParts[index].indexOf("]=") !== -1;
-      };
-      if (options.throwOnLimitExceeded && typeof limit !== "undefined" && parts.length > limit) {
-        throw new RangeError("Parameter limit exceeded. Only " + limit + " parameter" + (limit === 1 ? "" : "s") + " allowed.");
-      }
-      var skipIndex = -1;
-      var i2;
-      var charset = options.charset;
-      if (options.charsetSentinel) {
-        for (i2 = 0; i2 < parts.length; ++i2) {
-          if (parts[i2].indexOf("utf8=") === 0) {
-            var sentinel = parts[i2].toLowerCase();
-            if (sentinel === charsetSentinel) {
-              charset = "utf-8";
-            } else if (sentinel === isoSentinel) {
-              charset = "iso-8859-1";
-            }
-            skipIndex = i2;
-            i2 = parts.length;
-          }
-        }
-      }
-      for (i2 = 0; i2 < parts.length; ++i2) {
-        if (i2 === skipIndex) {
-          continue;
-        }
-        var part = parts[i2];
-        var equalsPos = part.indexOf("=");
-        var bracketEqualsPos = part.indexOf("]=");
-        var pos = bracketEqualsPos === -1 || bracketEqualsPos + 1 === equalsPos || part.lastIndexOf("[", equalsPos) === -1 && !hasLiteralBracketEquals(i2) ? equalsPos : bracketEqualsPos + 1;
-        var keyEnd = pos === -1 ? part.length : pos;
-        var isEmptyBracketKey = keyEnd > 1 && part.slice(keyEnd - 2, keyEnd) === "[]";
-        var key;
-        var val;
-        if (pos === -1) {
-          key = options.decoder(part, defaults.decoder, charset, "key");
-          if (key === null) {
-            continue;
-          }
-          val = options.strictNullHandling ? null : "";
-        } else {
-          key = options.decoder(part.slice(0, pos), defaults.decoder, charset, "key");
-          if (key === null) {
-            continue;
-          }
-        }
-        if (typeof key === "string" && options.decodeDotInKeys) {
-          key = key.replace(/%2e/g, "%2E");
-        }
-        if (pos !== -1) {
-          val = utils.maybeMap(
-            parseArrayValue(
-              part.slice(pos + 1),
-              options,
-              isArray(obj[key]) && (options.duplicates === "combine" || isEmptyBracketKey) ? obj[key].length : 0
-            ),
-            function(encodedVal) {
-              return options.decoder(encodedVal, defaults.decoder, charset, "value");
-            }
-          );
-        }
-        if (val && options.interpretNumericEntities && charset === "iso-8859-1") {
-          val = utils.maybeMap(val, function(value) {
-            return value ? interpretNumericEntities(String(value)) : value;
-          });
-        }
-        if (isEmptyBracketKey) {
-          val = isArray(val) ? [val] : val;
-        }
-        if (options.comma && isArray(val) && val.length > options.arrayLimit) {
-          val = utils.combine([], val, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
-        }
-        var existing = has.call(obj, key);
-        if (existing && (options.duplicates === "combine" || isEmptyBracketKey)) {
-          obj[key] = combineDuplicate(obj[key], val, obj[key] === combined[key], options);
-          combined[key] = obj[key];
-        } else if (!existing || options.duplicates === "last") {
-          obj[key] = val;
-        }
-      }
-      return obj;
-    };
-    var stripWrappingBrackets = function stripWrappingBrackets2(key) {
-      return key.charAt(0) === "[" && key.charAt(key.length - 1) === "]" ? key.slice(1, -1) : key;
-    };
-    var parseObject = function(chain, val, options, valuesParsed) {
-      var currentArrayLength = 0;
-      if (chain.length > 0 && chain[chain.length - 1] === "[]") {
-        var parentKey = chain.slice(0, -1).join("");
-        currentArrayLength = Array.isArray(val) && val[parentKey] ? val[parentKey].length : 0;
-      }
-      var leaf = valuesParsed ? val : parseArrayValue(val, options, currentArrayLength);
-      if (leaf !== val && isArray(leaf) && leaf.length > options.arrayLimit) {
-        leaf = utils.combine([], leaf, options.arrayLimit, options.plainObjects, options.throwOnLimitExceeded);
-      }
-      for (var i2 = chain.length - 1; i2 >= 0; --i2) {
-        var obj;
-        var root = chain[i2];
-        if (root === "[]" && options.parseArrays) {
-          if (utils.isOverflow(leaf)) {
-            obj = leaf;
-          } else {
-            obj = options.allowEmptyArrays && (leaf === "" || options.strictNullHandling && leaf === null) ? [] : utils.isPrimitive(leaf) && options.arrayLimit >= 1 ? [leaf] : utils.combine(
-              [],
-              leaf,
-              options.arrayLimit,
-              options.plainObjects,
-              options.throwOnLimitExceeded
-            );
-          }
-        } else {
-          obj = options.plainObjects ? { __proto__: null } : {};
-          var cleanRoot = stripWrappingBrackets(root);
-          var decodedRoot = options.decodeDotInKeys ? cleanRoot.replace(/%2E/gi, ".") : cleanRoot;
-          var index = parseInt(decodedRoot, 10);
-          var isValidArrayIndex = !isNaN(index) && root !== decodedRoot && String(index) === decodedRoot && index >= 0 && options.parseArrays;
-          if (!options.parseArrays && decodedRoot === "") {
-            obj[0] = leaf;
-          } else if (isValidArrayIndex && index < options.arrayLimit) {
-            obj = [];
-            obj[index] = leaf;
-          } else if (isValidArrayIndex && options.throwOnLimitExceeded) {
-            throw new RangeError("Array limit exceeded. Only " + options.arrayLimit + " element" + (options.arrayLimit === 1 ? "" : "s") + " allowed in an array.");
-          } else if (isValidArrayIndex) {
-            obj[index] = leaf;
-            utils.markOverflow(obj, index);
-          } else if (decodedRoot !== "__proto__") {
-            obj[decodedRoot] = leaf;
-          }
-        }
-        leaf = obj;
-      }
-      return leaf;
-    };
     var splitKeyIntoSegments = function splitKeyIntoSegments2(originalKey, options) {
       var key = options.allowDots ? topLevelDotsToBrackets(originalKey) : originalKey;
       if (options.depth <= 0) {
-        if (!options.plainObjects && has.call(Object.prototype, stripWrappingBrackets(key))) {
+        if (!options.plainObjects && has.call(Object.prototype, key)) {
           if (!options.allowPrototypes) {
             return;
           }
@@ -17785,9 +17552,6 @@ var require_parse = __commonJS({
         segments[segments.length] = "[" + key.slice(open) + "]";
       }
       return segments;
-    };
-    var isFlatKey = function isFlatKey2(key, options) {
-      return key !== "" && key !== "__proto__" && key.indexOf("[") === -1 && (!options.allowDots || key.indexOf(".") === -1) && (!options.decodeDotInKeys || key.indexOf("%") === -1) && (options.plainObjects || options.allowPrototypes || !has.call(Object.prototype, key));
     };
     var parseKeys = function parseQueryStringKeys(givenKey, val, options, valuesParsed) {
       if (!givenKey) {
@@ -17855,18 +17619,13 @@ var require_parse = __commonJS({
       if (str === "" || str === null || typeof str === "undefined") {
         return options.plainObjects ? { __proto__: null } : {};
       }
-      var isString = typeof str === "string";
-      var tempObj = isString ? parseValues(str, options) : copyInput(str, options);
+      var tempObj = typeof str === "string" ? parseValues(str, options) : copyInput(str);
       var obj = options.plainObjects ? { __proto__: null } : {};
-      var merging = isString ? null : getSideChannel();
       var keys = Object.keys(tempObj);
       for (var i2 = 0; i2 < keys.length; ++i2) {
         var key = keys[i2];
-        if (isString && isFlatKey(key, options)) {
-          obj[key] = has.call(obj, key) ? utils.merge(obj[key], tempObj[key], options) : tempObj[key];
-        } else {
-          obj = utils.merge(obj, parseKeys(key, tempObj[key], options, isString), options, merging);
-        }
+        var newObj = parseKeys(key, tempObj[key], options, typeof str === "string");
+        obj = utils.merge(obj, newObj, options);
       }
       if (options.allowSparse === true) {
         return obj;
@@ -18172,9 +17931,9 @@ var require_merge_descriptors = __commonJS({
   }
 });
 
-// node_modules/finalhandler/node_modules/debug/node_modules/ms/index.js
+// node_modules/finalhandler/node_modules/ms/index.js
 var require_ms2 = __commonJS({
-  "node_modules/finalhandler/node_modules/debug/node_modules/ms/index.js"(exports2, module2) {
+  "node_modules/finalhandler/node_modules/ms/index.js"(exports2, module2) {
     var s2 = 1e3;
     var m2 = s2 * 60;
     var h2 = m2 * 60;
@@ -18892,9 +18651,9 @@ var require_finalhandler = __commonJS({
   }
 });
 
-// node_modules/express/node_modules/debug/node_modules/ms/index.js
+// node_modules/express/node_modules/ms/index.js
 var require_ms3 = __commonJS({
-  "node_modules/express/node_modules/debug/node_modules/ms/index.js"(exports2, module2) {
+  "node_modules/express/node_modules/ms/index.js"(exports2, module2) {
     var s2 = 1e3;
     var m2 = s2 * 60;
     var h2 = m2 * 60;
@@ -20997,16 +20756,16 @@ var require_fresh = __commonJS({
   }
 });
 
-// node_modules/mime/types.json
+// node_modules/send/node_modules/mime/types.json
 var require_types = __commonJS({
-  "node_modules/mime/types.json"(exports2, module2) {
+  "node_modules/send/node_modules/mime/types.json"(exports2, module2) {
     module2.exports = { "application/andrew-inset": ["ez"], "application/applixware": ["aw"], "application/atom+xml": ["atom"], "application/atomcat+xml": ["atomcat"], "application/atomsvc+xml": ["atomsvc"], "application/bdoc": ["bdoc"], "application/ccxml+xml": ["ccxml"], "application/cdmi-capability": ["cdmia"], "application/cdmi-container": ["cdmic"], "application/cdmi-domain": ["cdmid"], "application/cdmi-object": ["cdmio"], "application/cdmi-queue": ["cdmiq"], "application/cu-seeme": ["cu"], "application/dash+xml": ["mpd"], "application/davmount+xml": ["davmount"], "application/docbook+xml": ["dbk"], "application/dssc+der": ["dssc"], "application/dssc+xml": ["xdssc"], "application/ecmascript": ["ecma"], "application/emma+xml": ["emma"], "application/epub+zip": ["epub"], "application/exi": ["exi"], "application/font-tdpfr": ["pfr"], "application/font-woff": [], "application/font-woff2": [], "application/geo+json": ["geojson"], "application/gml+xml": ["gml"], "application/gpx+xml": ["gpx"], "application/gxf": ["gxf"], "application/gzip": ["gz"], "application/hyperstudio": ["stk"], "application/inkml+xml": ["ink", "inkml"], "application/ipfix": ["ipfix"], "application/java-archive": ["jar", "war", "ear"], "application/java-serialized-object": ["ser"], "application/java-vm": ["class"], "application/javascript": ["js", "mjs"], "application/json": ["json", "map"], "application/json5": ["json5"], "application/jsonml+json": ["jsonml"], "application/ld+json": ["jsonld"], "application/lost+xml": ["lostxml"], "application/mac-binhex40": ["hqx"], "application/mac-compactpro": ["cpt"], "application/mads+xml": ["mads"], "application/manifest+json": ["webmanifest"], "application/marc": ["mrc"], "application/marcxml+xml": ["mrcx"], "application/mathematica": ["ma", "nb", "mb"], "application/mathml+xml": ["mathml"], "application/mbox": ["mbox"], "application/mediaservercontrol+xml": ["mscml"], "application/metalink+xml": ["metalink"], "application/metalink4+xml": ["meta4"], "application/mets+xml": ["mets"], "application/mods+xml": ["mods"], "application/mp21": ["m21", "mp21"], "application/mp4": ["mp4s", "m4p"], "application/msword": ["doc", "dot"], "application/mxf": ["mxf"], "application/octet-stream": ["bin", "dms", "lrf", "mar", "so", "dist", "distz", "pkg", "bpk", "dump", "elc", "deploy", "exe", "dll", "deb", "dmg", "iso", "img", "msi", "msp", "msm", "buffer"], "application/oda": ["oda"], "application/oebps-package+xml": ["opf"], "application/ogg": ["ogx"], "application/omdoc+xml": ["omdoc"], "application/onenote": ["onetoc", "onetoc2", "onetmp", "onepkg"], "application/oxps": ["oxps"], "application/patch-ops-error+xml": ["xer"], "application/pdf": ["pdf"], "application/pgp-encrypted": ["pgp"], "application/pgp-signature": ["asc", "sig"], "application/pics-rules": ["prf"], "application/pkcs10": ["p10"], "application/pkcs7-mime": ["p7m", "p7c"], "application/pkcs7-signature": ["p7s"], "application/pkcs8": ["p8"], "application/pkix-attr-cert": ["ac"], "application/pkix-cert": ["cer"], "application/pkix-crl": ["crl"], "application/pkix-pkipath": ["pkipath"], "application/pkixcmp": ["pki"], "application/pls+xml": ["pls"], "application/postscript": ["ai", "eps", "ps"], "application/prs.cww": ["cww"], "application/pskc+xml": ["pskcxml"], "application/raml+yaml": ["raml"], "application/rdf+xml": ["rdf"], "application/reginfo+xml": ["rif"], "application/relax-ng-compact-syntax": ["rnc"], "application/resource-lists+xml": ["rl"], "application/resource-lists-diff+xml": ["rld"], "application/rls-services+xml": ["rs"], "application/rpki-ghostbusters": ["gbr"], "application/rpki-manifest": ["mft"], "application/rpki-roa": ["roa"], "application/rsd+xml": ["rsd"], "application/rss+xml": ["rss"], "application/rtf": ["rtf"], "application/sbml+xml": ["sbml"], "application/scvp-cv-request": ["scq"], "application/scvp-cv-response": ["scs"], "application/scvp-vp-request": ["spq"], "application/scvp-vp-response": ["spp"], "application/sdp": ["sdp"], "application/set-payment-initiation": ["setpay"], "application/set-registration-initiation": ["setreg"], "application/shf+xml": ["shf"], "application/smil+xml": ["smi", "smil"], "application/sparql-query": ["rq"], "application/sparql-results+xml": ["srx"], "application/srgs": ["gram"], "application/srgs+xml": ["grxml"], "application/sru+xml": ["sru"], "application/ssdl+xml": ["ssdl"], "application/ssml+xml": ["ssml"], "application/tei+xml": ["tei", "teicorpus"], "application/thraud+xml": ["tfi"], "application/timestamped-data": ["tsd"], "application/vnd.3gpp.pic-bw-large": ["plb"], "application/vnd.3gpp.pic-bw-small": ["psb"], "application/vnd.3gpp.pic-bw-var": ["pvb"], "application/vnd.3gpp2.tcap": ["tcap"], "application/vnd.3m.post-it-notes": ["pwn"], "application/vnd.accpac.simply.aso": ["aso"], "application/vnd.accpac.simply.imp": ["imp"], "application/vnd.acucobol": ["acu"], "application/vnd.acucorp": ["atc", "acutc"], "application/vnd.adobe.air-application-installer-package+zip": ["air"], "application/vnd.adobe.formscentral.fcdt": ["fcdt"], "application/vnd.adobe.fxp": ["fxp", "fxpl"], "application/vnd.adobe.xdp+xml": ["xdp"], "application/vnd.adobe.xfdf": ["xfdf"], "application/vnd.ahead.space": ["ahead"], "application/vnd.airzip.filesecure.azf": ["azf"], "application/vnd.airzip.filesecure.azs": ["azs"], "application/vnd.amazon.ebook": ["azw"], "application/vnd.americandynamics.acc": ["acc"], "application/vnd.amiga.ami": ["ami"], "application/vnd.android.package-archive": ["apk"], "application/vnd.anser-web-certificate-issue-initiation": ["cii"], "application/vnd.anser-web-funds-transfer-initiation": ["fti"], "application/vnd.antix.game-component": ["atx"], "application/vnd.apple.installer+xml": ["mpkg"], "application/vnd.apple.mpegurl": ["m3u8"], "application/vnd.apple.pkpass": ["pkpass"], "application/vnd.aristanetworks.swi": ["swi"], "application/vnd.astraea-software.iota": ["iota"], "application/vnd.audiograph": ["aep"], "application/vnd.blueice.multipass": ["mpm"], "application/vnd.bmi": ["bmi"], "application/vnd.businessobjects": ["rep"], "application/vnd.chemdraw+xml": ["cdxml"], "application/vnd.chipnuts.karaoke-mmd": ["mmd"], "application/vnd.cinderella": ["cdy"], "application/vnd.claymore": ["cla"], "application/vnd.cloanto.rp9": ["rp9"], "application/vnd.clonk.c4group": ["c4g", "c4d", "c4f", "c4p", "c4u"], "application/vnd.cluetrust.cartomobile-config": ["c11amc"], "application/vnd.cluetrust.cartomobile-config-pkg": ["c11amz"], "application/vnd.commonspace": ["csp"], "application/vnd.contact.cmsg": ["cdbcmsg"], "application/vnd.cosmocaller": ["cmc"], "application/vnd.crick.clicker": ["clkx"], "application/vnd.crick.clicker.keyboard": ["clkk"], "application/vnd.crick.clicker.palette": ["clkp"], "application/vnd.crick.clicker.template": ["clkt"], "application/vnd.crick.clicker.wordbank": ["clkw"], "application/vnd.criticaltools.wbs+xml": ["wbs"], "application/vnd.ctc-posml": ["pml"], "application/vnd.cups-ppd": ["ppd"], "application/vnd.curl.car": ["car"], "application/vnd.curl.pcurl": ["pcurl"], "application/vnd.dart": ["dart"], "application/vnd.data-vision.rdz": ["rdz"], "application/vnd.dece.data": ["uvf", "uvvf", "uvd", "uvvd"], "application/vnd.dece.ttml+xml": ["uvt", "uvvt"], "application/vnd.dece.unspecified": ["uvx", "uvvx"], "application/vnd.dece.zip": ["uvz", "uvvz"], "application/vnd.denovo.fcselayout-link": ["fe_launch"], "application/vnd.dna": ["dna"], "application/vnd.dolby.mlp": ["mlp"], "application/vnd.dpgraph": ["dpg"], "application/vnd.dreamfactory": ["dfac"], "application/vnd.ds-keypoint": ["kpxx"], "application/vnd.dvb.ait": ["ait"], "application/vnd.dvb.service": ["svc"], "application/vnd.dynageo": ["geo"], "application/vnd.ecowin.chart": ["mag"], "application/vnd.enliven": ["nml"], "application/vnd.epson.esf": ["esf"], "application/vnd.epson.msf": ["msf"], "application/vnd.epson.quickanime": ["qam"], "application/vnd.epson.salt": ["slt"], "application/vnd.epson.ssf": ["ssf"], "application/vnd.eszigno3+xml": ["es3", "et3"], "application/vnd.ezpix-album": ["ez2"], "application/vnd.ezpix-package": ["ez3"], "application/vnd.fdf": ["fdf"], "application/vnd.fdsn.mseed": ["mseed"], "application/vnd.fdsn.seed": ["seed", "dataless"], "application/vnd.flographit": ["gph"], "application/vnd.fluxtime.clip": ["ftc"], "application/vnd.framemaker": ["fm", "frame", "maker", "book"], "application/vnd.frogans.fnc": ["fnc"], "application/vnd.frogans.ltf": ["ltf"], "application/vnd.fsc.weblaunch": ["fsc"], "application/vnd.fujitsu.oasys": ["oas"], "application/vnd.fujitsu.oasys2": ["oa2"], "application/vnd.fujitsu.oasys3": ["oa3"], "application/vnd.fujitsu.oasysgp": ["fg5"], "application/vnd.fujitsu.oasysprs": ["bh2"], "application/vnd.fujixerox.ddd": ["ddd"], "application/vnd.fujixerox.docuworks": ["xdw"], "application/vnd.fujixerox.docuworks.binder": ["xbd"], "application/vnd.fuzzysheet": ["fzs"], "application/vnd.genomatix.tuxedo": ["txd"], "application/vnd.geogebra.file": ["ggb"], "application/vnd.geogebra.tool": ["ggt"], "application/vnd.geometry-explorer": ["gex", "gre"], "application/vnd.geonext": ["gxt"], "application/vnd.geoplan": ["g2w"], "application/vnd.geospace": ["g3w"], "application/vnd.gmx": ["gmx"], "application/vnd.google-apps.document": ["gdoc"], "application/vnd.google-apps.presentation": ["gslides"], "application/vnd.google-apps.spreadsheet": ["gsheet"], "application/vnd.google-earth.kml+xml": ["kml"], "application/vnd.google-earth.kmz": ["kmz"], "application/vnd.grafeq": ["gqf", "gqs"], "application/vnd.groove-account": ["gac"], "application/vnd.groove-help": ["ghf"], "application/vnd.groove-identity-message": ["gim"], "application/vnd.groove-injector": ["grv"], "application/vnd.groove-tool-message": ["gtm"], "application/vnd.groove-tool-template": ["tpl"], "application/vnd.groove-vcard": ["vcg"], "application/vnd.hal+xml": ["hal"], "application/vnd.handheld-entertainment+xml": ["zmm"], "application/vnd.hbci": ["hbci"], "application/vnd.hhe.lesson-player": ["les"], "application/vnd.hp-hpgl": ["hpgl"], "application/vnd.hp-hpid": ["hpid"], "application/vnd.hp-hps": ["hps"], "application/vnd.hp-jlyt": ["jlt"], "application/vnd.hp-pcl": ["pcl"], "application/vnd.hp-pclxl": ["pclxl"], "application/vnd.hydrostatix.sof-data": ["sfd-hdstx"], "application/vnd.ibm.minipay": ["mpy"], "application/vnd.ibm.modcap": ["afp", "listafp", "list3820"], "application/vnd.ibm.rights-management": ["irm"], "application/vnd.ibm.secure-container": ["sc"], "application/vnd.iccprofile": ["icc", "icm"], "application/vnd.igloader": ["igl"], "application/vnd.immervision-ivp": ["ivp"], "application/vnd.immervision-ivu": ["ivu"], "application/vnd.insors.igm": ["igm"], "application/vnd.intercon.formnet": ["xpw", "xpx"], "application/vnd.intergeo": ["i2g"], "application/vnd.intu.qbo": ["qbo"], "application/vnd.intu.qfx": ["qfx"], "application/vnd.ipunplugged.rcprofile": ["rcprofile"], "application/vnd.irepository.package+xml": ["irp"], "application/vnd.is-xpr": ["xpr"], "application/vnd.isac.fcs": ["fcs"], "application/vnd.jam": ["jam"], "application/vnd.jcp.javame.midlet-rms": ["rms"], "application/vnd.jisp": ["jisp"], "application/vnd.joost.joda-archive": ["joda"], "application/vnd.kahootz": ["ktz", "ktr"], "application/vnd.kde.karbon": ["karbon"], "application/vnd.kde.kchart": ["chrt"], "application/vnd.kde.kformula": ["kfo"], "application/vnd.kde.kivio": ["flw"], "application/vnd.kde.kontour": ["kon"], "application/vnd.kde.kpresenter": ["kpr", "kpt"], "application/vnd.kde.kspread": ["ksp"], "application/vnd.kde.kword": ["kwd", "kwt"], "application/vnd.kenameaapp": ["htke"], "application/vnd.kidspiration": ["kia"], "application/vnd.kinar": ["kne", "knp"], "application/vnd.koan": ["skp", "skd", "skt", "skm"], "application/vnd.kodak-descriptor": ["sse"], "application/vnd.las.las+xml": ["lasxml"], "application/vnd.llamagraphics.life-balance.desktop": ["lbd"], "application/vnd.llamagraphics.life-balance.exchange+xml": ["lbe"], "application/vnd.lotus-1-2-3": ["123"], "application/vnd.lotus-approach": ["apr"], "application/vnd.lotus-freelance": ["pre"], "application/vnd.lotus-notes": ["nsf"], "application/vnd.lotus-organizer": ["org"], "application/vnd.lotus-screencam": ["scm"], "application/vnd.lotus-wordpro": ["lwp"], "application/vnd.macports.portpkg": ["portpkg"], "application/vnd.mcd": ["mcd"], "application/vnd.medcalcdata": ["mc1"], "application/vnd.mediastation.cdkey": ["cdkey"], "application/vnd.mfer": ["mwf"], "application/vnd.mfmp": ["mfm"], "application/vnd.micrografx.flo": ["flo"], "application/vnd.micrografx.igx": ["igx"], "application/vnd.mif": ["mif"], "application/vnd.mobius.daf": ["daf"], "application/vnd.mobius.dis": ["dis"], "application/vnd.mobius.mbk": ["mbk"], "application/vnd.mobius.mqy": ["mqy"], "application/vnd.mobius.msl": ["msl"], "application/vnd.mobius.plc": ["plc"], "application/vnd.mobius.txf": ["txf"], "application/vnd.mophun.application": ["mpn"], "application/vnd.mophun.certificate": ["mpc"], "application/vnd.mozilla.xul+xml": ["xul"], "application/vnd.ms-artgalry": ["cil"], "application/vnd.ms-cab-compressed": ["cab"], "application/vnd.ms-excel": ["xls", "xlm", "xla", "xlc", "xlt", "xlw"], "application/vnd.ms-excel.addin.macroenabled.12": ["xlam"], "application/vnd.ms-excel.sheet.binary.macroenabled.12": ["xlsb"], "application/vnd.ms-excel.sheet.macroenabled.12": ["xlsm"], "application/vnd.ms-excel.template.macroenabled.12": ["xltm"], "application/vnd.ms-fontobject": ["eot"], "application/vnd.ms-htmlhelp": ["chm"], "application/vnd.ms-ims": ["ims"], "application/vnd.ms-lrm": ["lrm"], "application/vnd.ms-officetheme": ["thmx"], "application/vnd.ms-outlook": ["msg"], "application/vnd.ms-pki.seccat": ["cat"], "application/vnd.ms-pki.stl": ["stl"], "application/vnd.ms-powerpoint": ["ppt", "pps", "pot"], "application/vnd.ms-powerpoint.addin.macroenabled.12": ["ppam"], "application/vnd.ms-powerpoint.presentation.macroenabled.12": ["pptm"], "application/vnd.ms-powerpoint.slide.macroenabled.12": ["sldm"], "application/vnd.ms-powerpoint.slideshow.macroenabled.12": ["ppsm"], "application/vnd.ms-powerpoint.template.macroenabled.12": ["potm"], "application/vnd.ms-project": ["mpp", "mpt"], "application/vnd.ms-word.document.macroenabled.12": ["docm"], "application/vnd.ms-word.template.macroenabled.12": ["dotm"], "application/vnd.ms-works": ["wps", "wks", "wcm", "wdb"], "application/vnd.ms-wpl": ["wpl"], "application/vnd.ms-xpsdocument": ["xps"], "application/vnd.mseq": ["mseq"], "application/vnd.musician": ["mus"], "application/vnd.muvee.style": ["msty"], "application/vnd.mynfc": ["taglet"], "application/vnd.neurolanguage.nlu": ["nlu"], "application/vnd.nitf": ["ntf", "nitf"], "application/vnd.noblenet-directory": ["nnd"], "application/vnd.noblenet-sealer": ["nns"], "application/vnd.noblenet-web": ["nnw"], "application/vnd.nokia.n-gage.data": ["ngdat"], "application/vnd.nokia.n-gage.symbian.install": ["n-gage"], "application/vnd.nokia.radio-preset": ["rpst"], "application/vnd.nokia.radio-presets": ["rpss"], "application/vnd.novadigm.edm": ["edm"], "application/vnd.novadigm.edx": ["edx"], "application/vnd.novadigm.ext": ["ext"], "application/vnd.oasis.opendocument.chart": ["odc"], "application/vnd.oasis.opendocument.chart-template": ["otc"], "application/vnd.oasis.opendocument.database": ["odb"], "application/vnd.oasis.opendocument.formula": ["odf"], "application/vnd.oasis.opendocument.formula-template": ["odft"], "application/vnd.oasis.opendocument.graphics": ["odg"], "application/vnd.oasis.opendocument.graphics-template": ["otg"], "application/vnd.oasis.opendocument.image": ["odi"], "application/vnd.oasis.opendocument.image-template": ["oti"], "application/vnd.oasis.opendocument.presentation": ["odp"], "application/vnd.oasis.opendocument.presentation-template": ["otp"], "application/vnd.oasis.opendocument.spreadsheet": ["ods"], "application/vnd.oasis.opendocument.spreadsheet-template": ["ots"], "application/vnd.oasis.opendocument.text": ["odt"], "application/vnd.oasis.opendocument.text-master": ["odm"], "application/vnd.oasis.opendocument.text-template": ["ott"], "application/vnd.oasis.opendocument.text-web": ["oth"], "application/vnd.olpc-sugar": ["xo"], "application/vnd.oma.dd2+xml": ["dd2"], "application/vnd.openofficeorg.extension": ["oxt"], "application/vnd.openxmlformats-officedocument.presentationml.presentation": ["pptx"], "application/vnd.openxmlformats-officedocument.presentationml.slide": ["sldx"], "application/vnd.openxmlformats-officedocument.presentationml.slideshow": ["ppsx"], "application/vnd.openxmlformats-officedocument.presentationml.template": ["potx"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ["xlsx"], "application/vnd.openxmlformats-officedocument.spreadsheetml.template": ["xltx"], "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ["docx"], "application/vnd.openxmlformats-officedocument.wordprocessingml.template": ["dotx"], "application/vnd.osgeo.mapguide.package": ["mgp"], "application/vnd.osgi.dp": ["dp"], "application/vnd.osgi.subsystem": ["esa"], "application/vnd.palm": ["pdb", "pqa", "oprc"], "application/vnd.pawaafile": ["paw"], "application/vnd.pg.format": ["str"], "application/vnd.pg.osasli": ["ei6"], "application/vnd.picsel": ["efif"], "application/vnd.pmi.widget": ["wg"], "application/vnd.pocketlearn": ["plf"], "application/vnd.powerbuilder6": ["pbd"], "application/vnd.previewsystems.box": ["box"], "application/vnd.proteus.magazine": ["mgz"], "application/vnd.publishare-delta-tree": ["qps"], "application/vnd.pvi.ptid1": ["ptid"], "application/vnd.quark.quarkxpress": ["qxd", "qxt", "qwd", "qwt", "qxl", "qxb"], "application/vnd.realvnc.bed": ["bed"], "application/vnd.recordare.musicxml": ["mxl"], "application/vnd.recordare.musicxml+xml": ["musicxml"], "application/vnd.rig.cryptonote": ["cryptonote"], "application/vnd.rim.cod": ["cod"], "application/vnd.rn-realmedia": ["rm"], "application/vnd.rn-realmedia-vbr": ["rmvb"], "application/vnd.route66.link66+xml": ["link66"], "application/vnd.sailingtracker.track": ["st"], "application/vnd.seemail": ["see"], "application/vnd.sema": ["sema"], "application/vnd.semd": ["semd"], "application/vnd.semf": ["semf"], "application/vnd.shana.informed.formdata": ["ifm"], "application/vnd.shana.informed.formtemplate": ["itp"], "application/vnd.shana.informed.interchange": ["iif"], "application/vnd.shana.informed.package": ["ipk"], "application/vnd.simtech-mindmapper": ["twd", "twds"], "application/vnd.smaf": ["mmf"], "application/vnd.smart.teacher": ["teacher"], "application/vnd.solent.sdkm+xml": ["sdkm", "sdkd"], "application/vnd.spotfire.dxp": ["dxp"], "application/vnd.spotfire.sfs": ["sfs"], "application/vnd.stardivision.calc": ["sdc"], "application/vnd.stardivision.draw": ["sda"], "application/vnd.stardivision.impress": ["sdd"], "application/vnd.stardivision.math": ["smf"], "application/vnd.stardivision.writer": ["sdw", "vor"], "application/vnd.stardivision.writer-global": ["sgl"], "application/vnd.stepmania.package": ["smzip"], "application/vnd.stepmania.stepchart": ["sm"], "application/vnd.sun.wadl+xml": ["wadl"], "application/vnd.sun.xml.calc": ["sxc"], "application/vnd.sun.xml.calc.template": ["stc"], "application/vnd.sun.xml.draw": ["sxd"], "application/vnd.sun.xml.draw.template": ["std"], "application/vnd.sun.xml.impress": ["sxi"], "application/vnd.sun.xml.impress.template": ["sti"], "application/vnd.sun.xml.math": ["sxm"], "application/vnd.sun.xml.writer": ["sxw"], "application/vnd.sun.xml.writer.global": ["sxg"], "application/vnd.sun.xml.writer.template": ["stw"], "application/vnd.sus-calendar": ["sus", "susp"], "application/vnd.svd": ["svd"], "application/vnd.symbian.install": ["sis", "sisx"], "application/vnd.syncml+xml": ["xsm"], "application/vnd.syncml.dm+wbxml": ["bdm"], "application/vnd.syncml.dm+xml": ["xdm"], "application/vnd.tao.intent-module-archive": ["tao"], "application/vnd.tcpdump.pcap": ["pcap", "cap", "dmp"], "application/vnd.tmobile-livetv": ["tmo"], "application/vnd.trid.tpt": ["tpt"], "application/vnd.triscape.mxs": ["mxs"], "application/vnd.trueapp": ["tra"], "application/vnd.ufdl": ["ufd", "ufdl"], "application/vnd.uiq.theme": ["utz"], "application/vnd.umajin": ["umj"], "application/vnd.unity": ["unityweb"], "application/vnd.uoml+xml": ["uoml"], "application/vnd.vcx": ["vcx"], "application/vnd.visio": ["vsd", "vst", "vss", "vsw"], "application/vnd.visionary": ["vis"], "application/vnd.vsf": ["vsf"], "application/vnd.wap.wbxml": ["wbxml"], "application/vnd.wap.wmlc": ["wmlc"], "application/vnd.wap.wmlscriptc": ["wmlsc"], "application/vnd.webturbo": ["wtb"], "application/vnd.wolfram.player": ["nbp"], "application/vnd.wordperfect": ["wpd"], "application/vnd.wqd": ["wqd"], "application/vnd.wt.stf": ["stf"], "application/vnd.xara": ["xar"], "application/vnd.xfdl": ["xfdl"], "application/vnd.yamaha.hv-dic": ["hvd"], "application/vnd.yamaha.hv-script": ["hvs"], "application/vnd.yamaha.hv-voice": ["hvp"], "application/vnd.yamaha.openscoreformat": ["osf"], "application/vnd.yamaha.openscoreformat.osfpvg+xml": ["osfpvg"], "application/vnd.yamaha.smaf-audio": ["saf"], "application/vnd.yamaha.smaf-phrase": ["spf"], "application/vnd.yellowriver-custom-menu": ["cmp"], "application/vnd.zul": ["zir", "zirz"], "application/vnd.zzazz.deck+xml": ["zaz"], "application/voicexml+xml": ["vxml"], "application/wasm": ["wasm"], "application/widget": ["wgt"], "application/winhlp": ["hlp"], "application/wsdl+xml": ["wsdl"], "application/wspolicy+xml": ["wspolicy"], "application/x-7z-compressed": ["7z"], "application/x-abiword": ["abw"], "application/x-ace-compressed": ["ace"], "application/x-apple-diskimage": [], "application/x-arj": ["arj"], "application/x-authorware-bin": ["aab", "x32", "u32", "vox"], "application/x-authorware-map": ["aam"], "application/x-authorware-seg": ["aas"], "application/x-bcpio": ["bcpio"], "application/x-bdoc": [], "application/x-bittorrent": ["torrent"], "application/x-blorb": ["blb", "blorb"], "application/x-bzip": ["bz"], "application/x-bzip2": ["bz2", "boz"], "application/x-cbr": ["cbr", "cba", "cbt", "cbz", "cb7"], "application/x-cdlink": ["vcd"], "application/x-cfs-compressed": ["cfs"], "application/x-chat": ["chat"], "application/x-chess-pgn": ["pgn"], "application/x-chrome-extension": ["crx"], "application/x-cocoa": ["cco"], "application/x-conference": ["nsc"], "application/x-cpio": ["cpio"], "application/x-csh": ["csh"], "application/x-debian-package": ["udeb"], "application/x-dgc-compressed": ["dgc"], "application/x-director": ["dir", "dcr", "dxr", "cst", "cct", "cxt", "w3d", "fgd", "swa"], "application/x-doom": ["wad"], "application/x-dtbncx+xml": ["ncx"], "application/x-dtbook+xml": ["dtb"], "application/x-dtbresource+xml": ["res"], "application/x-dvi": ["dvi"], "application/x-envoy": ["evy"], "application/x-eva": ["eva"], "application/x-font-bdf": ["bdf"], "application/x-font-ghostscript": ["gsf"], "application/x-font-linux-psf": ["psf"], "application/x-font-pcf": ["pcf"], "application/x-font-snf": ["snf"], "application/x-font-type1": ["pfa", "pfb", "pfm", "afm"], "application/x-freearc": ["arc"], "application/x-futuresplash": ["spl"], "application/x-gca-compressed": ["gca"], "application/x-glulx": ["ulx"], "application/x-gnumeric": ["gnumeric"], "application/x-gramps-xml": ["gramps"], "application/x-gtar": ["gtar"], "application/x-hdf": ["hdf"], "application/x-httpd-php": ["php"], "application/x-install-instructions": ["install"], "application/x-iso9660-image": [], "application/x-java-archive-diff": ["jardiff"], "application/x-java-jnlp-file": ["jnlp"], "application/x-latex": ["latex"], "application/x-lua-bytecode": ["luac"], "application/x-lzh-compressed": ["lzh", "lha"], "application/x-makeself": ["run"], "application/x-mie": ["mie"], "application/x-mobipocket-ebook": ["prc", "mobi"], "application/x-ms-application": ["application"], "application/x-ms-shortcut": ["lnk"], "application/x-ms-wmd": ["wmd"], "application/x-ms-wmz": ["wmz"], "application/x-ms-xbap": ["xbap"], "application/x-msaccess": ["mdb"], "application/x-msbinder": ["obd"], "application/x-mscardfile": ["crd"], "application/x-msclip": ["clp"], "application/x-msdos-program": [], "application/x-msdownload": ["com", "bat"], "application/x-msmediaview": ["mvb", "m13", "m14"], "application/x-msmetafile": ["wmf", "emf", "emz"], "application/x-msmoney": ["mny"], "application/x-mspublisher": ["pub"], "application/x-msschedule": ["scd"], "application/x-msterminal": ["trm"], "application/x-mswrite": ["wri"], "application/x-netcdf": ["nc", "cdf"], "application/x-ns-proxy-autoconfig": ["pac"], "application/x-nzb": ["nzb"], "application/x-perl": ["pl", "pm"], "application/x-pilot": [], "application/x-pkcs12": ["p12", "pfx"], "application/x-pkcs7-certificates": ["p7b", "spc"], "application/x-pkcs7-certreqresp": ["p7r"], "application/x-rar-compressed": ["rar"], "application/x-redhat-package-manager": ["rpm"], "application/x-research-info-systems": ["ris"], "application/x-sea": ["sea"], "application/x-sh": ["sh"], "application/x-shar": ["shar"], "application/x-shockwave-flash": ["swf"], "application/x-silverlight-app": ["xap"], "application/x-sql": ["sql"], "application/x-stuffit": ["sit"], "application/x-stuffitx": ["sitx"], "application/x-subrip": ["srt"], "application/x-sv4cpio": ["sv4cpio"], "application/x-sv4crc": ["sv4crc"], "application/x-t3vm-image": ["t3"], "application/x-tads": ["gam"], "application/x-tar": ["tar"], "application/x-tcl": ["tcl", "tk"], "application/x-tex": ["tex"], "application/x-tex-tfm": ["tfm"], "application/x-texinfo": ["texinfo", "texi"], "application/x-tgif": ["obj"], "application/x-ustar": ["ustar"], "application/x-virtualbox-hdd": ["hdd"], "application/x-virtualbox-ova": ["ova"], "application/x-virtualbox-ovf": ["ovf"], "application/x-virtualbox-vbox": ["vbox"], "application/x-virtualbox-vbox-extpack": ["vbox-extpack"], "application/x-virtualbox-vdi": ["vdi"], "application/x-virtualbox-vhd": ["vhd"], "application/x-virtualbox-vmdk": ["vmdk"], "application/x-wais-source": ["src"], "application/x-web-app-manifest+json": ["webapp"], "application/x-x509-ca-cert": ["der", "crt", "pem"], "application/x-xfig": ["fig"], "application/x-xliff+xml": ["xlf"], "application/x-xpinstall": ["xpi"], "application/x-xz": ["xz"], "application/x-zmachine": ["z1", "z2", "z3", "z4", "z5", "z6", "z7", "z8"], "application/xaml+xml": ["xaml"], "application/xcap-diff+xml": ["xdf"], "application/xenc+xml": ["xenc"], "application/xhtml+xml": ["xhtml", "xht"], "application/xml": ["xml", "xsl", "xsd", "rng"], "application/xml-dtd": ["dtd"], "application/xop+xml": ["xop"], "application/xproc+xml": ["xpl"], "application/xslt+xml": ["xslt"], "application/xspf+xml": ["xspf"], "application/xv+xml": ["mxml", "xhvml", "xvml", "xvm"], "application/yang": ["yang"], "application/yin+xml": ["yin"], "application/zip": ["zip"], "audio/3gpp": [], "audio/adpcm": ["adp"], "audio/basic": ["au", "snd"], "audio/midi": ["mid", "midi", "kar", "rmi"], "audio/mp3": [], "audio/mp4": ["m4a", "mp4a"], "audio/mpeg": ["mpga", "mp2", "mp2a", "mp3", "m2a", "m3a"], "audio/ogg": ["oga", "ogg", "spx"], "audio/s3m": ["s3m"], "audio/silk": ["sil"], "audio/vnd.dece.audio": ["uva", "uvva"], "audio/vnd.digital-winds": ["eol"], "audio/vnd.dra": ["dra"], "audio/vnd.dts": ["dts"], "audio/vnd.dts.hd": ["dtshd"], "audio/vnd.lucent.voice": ["lvp"], "audio/vnd.ms-playready.media.pya": ["pya"], "audio/vnd.nuera.ecelp4800": ["ecelp4800"], "audio/vnd.nuera.ecelp7470": ["ecelp7470"], "audio/vnd.nuera.ecelp9600": ["ecelp9600"], "audio/vnd.rip": ["rip"], "audio/wav": ["wav"], "audio/wave": [], "audio/webm": ["weba"], "audio/x-aac": ["aac"], "audio/x-aiff": ["aif", "aiff", "aifc"], "audio/x-caf": ["caf"], "audio/x-flac": ["flac"], "audio/x-m4a": [], "audio/x-matroska": ["mka"], "audio/x-mpegurl": ["m3u"], "audio/x-ms-wax": ["wax"], "audio/x-ms-wma": ["wma"], "audio/x-pn-realaudio": ["ram", "ra"], "audio/x-pn-realaudio-plugin": ["rmp"], "audio/x-realaudio": [], "audio/x-wav": [], "audio/xm": ["xm"], "chemical/x-cdx": ["cdx"], "chemical/x-cif": ["cif"], "chemical/x-cmdf": ["cmdf"], "chemical/x-cml": ["cml"], "chemical/x-csml": ["csml"], "chemical/x-xyz": ["xyz"], "font/collection": ["ttc"], "font/otf": ["otf"], "font/ttf": ["ttf"], "font/woff": ["woff"], "font/woff2": ["woff2"], "image/apng": ["apng"], "image/bmp": ["bmp"], "image/cgm": ["cgm"], "image/g3fax": ["g3"], "image/gif": ["gif"], "image/ief": ["ief"], "image/jp2": ["jp2", "jpg2"], "image/jpeg": ["jpeg", "jpg", "jpe"], "image/jpm": ["jpm"], "image/jpx": ["jpx", "jpf"], "image/ktx": ["ktx"], "image/png": ["png"], "image/prs.btif": ["btif"], "image/sgi": ["sgi"], "image/svg+xml": ["svg", "svgz"], "image/tiff": ["tiff", "tif"], "image/vnd.adobe.photoshop": ["psd"], "image/vnd.dece.graphic": ["uvi", "uvvi", "uvg", "uvvg"], "image/vnd.djvu": ["djvu", "djv"], "image/vnd.dvb.subtitle": [], "image/vnd.dwg": ["dwg"], "image/vnd.dxf": ["dxf"], "image/vnd.fastbidsheet": ["fbs"], "image/vnd.fpx": ["fpx"], "image/vnd.fst": ["fst"], "image/vnd.fujixerox.edmics-mmr": ["mmr"], "image/vnd.fujixerox.edmics-rlc": ["rlc"], "image/vnd.ms-modi": ["mdi"], "image/vnd.ms-photo": ["wdp"], "image/vnd.net-fpx": ["npx"], "image/vnd.wap.wbmp": ["wbmp"], "image/vnd.xiff": ["xif"], "image/webp": ["webp"], "image/x-3ds": ["3ds"], "image/x-cmu-raster": ["ras"], "image/x-cmx": ["cmx"], "image/x-freehand": ["fh", "fhc", "fh4", "fh5", "fh7"], "image/x-icon": ["ico"], "image/x-jng": ["jng"], "image/x-mrsid-image": ["sid"], "image/x-ms-bmp": [], "image/x-pcx": ["pcx"], "image/x-pict": ["pic", "pct"], "image/x-portable-anymap": ["pnm"], "image/x-portable-bitmap": ["pbm"], "image/x-portable-graymap": ["pgm"], "image/x-portable-pixmap": ["ppm"], "image/x-rgb": ["rgb"], "image/x-tga": ["tga"], "image/x-xbitmap": ["xbm"], "image/x-xpixmap": ["xpm"], "image/x-xwindowdump": ["xwd"], "message/rfc822": ["eml", "mime"], "model/gltf+json": ["gltf"], "model/gltf-binary": ["glb"], "model/iges": ["igs", "iges"], "model/mesh": ["msh", "mesh", "silo"], "model/vnd.collada+xml": ["dae"], "model/vnd.dwf": ["dwf"], "model/vnd.gdl": ["gdl"], "model/vnd.gtw": ["gtw"], "model/vnd.mts": ["mts"], "model/vnd.vtu": ["vtu"], "model/vrml": ["wrl", "vrml"], "model/x3d+binary": ["x3db", "x3dbz"], "model/x3d+vrml": ["x3dv", "x3dvz"], "model/x3d+xml": ["x3d", "x3dz"], "text/cache-manifest": ["appcache", "manifest"], "text/calendar": ["ics", "ifb"], "text/coffeescript": ["coffee", "litcoffee"], "text/css": ["css"], "text/csv": ["csv"], "text/hjson": ["hjson"], "text/html": ["html", "htm", "shtml"], "text/jade": ["jade"], "text/jsx": ["jsx"], "text/less": ["less"], "text/markdown": ["markdown", "md"], "text/mathml": ["mml"], "text/n3": ["n3"], "text/plain": ["txt", "text", "conf", "def", "list", "log", "in", "ini"], "text/prs.lines.tag": ["dsc"], "text/richtext": ["rtx"], "text/rtf": [], "text/sgml": ["sgml", "sgm"], "text/slim": ["slim", "slm"], "text/stylus": ["stylus", "styl"], "text/tab-separated-values": ["tsv"], "text/troff": ["t", "tr", "roff", "man", "me", "ms"], "text/turtle": ["ttl"], "text/uri-list": ["uri", "uris", "urls"], "text/vcard": ["vcard"], "text/vnd.curl": ["curl"], "text/vnd.curl.dcurl": ["dcurl"], "text/vnd.curl.mcurl": ["mcurl"], "text/vnd.curl.scurl": ["scurl"], "text/vnd.dvb.subtitle": ["sub"], "text/vnd.fly": ["fly"], "text/vnd.fmi.flexstor": ["flx"], "text/vnd.graphviz": ["gv"], "text/vnd.in3d.3dml": ["3dml"], "text/vnd.in3d.spot": ["spot"], "text/vnd.sun.j2me.app-descriptor": ["jad"], "text/vnd.wap.wml": ["wml"], "text/vnd.wap.wmlscript": ["wmls"], "text/vtt": ["vtt"], "text/x-asm": ["s", "asm"], "text/x-c": ["c", "cc", "cxx", "cpp", "h", "hh", "dic"], "text/x-component": ["htc"], "text/x-fortran": ["f", "for", "f77", "f90"], "text/x-handlebars-template": ["hbs"], "text/x-java-source": ["java"], "text/x-lua": ["lua"], "text/x-markdown": ["mkd"], "text/x-nfo": ["nfo"], "text/x-opml": ["opml"], "text/x-org": [], "text/x-pascal": ["p", "pas"], "text/x-processing": ["pde"], "text/x-sass": ["sass"], "text/x-scss": ["scss"], "text/x-setext": ["etx"], "text/x-sfv": ["sfv"], "text/x-suse-ymp": ["ymp"], "text/x-uuencode": ["uu"], "text/x-vcalendar": ["vcs"], "text/x-vcard": ["vcf"], "text/xml": [], "text/yaml": ["yaml", "yml"], "video/3gpp": ["3gp", "3gpp"], "video/3gpp2": ["3g2"], "video/h261": ["h261"], "video/h263": ["h263"], "video/h264": ["h264"], "video/jpeg": ["jpgv"], "video/jpm": ["jpgm"], "video/mj2": ["mj2", "mjp2"], "video/mp2t": ["ts"], "video/mp4": ["mp4", "mp4v", "mpg4"], "video/mpeg": ["mpeg", "mpg", "mpe", "m1v", "m2v"], "video/ogg": ["ogv"], "video/quicktime": ["qt", "mov"], "video/vnd.dece.hd": ["uvh", "uvvh"], "video/vnd.dece.mobile": ["uvm", "uvvm"], "video/vnd.dece.pd": ["uvp", "uvvp"], "video/vnd.dece.sd": ["uvs", "uvvs"], "video/vnd.dece.video": ["uvv", "uvvv"], "video/vnd.dvb.file": ["dvb"], "video/vnd.fvt": ["fvt"], "video/vnd.mpegurl": ["mxu", "m4u"], "video/vnd.ms-playready.media.pyv": ["pyv"], "video/vnd.uvvu.mp4": ["uvu", "uvvu"], "video/vnd.vivo": ["viv"], "video/webm": ["webm"], "video/x-f4v": ["f4v"], "video/x-fli": ["fli"], "video/x-flv": ["flv"], "video/x-m4v": ["m4v"], "video/x-matroska": ["mkv", "mk3d", "mks"], "video/x-mng": ["mng"], "video/x-ms-asf": ["asf", "asx"], "video/x-ms-vob": ["vob"], "video/x-ms-wm": ["wm"], "video/x-ms-wmv": ["wmv"], "video/x-ms-wmx": ["wmx"], "video/x-ms-wvx": ["wvx"], "video/x-msvideo": ["avi"], "video/x-sgi-movie": ["movie"], "video/x-smv": ["smv"], "x-conference/x-cooltalk": ["ice"] };
   }
 });
 
-// node_modules/mime/mime.js
+// node_modules/send/node_modules/mime/mime.js
 var require_mime = __commonJS({
-  "node_modules/mime/mime.js"(exports2, module2) {
+  "node_modules/send/node_modules/mime/mime.js"(exports2, module2) {
     var path2 = require("path");
     var fs3 = require("fs");
     function Mime() {
@@ -28882,9 +28641,9 @@ var require_extend = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/package.json
+// node_modules/gaxios/package.json
 var require_package = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/package.json"(exports2, module2) {
+  "node_modules/gaxios/package.json"(exports2, module2) {
     module2.exports = {
       name: "gaxios",
       version: "8.4.0",
@@ -29000,18 +28759,18 @@ var require_package = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/util.cjs
+// node_modules/gaxios/build/cjs/src/util.cjs
 var require_util = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/util.cjs"(exports2, module2) {
+  "node_modules/gaxios/build/cjs/src/util.cjs"(exports2, module2) {
     "use strict";
     var pkg = require_package();
     module2.exports = { pkg };
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/common.js
+// node_modules/gaxios/build/cjs/src/common.js
 var require_common = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/common.js"(exports2) {
+  "node_modules/gaxios/build/cjs/src/common.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -29251,9 +29010,9 @@ var require_common = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/retry.js
+// node_modules/gaxios/build/cjs/src/retry.js
 var require_retry = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/retry.js"(exports2) {
+  "node_modules/gaxios/build/cjs/src/retry.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.getRetryConfig = getRetryConfig;
@@ -29357,9 +29116,9 @@ var require_retry = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/interceptor.js
+// node_modules/gaxios/build/cjs/src/interceptor.js
 var require_interceptor = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/interceptor.js"(exports2) {
+  "node_modules/gaxios/build/cjs/src/interceptor.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GaxiosInterceptorManager = void 0;
@@ -35083,10 +34842,10 @@ var init_esm_min = __esm({
   }
 });
 
-// node_modules/node-fetch/src/errors/base.js
+// node_modules/gaxios/node_modules/node-fetch/src/errors/base.js
 var FetchBaseError;
 var init_base = __esm({
-  "node_modules/node-fetch/src/errors/base.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/errors/base.js"() {
     FetchBaseError = class extends Error {
       constructor(message2, type) {
         super(message2);
@@ -35103,10 +34862,10 @@ var init_base = __esm({
   }
 });
 
-// node_modules/node-fetch/src/errors/fetch-error.js
+// node_modules/gaxios/node_modules/node-fetch/src/errors/fetch-error.js
 var FetchError;
 var init_fetch_error = __esm({
-  "node_modules/node-fetch/src/errors/fetch-error.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/errors/fetch-error.js"() {
     init_base();
     FetchError = class extends FetchBaseError {
       /**
@@ -35125,10 +34884,10 @@ var init_fetch_error = __esm({
   }
 });
 
-// node_modules/node-fetch/src/utils/is.js
+// node_modules/gaxios/node_modules/node-fetch/src/utils/is.js
 var NAME, isURLSearchParameters, isBlob, isAbortSignal, isDomainOrSubdomain, isSameProtocol;
 var init_is = __esm({
-  "node_modules/node-fetch/src/utils/is.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/utils/is.js"() {
     NAME = Symbol.toStringTag;
     isURLSearchParameters = (object2) => {
       return typeof object2 === "object" && typeof object2.append === "function" && typeof object2.delete === "function" && typeof object2.get === "function" && typeof object2.getAll === "function" && typeof object2.has === "function" && typeof object2.set === "function" && typeof object2.sort === "function" && object2[NAME] === "URLSearchParams";
@@ -35231,7 +34990,7 @@ var init_from = __esm({
   }
 });
 
-// node_modules/node-fetch/src/utils/multipart-parser.js
+// node_modules/gaxios/node_modules/node-fetch/src/utils/multipart-parser.js
 var multipart_parser_exports = {};
 __export(multipart_parser_exports, {
   toFormData: () => toFormData
@@ -35325,7 +35084,7 @@ async function toFormData(Body2, ct) {
 }
 var s, S2, f3, F, LF, CR, SPACE, HYPHEN2, COLON, A, Z, lower, noop, MultipartParser;
 var init_multipart_parser = __esm({
-  "node_modules/node-fetch/src/utils/multipart-parser.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/utils/multipart-parser.js"() {
     init_from();
     init_esm_min();
     s = 0;
@@ -35593,7 +35352,7 @@ var init_multipart_parser = __esm({
   }
 });
 
-// node_modules/node-fetch/src/body.js
+// node_modules/gaxios/node_modules/node-fetch/src/body.js
 async function consumeBody(data4) {
   if (data4[INTERNALS].disturbed) {
     throw new TypeError(`body used already for: ${data4.url}`);
@@ -35640,7 +35399,7 @@ async function consumeBody(data4) {
 }
 var import_node_stream, import_node_util, import_node_buffer, pipeline, INTERNALS, Body, clone, getNonSpecFormDataBoundary, extractContentType, getTotalBytes, writeToStream;
 var init_body = __esm({
-  "node_modules/node-fetch/src/body.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/body.js"() {
     import_node_stream = __toESM(require("node:stream"), 1);
     import_node_util = require("node:util");
     import_node_buffer = require("node:buffer");
@@ -35851,7 +35610,7 @@ var init_body = __esm({
   }
 });
 
-// node_modules/node-fetch/src/headers.js
+// node_modules/gaxios/node_modules/node-fetch/src/headers.js
 function fromRawHeaders(headers = []) {
   return new Headers2(
     headers.reduce((result, value, index, array) => {
@@ -35872,7 +35631,7 @@ function fromRawHeaders(headers = []) {
 }
 var import_node_util2, import_node_http, validateHeaderName, validateHeaderValue, Headers2;
 var init_headers = __esm({
-  "node_modules/node-fetch/src/headers.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/headers.js"() {
     import_node_util2 = require("node:util");
     import_node_http = __toESM(require("node:http"), 1);
     validateHeaderName = typeof import_node_http.default.validateHeaderName === "function" ? import_node_http.default.validateHeaderName : (name) => {
@@ -36042,10 +35801,10 @@ var init_headers = __esm({
   }
 });
 
-// node_modules/node-fetch/src/utils/is-redirect.js
+// node_modules/gaxios/node_modules/node-fetch/src/utils/is-redirect.js
 var redirectStatus, isRedirect;
 var init_is_redirect = __esm({
-  "node_modules/node-fetch/src/utils/is-redirect.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/utils/is-redirect.js"() {
     redirectStatus = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
     isRedirect = (code) => {
       return redirectStatus.has(code);
@@ -36053,10 +35812,10 @@ var init_is_redirect = __esm({
   }
 });
 
-// node_modules/node-fetch/src/response.js
+// node_modules/gaxios/node_modules/node-fetch/src/response.js
 var INTERNALS2, Response;
 var init_response = __esm({
-  "node_modules/node-fetch/src/response.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/response.js"() {
     init_headers();
     init_body();
     init_is_redirect();
@@ -36179,10 +35938,10 @@ var init_response = __esm({
   }
 });
 
-// node_modules/node-fetch/src/utils/get-search.js
+// node_modules/gaxios/node_modules/node-fetch/src/utils/get-search.js
 var getSearch;
 var init_get_search = __esm({
-  "node_modules/node-fetch/src/utils/get-search.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/utils/get-search.js"() {
     getSearch = (parsedURL) => {
       if (parsedURL.search) {
         return parsedURL.search;
@@ -36194,7 +35953,7 @@ var init_get_search = __esm({
   }
 });
 
-// node_modules/node-fetch/src/utils/referrer.js
+// node_modules/gaxios/node_modules/node-fetch/src/utils/referrer.js
 function stripURLForUseAsAReferrer(url, originOnly = false) {
   if (url == null) {
     return "no-referrer";
@@ -36322,7 +36081,7 @@ function parseReferrerPolicyFromHeader(headers) {
 }
 var import_node_net, ReferrerPolicy, DEFAULT_REFERRER_POLICY;
 var init_referrer = __esm({
-  "node_modules/node-fetch/src/utils/referrer.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/utils/referrer.js"() {
     import_node_net = require("node:net");
     ReferrerPolicy = /* @__PURE__ */ new Set([
       "",
@@ -36339,10 +36098,10 @@ var init_referrer = __esm({
   }
 });
 
-// node_modules/node-fetch/src/request.js
+// node_modules/gaxios/node_modules/node-fetch/src/request.js
 var import_node_url, import_node_util3, INTERNALS3, isRequest, doBadDataWarn, Request, getNodeRequestOptions;
 var init_request = __esm({
-  "node_modules/node-fetch/src/request.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/request.js"() {
     import_node_url = require("node:url");
     import_node_util3 = require("node:util");
     init_headers();
@@ -36544,10 +36303,10 @@ var init_request = __esm({
   }
 });
 
-// node_modules/node-fetch/src/errors/abort-error.js
+// node_modules/gaxios/node_modules/node-fetch/src/errors/abort-error.js
 var AbortError;
 var init_abort_error = __esm({
-  "node_modules/node-fetch/src/errors/abort-error.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/errors/abort-error.js"() {
     init_base();
     AbortError = class extends FetchBaseError {
       constructor(message2, type = "aborted") {
@@ -36557,7 +36316,7 @@ var init_abort_error = __esm({
   }
 });
 
-// node_modules/node-fetch/src/index.js
+// node_modules/gaxios/node_modules/node-fetch/src/index.js
 var src_exports = {};
 __export(src_exports, {
   AbortError: () => AbortError,
@@ -36838,7 +36597,7 @@ function fixResponseChunkedTransferBadEnding(request, errorCallback) {
 }
 var import_node_http2, import_node_https, import_node_zlib, import_node_stream2, import_node_buffer2, supportedSchemas;
 var init_src = __esm({
-  "node_modules/node-fetch/src/index.js"() {
+  "node_modules/gaxios/node_modules/node-fetch/src/index.js"() {
     import_node_http2 = __toESM(require("node:http"), 1);
     import_node_https = __toESM(require("node:https"), 1);
     import_node_zlib = __toESM(require("node:zlib"), 1);
@@ -36860,9 +36619,9 @@ var init_src = __esm({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/gaxios.js
+// node_modules/gaxios/build/cjs/src/gaxios.js
 var require_gaxios = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/gaxios.js"(exports2) {
+  "node_modules/gaxios/build/cjs/src/gaxios.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -37471,9 +37230,9 @@ Content-Type: ${partContentType}\r
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/index.js
+// node_modules/gaxios/build/cjs/src/index.js
 var require_src6 = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gaxios/build/cjs/src/index.js"(exports2) {
+  "node_modules/gaxios/build/cjs/src/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -39270,9 +39029,9 @@ var require_json_bigint = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/gcp-residency.js
+// node_modules/gcp-metadata/build/src/gcp-residency.js
 var require_gcp_residency = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/gcp-residency.js"(exports2) {
+  "node_modules/gcp-metadata/build/src/gcp-residency.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GCE_LINUX_BIOS_PATHS = void 0;
@@ -39330,9 +39089,9 @@ var require_gcp_residency = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/colours.js
+// node_modules/google-logging-utils/build/src/colours.js
 var require_colours = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/colours.js"(exports2) {
+  "node_modules/google-logging-utils/build/src/colours.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.Colours = void 0;
@@ -39391,9 +39150,9 @@ var require_colours = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/types.js
+// node_modules/google-logging-utils/build/src/types.js
 var require_types2 = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/types.js"(exports2) {
+  "node_modules/google-logging-utils/build/src/types.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.LogSeverity = void 0;
@@ -39408,9 +39167,9 @@ var require_types2 = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/logging-utils.js
+// node_modules/google-logging-utils/build/src/logging-utils.js
 var require_logging_utils = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/logging-utils.js"(exports2) {
+  "node_modules/google-logging-utils/build/src/logging-utils.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -39801,9 +39560,9 @@ var require_logging_utils = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/index.js
+// node_modules/google-logging-utils/build/src/index.js
 var require_src7 = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/google-logging-utils/build/src/index.js"(exports2) {
+  "node_modules/google-logging-utils/build/src/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -39831,9 +39590,9 @@ var require_src7 = __commonJS({
   }
 });
 
-// node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/index.js
+// node_modules/gcp-metadata/build/src/index.js
 var require_src8 = __commonJS({
-  "node_modules/firebase-admin/node_modules/google-auth-library/node_modules/gcp-metadata/build/src/index.js"(exports2) {
+  "node_modules/gcp-metadata/build/src/index.js"(exports2) {
     "use strict";
     var __createBinding = exports2 && exports2.__createBinding || (Object.create ? (function(o, m2, k, k2) {
       if (k2 === void 0) k2 = k;
@@ -56595,9 +56354,9 @@ var require_timespan = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/internal/constants.js
+// node_modules/semver/internal/constants.js
 var require_constants2 = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/internal/constants.js"(exports2, module2) {
+  "node_modules/semver/internal/constants.js"(exports2, module2) {
     "use strict";
     var SEMVER_SPEC_VERSION = "2.0.0";
     var MAX_LENGTH = 256;
@@ -56655,9 +56414,9 @@ var require_constants2 = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/internal/debug.js
+// node_modules/semver/internal/debug.js
 var require_debug5 = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/internal/debug.js"(exports2, module2) {
+  "node_modules/semver/internal/debug.js"(exports2, module2) {
     "use strict";
     var debug = typeof process === "object" && process.env && process.env.NODE_DEBUG && /\bsemver\b/i.test(process.env.NODE_DEBUG) ? (...args) => console.error("SEMVER", ...args) : () => {
     };
@@ -56665,9 +56424,9 @@ var require_debug5 = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/internal/re.js
+// node_modules/semver/internal/re.js
 var require_re = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/internal/re.js"(exports2, module2) {
+  "node_modules/semver/internal/re.js"(exports2, module2) {
     "use strict";
     var {
       MAX_SAFE_COMPONENT_LENGTH,
@@ -56753,9 +56512,9 @@ var require_re = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/internal/parse-options.js
+// node_modules/semver/internal/parse-options.js
 var require_parse_options = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/internal/parse-options.js"(exports2, module2) {
+  "node_modules/semver/internal/parse-options.js"(exports2, module2) {
     "use strict";
     var looseOption = Object.freeze({ loose: true });
     var emptyOpts = Object.freeze({});
@@ -56772,9 +56531,9 @@ var require_parse_options = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/internal/identifiers.js
+// node_modules/semver/internal/identifiers.js
 var require_identifiers = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/internal/identifiers.js"(exports2, module2) {
+  "node_modules/semver/internal/identifiers.js"(exports2, module2) {
     "use strict";
     var numeric = /^[0-9]+$/;
     var compareIdentifiers = (a, b2) => {
@@ -56797,9 +56556,9 @@ var require_identifiers = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/classes/semver.js
+// node_modules/semver/classes/semver.js
 var require_semver = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/classes/semver.js"(exports2, module2) {
+  "node_modules/semver/classes/semver.js"(exports2, module2) {
     "use strict";
     var debug = require_debug5();
     var { MAX_LENGTH, MAX_SAFE_INTEGER } = require_constants2();
@@ -57089,9 +56848,9 @@ var require_semver = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/parse.js
+// node_modules/semver/functions/parse.js
 var require_parse3 = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/parse.js"(exports2, module2) {
+  "node_modules/semver/functions/parse.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var parse = (version2, options, throwErrors = false) => {
@@ -57111,9 +56870,9 @@ var require_parse3 = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/valid.js
+// node_modules/semver/functions/valid.js
 var require_valid = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/valid.js"(exports2, module2) {
+  "node_modules/semver/functions/valid.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var valid = (version2, options) => {
@@ -57124,9 +56883,9 @@ var require_valid = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/clean.js
+// node_modules/semver/functions/clean.js
 var require_clean = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/clean.js"(exports2, module2) {
+  "node_modules/semver/functions/clean.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var clean = (version2, options) => {
@@ -57137,9 +56896,9 @@ var require_clean = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/inc.js
+// node_modules/semver/functions/inc.js
 var require_inc = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/inc.js"(exports2, module2) {
+  "node_modules/semver/functions/inc.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var inc = (version2, release, options, identifier, identifierBase) => {
@@ -57161,9 +56920,9 @@ var require_inc = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/diff.js
+// node_modules/semver/functions/diff.js
 var require_diff = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/diff.js"(exports2, module2) {
+  "node_modules/semver/functions/diff.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var diff = (version1, version2) => {
@@ -57205,9 +56964,9 @@ var require_diff = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/major.js
+// node_modules/semver/functions/major.js
 var require_major = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/major.js"(exports2, module2) {
+  "node_modules/semver/functions/major.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var major = (a, loose) => new SemVer(a, loose).major;
@@ -57215,9 +56974,9 @@ var require_major = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/minor.js
+// node_modules/semver/functions/minor.js
 var require_minor = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/minor.js"(exports2, module2) {
+  "node_modules/semver/functions/minor.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var minor = (a, loose) => new SemVer(a, loose).minor;
@@ -57225,9 +56984,9 @@ var require_minor = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/patch.js
+// node_modules/semver/functions/patch.js
 var require_patch = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/patch.js"(exports2, module2) {
+  "node_modules/semver/functions/patch.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var patch = (a, loose) => new SemVer(a, loose).patch;
@@ -57235,9 +56994,9 @@ var require_patch = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/prerelease.js
+// node_modules/semver/functions/prerelease.js
 var require_prerelease = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/prerelease.js"(exports2, module2) {
+  "node_modules/semver/functions/prerelease.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var prerelease = (version2, options) => {
@@ -57248,9 +57007,9 @@ var require_prerelease = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/compare.js
+// node_modules/semver/functions/compare.js
 var require_compare = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/compare.js"(exports2, module2) {
+  "node_modules/semver/functions/compare.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var compare = (a, b2, loose) => new SemVer(a, loose).compare(new SemVer(b2, loose));
@@ -57258,9 +57017,9 @@ var require_compare = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/rcompare.js
+// node_modules/semver/functions/rcompare.js
 var require_rcompare = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/rcompare.js"(exports2, module2) {
+  "node_modules/semver/functions/rcompare.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var rcompare = (a, b2, loose) => compare(b2, a, loose);
@@ -57268,9 +57027,9 @@ var require_rcompare = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/compare-loose.js
+// node_modules/semver/functions/compare-loose.js
 var require_compare_loose = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/compare-loose.js"(exports2, module2) {
+  "node_modules/semver/functions/compare-loose.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var compareLoose = (a, b2) => compare(a, b2, true);
@@ -57278,9 +57037,9 @@ var require_compare_loose = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/compare-build.js
+// node_modules/semver/functions/compare-build.js
 var require_compare_build = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/compare-build.js"(exports2, module2) {
+  "node_modules/semver/functions/compare-build.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var compareBuild = (a, b2, loose) => {
@@ -57292,9 +57051,9 @@ var require_compare_build = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/sort.js
+// node_modules/semver/functions/sort.js
 var require_sort = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/sort.js"(exports2, module2) {
+  "node_modules/semver/functions/sort.js"(exports2, module2) {
     "use strict";
     var compareBuild = require_compare_build();
     var sort = (list, loose) => list.sort((a, b2) => compareBuild(a, b2, loose));
@@ -57302,9 +57061,9 @@ var require_sort = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/rsort.js
+// node_modules/semver/functions/rsort.js
 var require_rsort = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/rsort.js"(exports2, module2) {
+  "node_modules/semver/functions/rsort.js"(exports2, module2) {
     "use strict";
     var compareBuild = require_compare_build();
     var rsort = (list, loose) => list.sort((a, b2) => compareBuild(b2, a, loose));
@@ -57312,9 +57071,9 @@ var require_rsort = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/gt.js
+// node_modules/semver/functions/gt.js
 var require_gt = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/gt.js"(exports2, module2) {
+  "node_modules/semver/functions/gt.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var gt = (a, b2, loose) => compare(a, b2, loose) > 0;
@@ -57322,9 +57081,9 @@ var require_gt = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/lt.js
+// node_modules/semver/functions/lt.js
 var require_lt = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/lt.js"(exports2, module2) {
+  "node_modules/semver/functions/lt.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var lt = (a, b2, loose) => compare(a, b2, loose) < 0;
@@ -57332,9 +57091,9 @@ var require_lt = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/eq.js
+// node_modules/semver/functions/eq.js
 var require_eq = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/eq.js"(exports2, module2) {
+  "node_modules/semver/functions/eq.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var eq = (a, b2, loose) => compare(a, b2, loose) === 0;
@@ -57342,9 +57101,9 @@ var require_eq = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/neq.js
+// node_modules/semver/functions/neq.js
 var require_neq = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/neq.js"(exports2, module2) {
+  "node_modules/semver/functions/neq.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var neq = (a, b2, loose) => compare(a, b2, loose) !== 0;
@@ -57352,9 +57111,9 @@ var require_neq = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/gte.js
+// node_modules/semver/functions/gte.js
 var require_gte = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/gte.js"(exports2, module2) {
+  "node_modules/semver/functions/gte.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var gte = (a, b2, loose) => compare(a, b2, loose) >= 0;
@@ -57362,9 +57121,9 @@ var require_gte = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/lte.js
+// node_modules/semver/functions/lte.js
 var require_lte = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/lte.js"(exports2, module2) {
+  "node_modules/semver/functions/lte.js"(exports2, module2) {
     "use strict";
     var compare = require_compare();
     var lte = (a, b2, loose) => compare(a, b2, loose) <= 0;
@@ -57372,9 +57131,9 @@ var require_lte = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/cmp.js
+// node_modules/semver/functions/cmp.js
 var require_cmp = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/cmp.js"(exports2, module2) {
+  "node_modules/semver/functions/cmp.js"(exports2, module2) {
     "use strict";
     var eq = require_eq();
     var neq = require_neq();
@@ -57422,9 +57181,9 @@ var require_cmp = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/coerce.js
+// node_modules/semver/functions/coerce.js
 var require_coerce = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/coerce.js"(exports2, module2) {
+  "node_modules/semver/functions/coerce.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var parse = require_parse3();
@@ -57468,9 +57227,9 @@ var require_coerce = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/truncate.js
+// node_modules/semver/functions/truncate.js
 var require_truncate = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/truncate.js"(exports2, module2) {
+  "node_modules/semver/functions/truncate.js"(exports2, module2) {
     "use strict";
     var parse = require_parse3();
     var constants = require_constants2();
@@ -57509,9 +57268,9 @@ var require_truncate = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/internal/lrucache.js
+// node_modules/semver/internal/lrucache.js
 var require_lrucache = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/internal/lrucache.js"(exports2, module2) {
+  "node_modules/semver/internal/lrucache.js"(exports2, module2) {
     "use strict";
     var LRUCache = class {
       constructor() {
@@ -57547,9 +57306,9 @@ var require_lrucache = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/internal/trim-comparator-whitespace.js
+// node_modules/semver/internal/trim-comparator-whitespace.js
 var require_trim_comparator_whitespace = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/internal/trim-comparator-whitespace.js"(exports2, module2) {
+  "node_modules/semver/internal/trim-comparator-whitespace.js"(exports2, module2) {
     "use strict";
     var {
       MAX_LENGTH,
@@ -57738,9 +57497,9 @@ var require_trim_comparator_whitespace = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/classes/range.js
+// node_modules/semver/classes/range.js
 var require_range2 = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/classes/range.js"(exports2, module2) {
+  "node_modules/semver/classes/range.js"(exports2, module2) {
     "use strict";
     var SPACE_CHARACTERS = /\s+/g;
     var Range = class _Range {
@@ -58123,9 +57882,9 @@ var require_range2 = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/classes/comparator.js
+// node_modules/semver/classes/comparator.js
 var require_comparator = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/classes/comparator.js"(exports2, module2) {
+  "node_modules/semver/classes/comparator.js"(exports2, module2) {
     "use strict";
     var ANY = /* @__PURE__ */ Symbol("SemVer ANY");
     var Comparator = class _Comparator {
@@ -58236,9 +57995,9 @@ var require_comparator = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/functions/satisfies.js
+// node_modules/semver/functions/satisfies.js
 var require_satisfies = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/functions/satisfies.js"(exports2, module2) {
+  "node_modules/semver/functions/satisfies.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var satisfies = (version2, range, options) => {
@@ -58253,9 +58012,9 @@ var require_satisfies = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/to-comparators.js
+// node_modules/semver/ranges/to-comparators.js
 var require_to_comparators = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/to-comparators.js"(exports2, module2) {
+  "node_modules/semver/ranges/to-comparators.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var toComparators = (range, options) => new Range(range, options).set.map((comp) => comp.map((c) => c.value).join(" ").trim().split(" "));
@@ -58263,9 +58022,9 @@ var require_to_comparators = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/max-satisfying.js
+// node_modules/semver/ranges/max-satisfying.js
 var require_max_satisfying = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/max-satisfying.js"(exports2, module2) {
+  "node_modules/semver/ranges/max-satisfying.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range2();
@@ -58292,9 +58051,9 @@ var require_max_satisfying = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/min-satisfying.js
+// node_modules/semver/ranges/min-satisfying.js
 var require_min_satisfying = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/min-satisfying.js"(exports2, module2) {
+  "node_modules/semver/ranges/min-satisfying.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range2();
@@ -58321,9 +58080,9 @@ var require_min_satisfying = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/min-version.js
+// node_modules/semver/ranges/min-version.js
 var require_min_version = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/min-version.js"(exports2, module2) {
+  "node_modules/semver/ranges/min-version.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Range = require_range2();
@@ -58380,9 +58139,9 @@ var require_min_version = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/valid.js
+// node_modules/semver/ranges/valid.js
 var require_valid2 = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/valid.js"(exports2, module2) {
+  "node_modules/semver/ranges/valid.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var validRange = (range, options) => {
@@ -58396,9 +58155,9 @@ var require_valid2 = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/outside.js
+// node_modules/semver/ranges/outside.js
 var require_outside = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/outside.js"(exports2, module2) {
+  "node_modules/semver/ranges/outside.js"(exports2, module2) {
     "use strict";
     var SemVer = require_semver();
     var Comparator = require_comparator();
@@ -58465,9 +58224,9 @@ var require_outside = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/gtr.js
+// node_modules/semver/ranges/gtr.js
 var require_gtr = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/gtr.js"(exports2, module2) {
+  "node_modules/semver/ranges/gtr.js"(exports2, module2) {
     "use strict";
     var outside = require_outside();
     var gtr = (version2, range, options) => outside(version2, range, ">", options);
@@ -58475,9 +58234,9 @@ var require_gtr = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/ltr.js
+// node_modules/semver/ranges/ltr.js
 var require_ltr = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/ltr.js"(exports2, module2) {
+  "node_modules/semver/ranges/ltr.js"(exports2, module2) {
     "use strict";
     var outside = require_outside();
     var ltr = (version2, range, options) => outside(version2, range, "<", options);
@@ -58485,9 +58244,9 @@ var require_ltr = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/intersects.js
+// node_modules/semver/ranges/intersects.js
 var require_intersects = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/intersects.js"(exports2, module2) {
+  "node_modules/semver/ranges/intersects.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var intersects = (r1, r2, options) => {
@@ -58499,9 +58258,9 @@ var require_intersects = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/simplify.js
+// node_modules/semver/ranges/simplify.js
 var require_simplify = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/simplify.js"(exports2, module2) {
+  "node_modules/semver/ranges/simplify.js"(exports2, module2) {
     "use strict";
     var satisfies = require_satisfies();
     var compare = require_compare();
@@ -58549,9 +58308,9 @@ var require_simplify = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/ranges/subset.js
+// node_modules/semver/ranges/subset.js
 var require_subset = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/ranges/subset.js"(exports2, module2) {
+  "node_modules/semver/ranges/subset.js"(exports2, module2) {
     "use strict";
     var Range = require_range2();
     var Comparator = require_comparator();
@@ -58711,9 +58470,9 @@ var require_subset = __commonJS({
   }
 });
 
-// node_modules/jsonwebtoken/node_modules/semver/index.js
+// node_modules/semver/index.js
 var require_semver2 = __commonJS({
-  "node_modules/jsonwebtoken/node_modules/semver/index.js"(exports2, module2) {
+  "node_modules/semver/index.js"(exports2, module2) {
     "use strict";
     var internalRe = require_re();
     var constants = require_constants2();
@@ -62828,56 +62587,56 @@ var require_request2 = __commonJS({
   }
 });
 
-// node_modules/lru-cache/dist/commonjs/node/index.min.js
+// node_modules/jwks-rsa/node_modules/lru-cache/dist/commonjs/node/index.min.js
 var require_index_min = __commonJS({
-  "node_modules/lru-cache/dist/commonjs/node/index.min.js"(exports2) {
+  "node_modules/jwks-rsa/node_modules/lru-cache/dist/commonjs/node/index.min.js"(exports2) {
     "use strict";
-    var U = (u, t2) => () => (t2 || u((t2 = { exports: {} }).exports, t2), t2.exports);
-    var P = U((D) => {
+    var x2 = (c, t2) => () => (t2 || c((t2 = { exports: {} }).exports, t2), t2.exports);
+    var I = x2((W) => {
       "use strict";
-      Object.defineProperty(D, "__esModule", { value: true });
-      D.tracing = D.metrics = void 0;
-      var I = require("node:diagnostics_channel");
-      D.metrics = (0, I.channel)("lru-cache:metrics");
-      D.tracing = (0, I.tracingChannel)("lru-cache");
+      Object.defineProperty(W, "__esModule", { value: true });
+      W.tracing = W.metrics = void 0;
+      var U = require("node:diagnostics_channel");
+      W.metrics = (0, U.channel)("lru-cache:metrics");
+      W.tracing = (0, U.tracingChannel)("lru-cache");
     });
-    var G = U((L) => {
+    var G = x2((R) => {
       "use strict";
-      Object.defineProperty(L, "__esModule", { value: true });
-      L.defaultPerf = void 0;
-      L.defaultPerf = typeof performance == "object" && performance && typeof performance.now == "function" ? performance : Date;
+      Object.defineProperty(R, "__esModule", { value: true });
+      R.defaultPerf = void 0;
+      R.defaultPerf = typeof performance == "object" && performance && typeof performance.now == "function" ? performance : Date;
     });
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.LRUCache = void 0;
-    var b2 = P();
-    var H = G();
-    var M = () => b2.metrics.hasSubscribers || b2.tracing.hasSubscribers;
-    var V = /* @__PURE__ */ new Set();
-    var k = typeof process == "object" && process ? process : {};
-    var q = (u, t2, i2, e2) => {
-      typeof k.emitWarning == "function" ? k.emitWarning(u, t2, i2, e2) : console.error(`[${i2}] ${t2}: ${u}`);
+    var p = I();
+    var B = G();
+    var L = () => p.metrics.hasSubscribers || p.tracing.hasSubscribers;
+    var k = /* @__PURE__ */ new Set();
+    var P = typeof process == "object" && process ? process : {};
+    var H = (c, t2, i2, e2) => {
+      typeof P.emitWarning == "function" ? P.emitWarning(c, t2, i2, e2) : console.error(`[${i2}] ${t2}: ${c}`);
     };
-    var N3 = (u) => !V.has(u);
-    var z = (u) => !!u && u === Math.floor(u) && u > 0 && isFinite(u);
-    var B = (u) => z(u) ? u <= Math.pow(2, 8) ? Uint8Array : u <= Math.pow(2, 16) ? Uint16Array : u <= Math.pow(2, 32) ? Uint32Array : u <= Number.MAX_SAFE_INTEGER ? R : null : null;
-    var R = class extends Array {
+    var N3 = (c) => !k.has(c);
+    var E = (c) => !!c && c === Math.floor(c) && c > 0 && isFinite(c);
+    var V = (c) => E(c) ? c <= Math.pow(2, 8) ? Uint8Array : c <= Math.pow(2, 16) ? Uint16Array : c <= Math.pow(2, 32) ? Uint32Array : c <= Number.MAX_SAFE_INTEGER ? D : null : null;
+    var D = class extends Array {
       constructor(t2) {
         super(t2), this.fill(0);
       }
     };
-    var x2 = class u {
+    var M = class c {
       heap;
       length;
-      static #l = false;
+      static #o = false;
       static create(t2) {
-        let i2 = B(t2);
+        let i2 = V(t2);
         if (!i2) return [];
-        u.#l = true;
-        let e2 = new u(t2, i2);
-        return u.#l = false, e2;
+        c.#o = true;
+        let e2 = new c(t2, i2);
+        return c.#o = false, e2;
       }
       constructor(t2, i2) {
-        if (!u.#l) throw new TypeError("instantiate Stack using Stack.create(n)");
+        if (!c.#o) throw new TypeError("instantiate Stack using Stack.create(n)");
         this.heap = new i2(t2), this.length = 0;
       }
       push(t2) {
@@ -62887,17 +62646,17 @@ var require_index_min = __commonJS({
         return this.heap[--this.length];
       }
     };
-    var j = class u {
-      #l;
-      #f;
-      #p;
+    var j = class c {
+      #o;
+      #a;
+      #m;
       #R;
-      #S;
+      #b;
       #U;
       #I;
-      #b;
+      #S;
       get perf() {
-        return this.#b;
+        return this.#S;
       }
       ttl;
       ttlResolution;
@@ -62914,7 +62673,6 @@ var require_index_min = __commonJS({
       allowStaleOnFetchAbort;
       allowStaleOnFetchRejection;
       ignoreFetchAbort;
-      staleFetchTimeout;
       backgroundFetchSize;
       #n;
       #w = 0;
@@ -62922,9 +62680,9 @@ var require_index_min = __commonJS({
       #s;
       #i;
       #t;
-      #c;
+      #f;
       #u;
-      #o;
+      #l;
       #h;
       #y;
       #r;
@@ -62933,21 +62691,21 @@ var require_index_min = __commonJS({
       #d;
       #g;
       #v;
-      #P;
-      #a;
-      #L;
+      #G;
+      #c;
+      #C;
       static unsafeExposeInternals(t2) {
-        return { starts: t2.#T, ttls: t2.#d, autopurgeTimers: t2.#g, sizes: t2.#F, keyMap: t2.#s, keyList: t2.#i, valList: t2.#t, next: t2.#c, prev: t2.#u, get head() {
-          return t2.#o;
+        return { starts: t2.#T, ttls: t2.#d, autopurgeTimers: t2.#g, sizes: t2.#F, keyMap: t2.#s, keyList: t2.#i, valList: t2.#t, next: t2.#f, prev: t2.#u, get head() {
+          return t2.#l;
         }, get tail() {
           return t2.#h;
-        }, free: t2.#y, isBackgroundFetch: (i2) => t2.#e(i2), backgroundFetch: (i2, e2, s2, n2) => t2.#k(i2, e2, s2, n2), moveToTail: (i2) => t2.#j(i2), indexes: (i2) => t2.#A(i2), rindexes: (i2) => t2.#E(i2), isStale: (i2) => t2.#m(i2) };
+        }, free: t2.#y, isBackgroundFetch: (i2) => t2.#e(i2), backgroundFetch: (i2, e2, s2, n2) => t2.#k(i2, e2, s2, n2), moveToTail: (i2) => t2.#x(i2), indexes: (i2) => t2.#z(i2), rindexes: (i2) => t2.#E(i2), isStale: (i2) => t2.#p(i2) };
       }
       get max() {
-        return this.#l;
+        return this.#o;
       }
       get maxSize() {
-        return this.#f;
+        return this.#a;
       }
       get calculatedSize() {
         return this.#_;
@@ -62962,76 +62720,74 @@ var require_index_min = __commonJS({
         return this.#I;
       }
       get dispose() {
-        return this.#p;
+        return this.#m;
       }
       get onInsert() {
         return this.#R;
       }
       get disposeAfter() {
-        return this.#S;
+        return this.#b;
       }
       constructor(t2) {
-        let { max: i2 = 0, ttl: e2, ttlResolution: s2 = 1, ttlAutopurge: n2, updateAgeOnGet: h2, updateAgeOnHas: l, allowStale: r2, dispose: o, onInsert: c, disposeAfter: d, noDisposeOnSet: y, noUpdateTTL: f4, maxSize: S3 = 0, maxEntrySize: _ = 0, sizeCalculation: A2, fetchMethod: v, memoMethod: E, noDeleteOnFetchRejection: O, noDeleteOnStaleGet: a, allowStaleOnFetchRejection: m2, allowStaleOnFetchAbort: p, ignoreFetchAbort: w, staleFetchTimeout: F2, backgroundFetchSize: T = 1, perf: g } = t2;
-        if (T !== 0 && !z(T)) throw new TypeError("backgroundFetchSize must be a nonnegative integer");
-        if (this.backgroundFetchSize = T, g !== void 0 && typeof g?.now != "function") throw new TypeError("perf option must have a now() method if specified");
-        if (this.#b = g ?? H.defaultPerf, i2 !== 0 && !z(i2)) throw new TypeError("max option must be a nonnegative integer");
-        let W = i2 ? B(i2) : Array;
-        if (!W) throw new Error("invalid max value: " + i2);
-        if (this.#l = i2, this.#f = S3, this.maxEntrySize = _ || this.#f, this.sizeCalculation = A2, this.sizeCalculation) {
-          if (!this.#f && !this.maxEntrySize) throw new TypeError("cannot set sizeCalculation without setting maxSize or maxEntrySize");
+        let { max: i2 = 0, ttl: e2, ttlResolution: s2 = 1, ttlAutopurge: n2, updateAgeOnGet: h2, updateAgeOnHas: l, allowStale: r2, dispose: o, onInsert: f4, disposeAfter: a, noDisposeOnSet: T, noUpdateTTL: u, maxSize: m2 = 0, maxEntrySize: S3 = 0, sizeCalculation: A2, fetchMethod: F2, memoMethod: z, noDeleteOnFetchRejection: d, noDeleteOnStaleGet: b2, allowStaleOnFetchRejection: g, allowStaleOnFetchAbort: _, ignoreFetchAbort: w, backgroundFetchSize: v = 1, perf: y } = t2;
+        if (v !== 0 && !E(v)) throw new TypeError("backgroundFetchSize must be a nonnegative integer");
+        if (this.backgroundFetchSize = v, y !== void 0 && typeof y?.now != "function") throw new TypeError("perf option must have a now() method if specified");
+        if (this.#S = y ?? B.defaultPerf, i2 !== 0 && !E(i2)) throw new TypeError("max option must be a nonnegative integer");
+        let O = i2 ? V(i2) : Array;
+        if (!O) throw new Error("invalid max value: " + i2);
+        if (this.#o = i2, this.#a = m2, this.maxEntrySize = S3 || this.#a, this.sizeCalculation = A2, this.sizeCalculation) {
+          if (!this.#a && !this.maxEntrySize) throw new TypeError("cannot set sizeCalculation without setting maxSize or maxEntrySize");
           if (typeof this.sizeCalculation != "function") throw new TypeError("sizeCalculation set to non-function");
         }
-        if (E !== void 0 && typeof E != "function") throw new TypeError("memoMethod must be a function if defined");
-        if (this.#I = E, v !== void 0 && typeof v != "function") throw new TypeError("fetchMethod must be a function if specified");
-        if (this.#U = v, this.#P = !!v, this.#s = /* @__PURE__ */ new Map(), this.#i = Array.from({ length: i2 }).fill(void 0), this.#t = Array.from({ length: i2 }).fill(void 0), this.#c = new W(i2), this.#u = new W(i2), this.#o = 0, this.#h = 0, this.#y = x2.create(i2), this.#n = 0, this.#_ = 0, typeof o == "function" && (this.#p = o), typeof c == "function" && (this.#R = c), typeof d == "function" ? (this.#S = d, this.#r = []) : (this.#S = void 0, this.#r = void 0), this.#v = !!this.#p, this.#L = !!this.#R, this.#a = !!this.#S, this.noDisposeOnSet = !!y, this.noUpdateTTL = !!f4, this.noDeleteOnFetchRejection = !!O, this.allowStaleOnFetchRejection = !!m2, this.allowStaleOnFetchAbort = !!p, this.ignoreFetchAbort = !!w, this.staleFetchTimeout = F2 || 0, this.staleFetchTimeout && !z(this.staleFetchTimeout)) throw new TypeError("staleFetchTimeout must be a positive integer if specified");
-        if (this.maxEntrySize !== 0) {
-          if (this.#f !== 0 && !z(this.#f)) throw new TypeError("maxSize must be a positive integer if specified");
-          if (!z(this.maxEntrySize)) throw new TypeError("maxEntrySize must be a positive integer if specified");
-          if (this.#f !== 0 && this.maxEntrySize > this.#f) throw new TypeError("maxEntrySize cannot be larger than maxSize");
+        if (z !== void 0 && typeof z != "function") throw new TypeError("memoMethod must be a function if defined");
+        if (this.#I = z, F2 !== void 0 && typeof F2 != "function") throw new TypeError("fetchMethod must be a function if specified");
+        if (this.#U = F2, this.#G = !!F2, this.#s = /* @__PURE__ */ new Map(), this.#i = Array.from({ length: i2 }).fill(void 0), this.#t = Array.from({ length: i2 }).fill(void 0), this.#f = new O(i2), this.#u = new O(i2), this.#l = 0, this.#h = 0, this.#y = M.create(i2), this.#n = 0, this.#_ = 0, typeof o == "function" && (this.#m = o), typeof f4 == "function" && (this.#R = f4), typeof a == "function" ? (this.#b = a, this.#r = []) : (this.#b = void 0, this.#r = void 0), this.#v = !!this.#m, this.#C = !!this.#R, this.#c = !!this.#b, this.noDisposeOnSet = !!T, this.noUpdateTTL = !!u, this.noDeleteOnFetchRejection = !!d, this.allowStaleOnFetchRejection = !!g, this.allowStaleOnFetchAbort = !!_, this.ignoreFetchAbort = !!w, this.maxEntrySize !== 0) {
+          if (this.#a !== 0 && !E(this.#a)) throw new TypeError("maxSize must be a positive integer if specified");
+          if (!E(this.maxEntrySize)) throw new TypeError("maxEntrySize must be a positive integer if specified");
           this.#Y();
         }
-        if (this.allowStale = !!r2, this.noDeleteOnStaleGet = !!a, this.updateAgeOnGet = !!h2, this.updateAgeOnHas = !!l, this.ttlResolution = z(s2) || s2 === 0 ? s2 : 1, this.ttlAutopurge = !!n2, this.ttl = e2 || 0, this.ttl) {
-          if (!z(this.ttl)) throw new TypeError("ttl must be a positive integer if specified");
+        if (this.allowStale = !!r2, this.noDeleteOnStaleGet = !!b2, this.updateAgeOnGet = !!h2, this.updateAgeOnHas = !!l, this.ttlResolution = E(s2) || s2 === 0 ? s2 : 1, this.ttlAutopurge = !!n2, this.ttl = e2 || 0, this.ttl) {
+          if (!E(this.ttl)) throw new TypeError("ttl must be a positive integer if specified");
           this.#V();
         }
-        if (this.#l === 0 && this.ttl === 0 && this.#f === 0) throw new TypeError("At least one of max, maxSize, or ttl is required");
-        if (!this.ttlAutopurge && !this.#l && !this.#f) {
+        if (this.#o === 0 && this.ttl === 0 && this.#a === 0) throw new TypeError("At least one of max, maxSize, or ttl is required");
+        if (!this.ttlAutopurge && !this.#o && !this.#a) {
           let C = "LRU_CACHE_UNBOUNDED";
-          N3(C) && (V.add(C), q("TTL caching without ttlAutopurge, max, or maxSize can result in unbounded memory consumption.", "UnboundedCacheWarning", C, u));
+          N3(C) && (k.add(C), H("TTL caching without ttlAutopurge, max, or maxSize can result in unbounded memory consumption.", "UnboundedCacheWarning", C, c));
         }
       }
       getRemainingTTL(t2) {
         return this.#s.has(t2) ? 1 / 0 : 0;
       }
       #V() {
-        let t2 = new R(this.#l), i2 = new R(this.#l);
+        let t2 = new D(this.#o), i2 = new D(this.#o);
         this.#d = t2, this.#T = i2;
-        let e2 = this.ttlAutopurge ? Array.from({ length: this.#l }) : void 0;
-        this.#g = e2, this.#B = (r2, o, c = this.#b.now()) => {
-          i2[r2] = o !== 0 ? c : 0, t2[r2] = o, s2(r2, o);
-        }, this.#C = (r2) => {
-          i2[r2] = t2[r2] !== 0 ? this.#b.now() : 0, s2(r2, t2[r2]);
+        let e2 = this.ttlAutopurge ? Array.from({ length: this.#o }) : void 0;
+        this.#g = e2, this.#B = (r2, o, f4 = this.#S.now()) => {
+          i2[r2] = o !== 0 ? f4 : 0, t2[r2] = o, s2(r2, o);
+        }, this.#L = (r2) => {
+          i2[r2] = t2[r2] !== 0 ? this.#S.now() : 0, s2(r2, t2[r2]);
         };
         let s2 = this.ttlAutopurge ? (r2, o) => {
           if (e2?.[r2] && (clearTimeout(e2[r2]), e2[r2] = void 0), o && o !== 0 && e2) {
-            let c = Math.min(o + 1, 2147483647), d = setTimeout(() => {
-              this.#m(r2) ? (this.#z(this.#i[r2], "expire"), e2[r2] = void 0) : s2(r2, l(r2) || 1);
-            }, c);
-            d.unref && d.unref(), e2[r2] = d;
+            let f4 = Math.min(o + 1, 2147483647), a = setTimeout(() => {
+              this.#p(r2) ? (this.#A(this.#i[r2], "expire"), e2[r2] = void 0) : s2(r2, l(r2) || 1);
+            }, f4);
+            a.unref && a.unref(), e2[r2] = a;
           }
         } : () => {
         };
         this.#O = (r2, o) => {
           if (t2[o]) {
-            let c = t2[o], d = i2[o];
-            if (!c || !d) return;
-            r2.ttl = c, r2.start = d, r2.now = n2 || h2();
-            let y = r2.now - d;
-            r2.remainingTTL = c - y;
+            let f4 = t2[o], a = i2[o];
+            if (!f4 || !a) return;
+            r2.ttl = f4, r2.start = a, r2.now = n2 || h2();
+            let T = r2.now - a;
+            r2.remainingTTL = f4 - T;
           }
         };
         let n2 = 0, h2 = () => {
-          let r2 = this.#b.now();
+          let r2 = this.#S.now();
           if (this.ttlResolution > 0) {
             n2 = r2;
             let o = setTimeout(() => n2 = 0, this.ttlResolution);
@@ -63044,40 +62800,40 @@ var require_index_min = __commonJS({
           return o === void 0 ? 0 : l(o);
         };
         let l = (r2) => {
-          let o = t2[r2], c = i2[r2];
-          if (!o || !c) return 1 / 0;
-          let d = (n2 || h2()) - c;
-          return o - d;
+          let o = t2[r2], f4 = i2[r2];
+          if (!o || !f4) return 1 / 0;
+          let a = (n2 || h2()) - f4;
+          return o - a;
         };
-        this.#m = (r2) => {
-          let o = i2[r2], c = t2[r2];
-          return !!c && !!o && (n2 || h2()) - o > c;
+        this.#p = (r2) => {
+          let o = i2[r2], f4 = t2[r2];
+          return !!f4 && !!o && (n2 || h2()) - o > f4;
         };
       }
-      #C = () => {
+      #L = () => {
       };
       #O = () => {
       };
       #B = () => {
       };
-      #m = () => false;
+      #p = () => false;
       #Y() {
-        let t2 = new R(this.#l);
+        let t2 = new D(this.#o);
         this.#_ = 0, this.#F = t2, this.#W = (i2) => {
           this.#_ -= t2[i2], t2[i2] = 0;
         }, this.#H = (i2, e2, s2, n2) => {
-          if (!z(s2)) {
+          if (!E(s2)) {
             if (this.#e(e2)) return this.backgroundFetchSize;
             if (n2) {
               if (typeof n2 != "function") throw new TypeError("sizeCalculation must be a function");
-              if (s2 = n2(e2, i2), !z(s2)) throw new TypeError("sizeCalculation return invalid (expect positive integer)");
+              if (s2 = n2(e2, i2), !E(s2)) throw new TypeError("sizeCalculation return invalid (expect positive integer)");
             } else throw new TypeError("invalid size value (must be positive integer). When maxSize or maxEntrySize is used, sizeCalculation or size must be set.");
           }
           return s2;
         }, this.#M = (i2, e2, s2) => {
-          if (t2[i2] = e2, this.#f) {
-            let n2 = this.#f - t2[i2];
-            for (; this.#_ > n2; ) this.#G(true);
+          if (t2[i2] = e2, this.#a) {
+            let n2 = this.#a - t2[i2];
+            for (; this.#_ > n2; ) this.#P(true);
           }
           this.#_ += t2[i2], s2 && (s2.entrySize = e2, s2.totalCalculatedSize = this.#_);
         };
@@ -63090,12 +62846,12 @@ var require_index_min = __commonJS({
         if (e2 || s2) throw new TypeError("cannot set size without setting maxSize or maxEntrySize on cache");
         return 0;
       };
-      *#A({ allowStale: t2 = this.allowStale, once: i2 = true } = {}) {
+      *#z({ allowStale: t2 = this.allowStale, once: i2 = true } = {}) {
         if (this.#n) {
           let e2 = this.#w, s2 = [], n2;
-          for (let h2 = this.#h; this.#q(h2); ) {
+          for (let h2 = this.#h; this.#N(h2); ) {
             let l = false;
-            if (i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2)), !l && (t2 || !this.#m(h2)) && (yield h2), h2 === this.#o) break;
+            if (i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2)), !l && (t2 || !this.#p(h2)) && (yield h2), h2 === this.#l) break;
             h2 = this.#u[h2];
           }
         }
@@ -63103,29 +62859,24 @@ var require_index_min = __commonJS({
       *#E({ allowStale: t2 = this.allowStale, once: i2 = true } = {}) {
         if (this.#n) {
           let e2 = this.#w, s2 = [], n2;
-          for (let h2 = this.#o; this.#q(h2); ) {
+          for (let h2 = this.#l; this.#N(h2); ) {
             let l = false;
-            i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2));
-            let r2 = h2 === this.#h;
-            if (!l && (t2 || !this.#m(h2)) && (yield h2), h2 !== this.#h) h2 = this.#c[h2];
-            else {
-              if (r2 || !i2) break;
-              h2 = this.#o;
-            }
+            if (i2 && (n2 === void 0 && e2 !== this.#w && (n2 = new Set(s2)), n2 === void 0 ? s2.push(h2) : n2.has(h2) ? l = true : n2.add(h2)), !l && (t2 || !this.#p(h2)) && (yield h2), h2 === this.#h) break;
+            h2 = this.#f[h2];
           }
         }
       }
-      #q(t2) {
+      #N(t2) {
         return t2 !== void 0 && this.#s.get(this.#i[t2]) === t2;
       }
       *entries() {
-        for (let t2 of this.#A()) this.#t[t2] !== void 0 && this.#i[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield [this.#i[t2], this.#t[t2]]);
+        for (let t2 of this.#z()) this.#t[t2] !== void 0 && this.#i[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield [this.#i[t2], this.#t[t2]]);
       }
       *rentries() {
         for (let t2 of this.#E()) this.#t[t2] !== void 0 && this.#i[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield [this.#i[t2], this.#t[t2]]);
       }
       *keys() {
-        for (let t2 of this.#A()) {
+        for (let t2 of this.#z()) {
           let i2 = this.#i[t2];
           i2 !== void 0 && !this.#e(this.#t[t2]) && (yield i2);
         }
@@ -63137,7 +62888,7 @@ var require_index_min = __commonJS({
         }
       }
       *values() {
-        for (let t2 of this.#A()) this.#t[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield this.#t[t2]);
+        for (let t2 of this.#z()) this.#t[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield this.#t[t2]);
       }
       *rvalues() {
         for (let t2 of this.#E()) this.#t[t2] !== void 0 && !this.#e(this.#t[t2]) && (yield this.#t[t2]);
@@ -63147,13 +62898,13 @@ var require_index_min = __commonJS({
       }
       [Symbol.toStringTag] = "LRUCache";
       find(t2, i2 = {}) {
-        for (let e2 of this.#A()) {
+        for (let e2 of this.#z()) {
           let s2 = this.#t[e2], n2 = this.#e(s2) ? s2.__staleWhileFetching : s2;
-          if (n2 !== void 0 && t2(n2, this.#i[e2], this)) return this.#x(this.#i[e2], i2);
+          if (n2 !== void 0 && t2(n2, this.#i[e2], this)) return this.#j(this.#i[e2], i2);
         }
       }
       forEach(t2, i2 = this) {
-        for (let e2 of this.#A()) {
+        for (let e2 of this.#z()) {
           let s2 = this.#t[e2], n2 = this.#e(s2) ? s2.__staleWhileFetching : s2;
           n2 !== void 0 && t2.call(i2, n2, this.#i[e2], this);
         }
@@ -63166,7 +62917,7 @@ var require_index_min = __commonJS({
       }
       purgeStale() {
         let t2 = false;
-        for (let i2 of this.#E({ allowStale: true, once: false })) this.#m(i2) && (this.#z(this.#i[i2], "expire"), t2 = true);
+        for (let i2 of this.#E({ allowStale: true, once: false })) this.#p(i2) && (this.#A(this.#i[i2], "expire"), t2 = true);
         return t2;
       }
       info(t2) {
@@ -63178,7 +62929,7 @@ var require_index_min = __commonJS({
         if (this.#d && this.#T) {
           let h2 = this.#d[i2], l = this.#T[i2];
           if (h2 && l) {
-            let r2 = h2 - (this.#b.now() - l);
+            let r2 = h2 - (this.#S.now() - l);
             n2.ttl = r2, n2.start = Date.now();
           }
         }
@@ -63186,13 +62937,13 @@ var require_index_min = __commonJS({
       }
       dump() {
         let t2 = [];
-        for (let i2 of this.#A({ allowStale: true })) {
+        for (let i2 of this.#z({ allowStale: true })) {
           let e2 = this.#i[i2], s2 = this.#t[i2], n2 = this.#e(s2) ? s2.__staleWhileFetching : s2;
           if (n2 === void 0 || e2 === void 0) continue;
           let h2 = { value: n2 };
           if (this.#d && this.#T) {
             h2.ttl = this.#d[i2];
-            let l = this.#b.now() - this.#T[i2];
+            let l = this.#S.now() - this.#T[i2];
             h2.start = Math.floor(Date.now() - l);
           }
           this.#F && (h2.size = this.#F[i2]), t2.unshift([e2, h2]);
@@ -63205,96 +62956,96 @@ var require_index_min = __commonJS({
           let s2 = { ...e2 };
           if (s2.start) {
             let n2 = Date.now() - s2.start;
-            s2.start = this.#b.now() - n2;
+            s2.start = this.#S.now() - n2;
           }
           this.#D(i2, e2.value, s2);
         }
       }
       set(t2, i2, e2 = {}) {
-        let { status: s2 = b2.metrics.hasSubscribers ? {} : void 0 } = e2;
+        let { status: s2 = p.metrics.hasSubscribers ? {} : void 0 } = e2;
         s2 && (s2.op = "set", s2.key = t2, i2 !== void 0 && (s2.value = i2), s2.cache = this);
         let n2 = this.#D(t2, i2, e2, void 0, s2);
-        return s2 && b2.metrics.hasSubscribers && b2.metrics.publish(s2), n2;
+        return s2 && p.metrics.hasSubscribers && p.metrics.publish(s2), n2;
       }
       #D(t2, i2, e2, s2, n2 = e2.status) {
-        let { ttl: h2 = this.ttl, start: l, noDisposeOnSet: r2 = this.noDisposeOnSet, sizeCalculation: o = this.sizeCalculation } = e2, c = this.#e(i2);
+        let { ttl: h2 = this.ttl, start: l, noDisposeOnSet: r2 = this.noDisposeOnSet, sizeCalculation: o = this.sizeCalculation } = e2, f4 = this.#e(i2);
         if (i2 === void 0) return n2 && (n2.set = "deleted"), this.delete(t2), this;
-        let { noUpdateTTL: d = this.noUpdateTTL } = e2;
-        n2 && !c && (n2.value = i2);
-        let y = this.#H(t2, i2, e2.size || 0, o, n2);
-        if (this.maxEntrySize && y > this.maxEntrySize) return this.#z(t2, "set"), n2 && (n2.set = "miss", n2.maxEntrySizeExceeded = true), this;
-        let f4 = this.#n === 0 ? void 0 : this.#s.get(t2);
-        if (f4 === void 0) f4 = this.#n === 0 ? this.#h : this.#y.length !== 0 ? this.#y.pop() : this.#n === this.#l ? this.#G(false) : this.#n, this.#i[f4] = t2, this.#t[f4] = i2, this.#s.set(t2, f4), this.#c[this.#h] = f4, this.#u[f4] = this.#h, this.#h = f4, this.#n++, this.#M(f4, y, n2), n2 && (n2.set = "add"), d = false, this.#L && !c && this.#R?.(i2, t2, "add");
+        let { noUpdateTTL: a = this.noUpdateTTL } = e2;
+        n2 && !f4 && (n2.value = i2);
+        let T = this.#H(t2, i2, e2.size || 0, o, n2);
+        if (this.maxEntrySize && T > this.maxEntrySize) return this.#A(t2, "set"), n2 && (n2.set = "miss", n2.maxEntrySizeExceeded = true), this;
+        let u = this.#n === 0 ? void 0 : this.#s.get(t2);
+        if (u === void 0) u = this.#n === 0 ? this.#h : this.#y.length !== 0 ? this.#y.pop() : this.#n === this.#o ? this.#P(false) : this.#n, this.#i[u] = t2, this.#t[u] = i2, this.#s.set(t2, u), this.#f[this.#h] = u, this.#u[u] = this.#h, this.#h = u, this.#n++, this.#M(u, T, n2), n2 && (n2.set = "add"), a = false, this.#C && !f4 && this.#R?.(i2, t2, "add");
         else {
-          this.#j(f4);
-          let S3 = this.#t[f4];
-          if (i2 !== S3) {
-            if (this.#e(S3)) {
-              if (S3 !== s2 && S3.__abortController.abort(new Error("replaced")), !r2) {
-                let { __staleWhileFetching: _ } = S3;
-                _ !== void 0 && _ !== i2 && (this.#v && this.#p?.(_, t2, "set"), this.#a && this.#r?.push([_, t2, "set"]));
+          this.#x(u);
+          let m2 = this.#t[u];
+          if (i2 !== m2) {
+            if (this.#e(m2)) {
+              if (m2 !== s2 && m2.__abortController.abort(new Error("replaced")), !r2) {
+                let { __staleWhileFetching: S3 } = m2;
+                S3 !== void 0 && S3 !== i2 && (this.#v && this.#m?.(S3, t2, "set"), this.#c && this.#r?.push([S3, t2, "set"]));
               }
-            } else r2 || (this.#v && this.#p?.(S3, t2, "set"), this.#a && this.#r?.push([S3, t2, "set"]));
-            if (this.#W(f4), this.#M(f4, y, n2), this.#t[f4] = i2, !c) {
-              let _ = S3 && this.#e(S3) ? S3.__staleWhileFetching : S3, A2 = _ === void 0 ? "add" : i2 !== _ ? "replace" : "update";
-              n2 && (n2.set = A2, _ !== void 0 && (n2.oldValue = _)), this.#L && this.onInsert?.(i2, t2, A2);
+            } else r2 || (this.#v && this.#m?.(m2, t2, "set"), this.#c && this.#r?.push([m2, t2, "set"]));
+            if (this.#W(u), this.#M(u, T, n2), this.#t[u] = i2, !f4) {
+              let S3 = m2 && this.#e(m2) ? m2.__staleWhileFetching : m2, A2 = S3 === void 0 ? "add" : i2 !== S3 ? "replace" : "update";
+              n2 && (n2.set = A2, S3 !== void 0 && (n2.oldValue = S3)), this.#C && this.onInsert?.(i2, t2, A2);
             }
-          } else c || (this.#W(f4), this.#M(f4, y, n2), n2 && (n2.set = "update"), this.#L && this.onInsert?.(i2, t2, "update"));
+          } else f4 || (this.#W(u), this.#M(u, T, n2), n2 && (n2.set = "update"), this.#C && this.onInsert?.(i2, t2, "update"));
         }
-        if (h2 !== 0 && !this.#d && this.#V(), this.#d && (d || this.#B(f4, h2, l), n2 && this.#O(n2, f4)), this.#a && this.#r) {
-          let S3 = this.#r, _;
-          for (; _ = S3?.shift(); ) this.#S?.(..._);
+        if (h2 !== 0 && !this.#d && this.#V(), this.#d && (a || this.#B(u, h2, l), n2 && this.#O(n2, u)), this.#c && this.#r) {
+          let m2 = this.#r, S3;
+          for (; S3 = m2?.shift(); ) this.#b?.(...S3);
         }
         return this;
       }
       pop() {
         try {
           for (; this.#n; ) {
-            let t2 = this.#t[this.#o];
-            if (this.#G(true), this.#e(t2)) {
+            let t2 = this.#t[this.#l];
+            if (this.#P(true), this.#e(t2)) {
               if (t2.__staleWhileFetching !== void 0) return t2.__staleWhileFetching;
             } else if (t2 !== void 0) return t2;
           }
         } finally {
-          if (this.#a && this.#r) {
+          if (this.#c && this.#r) {
             let t2 = this.#r, i2;
-            for (; i2 = t2?.shift(); ) this.#S?.(...i2);
+            for (; i2 = t2?.shift(); ) this.#b?.(...i2);
           }
         }
       }
-      #G(t2) {
-        let i2 = this.#o;
+      #P(t2) {
+        let i2 = this.#l;
         this.#w++;
         let e2 = this.#i[i2], s2 = this.#t[i2], n2 = this.#e(s2);
         n2 && s2.__abortController.abort(new Error("evicted"));
         let h2 = n2 ? s2.__staleWhileFetching : s2;
-        return (this.#v || this.#a) && h2 !== void 0 && (this.#v && this.#p?.(h2, e2, "evict"), this.#a && this.#r?.push([h2, e2, "evict"])), this.#W(i2), this.#g?.[i2] && (clearTimeout(this.#g[i2]), this.#g[i2] = void 0), t2 && (this.#i[i2] = void 0, this.#t[i2] = void 0, this.#y.push(i2)), this.#n === 1 ? (this.#o = this.#h = 0, this.#y.length = 0) : this.#o = this.#c[i2], this.#s.delete(e2), this.#n--, i2;
+        return (this.#v || this.#c) && h2 !== void 0 && (this.#v && this.#m?.(h2, e2, "evict"), this.#c && this.#r?.push([h2, e2, "evict"])), this.#W(i2), this.#g?.[i2] && (clearTimeout(this.#g[i2]), this.#g[i2] = void 0), t2 && (this.#i[i2] = void 0, this.#t[i2] = void 0, this.#y.push(i2)), this.#n === 1 ? (this.#l = this.#h = 0, this.#y.length = 0) : this.#l = this.#f[i2], this.#s.delete(e2), this.#n--, i2;
       }
       has(t2, i2 = {}) {
-        let { status: e2 = b2.metrics.hasSubscribers ? {} : void 0 } = i2;
+        let { status: e2 = p.metrics.hasSubscribers ? {} : void 0 } = i2;
         e2 && (e2.op = "has", e2.key = t2, e2.cache = this);
         let s2 = this.#J(t2, i2, e2);
-        return b2.metrics.hasSubscribers && b2.metrics.publish(e2), s2;
+        return p.metrics.hasSubscribers && p.metrics.publish(e2), s2;
       }
       #J(t2, i2 = {}, e2 = i2.status) {
         let { updateAgeOnHas: s2 = this.updateAgeOnHas } = i2, n2 = this.#s.get(t2);
         if (n2 !== void 0) {
           let h2 = this.#t[n2];
           if (this.#e(h2) && h2.__staleWhileFetching === void 0) return false;
-          if (this.#m(n2)) e2 && (e2.has = "stale", this.#O(e2, n2));
-          else return s2 && this.#C(n2), e2 && (e2.has = "hit", this.#O(e2, n2)), true;
+          if (this.#p(n2)) e2 && (e2.has = "stale", this.#O(e2, n2));
+          else return s2 && this.#L(n2), e2 && (e2.has = "hit", this.#O(e2, n2)), true;
         } else e2 && (e2.has = "miss");
         return false;
       }
       peek(t2, i2 = {}) {
-        let { status: e2 = M() ? {} : void 0 } = i2;
+        let { status: e2 = L() ? {} : void 0 } = i2;
         e2 && (e2.op = "peek", e2.key = t2, e2.cache = this);
         let s2 = this.#K(t2, i2, e2);
-        return b2.metrics.hasSubscribers && b2.metrics.publish(e2), s2;
+        return p.metrics.hasSubscribers && p.metrics.publish(e2), s2;
       }
       #K(t2, i2, e2 = i2.status) {
         let { allowStale: s2 = this.allowStale } = i2, n2 = this.#s.get(t2);
-        if (n2 === void 0 || !s2 && this.#m(n2)) {
+        if (n2 === void 0 || !s2 && this.#p(n2)) {
           e2 && (e2.peek = n2 === void 0 ? "miss" : "stale");
           return;
         }
@@ -63304,130 +63055,122 @@ var require_index_min = __commonJS({
       #k(t2, i2, e2, s2) {
         let n2 = i2 === void 0 ? void 0 : this.#t[i2];
         if (this.#e(n2)) return n2;
-        let h2 = new AbortController(), { signal: l } = e2, r2 = () => h2.abort(l?.reason), o, c = () => {
+        let h2 = new AbortController(), { signal: l } = e2, r2 = () => h2.abort(l?.reason), o, f4 = () => {
           l?.removeEventListener("abort", r2), o && h2.signal.removeEventListener("abort", o);
         };
         l?.aborted ? h2.abort(l.reason) : l?.addEventListener("abort", r2);
-        let d = { signal: h2.signal, options: e2, context: s2 }, y = false, f4, S3 = (a, m2 = false) => {
-          if (!f4) return queueMicrotask(() => S3(a, m2)), a;
-          if (y && !m2) return e2.status && (e2.status.fetchTimedOut = true, e2.status.returnedStale = true), f4.__staleWhileFetching;
-          c();
-          let { aborted: p } = h2.signal, w = e2.ignoreFetchAbort && a !== void 0, F2 = e2.ignoreFetchAbort || !!(e2.allowStaleOnFetchAbort && a !== void 0);
-          if (e2.status && (p && !m2 ? (e2.status.fetchAborted = true, e2.status.fetchError = h2.signal.reason, w && (e2.status.fetchAbortIgnored = true)) : e2.status.fetchResolved = true), p && !w && !m2) return A2(h2.signal.reason, F2);
-          let T = f4, g = this.#t[i2];
-          return (g === f4 || g === void 0 && w && m2) && (a === void 0 ? T.__staleWhileFetching !== void 0 ? this.#t[i2] = T.__staleWhileFetching : this.#z(t2, "fetch") : (e2.status && (e2.status.fetchUpdated = true), this.#D(t2, a, d.options, T))), a;
-        }, _ = (a) => (c(), e2.status && (e2.status.fetchRejected = true, e2.status.fetchError = a), A2(a, false)), A2 = (a, m2) => {
-          let { aborted: p } = h2.signal, w = p && e2.allowStaleOnFetchAbort, F2 = w || e2.allowStaleOnFetchRejection, T = F2 || e2.noDeleteOnFetchRejection, g = f4;
-          if (this.#t[i2] === f4 && (!T || g.__staleWhileFetching === void 0 && !(m2 && w) ? this.#z(t2, "fetch") : w || (this.#t[i2] = g.__staleWhileFetching)), F2) return e2.status && g.__staleWhileFetching !== void 0 && (e2.status.returnedStale = true), g.__staleWhileFetching;
-          if (g.__returned === g) throw a;
-        }, v = () => {
-          if (c(), this.#t[i2] !== f4) return;
-          let a = f4;
-          (e2.noDeleteOnFetchRejection || e2.allowStaleOnFetchRejection) && a.__staleWhileFetching !== void 0 ? this.#t[i2] = a.__staleWhileFetching : this.#z(t2, "fetch");
-        }, E = (a, m2) => {
-          let p = this.#U?.(t2, n2, d), w, { staleFetchTimeout: F2 } = e2;
-          F2 && n2 !== void 0 && p instanceof Promise && (w = setTimeout(() => {
-            y = true, a(void 0), a = (g) => S3(g, true), m2 = v;
-          }, F2), w.unref && w.unref()), o = () => {
-            c(), !y && (!e2.ignoreFetchAbort || e2.allowStaleOnFetchAbort) && (clearTimeout(w), a(void 0), e2.allowStaleOnFetchAbort && (a = (g) => S3(g, true), m2 = v));
+        let a = { signal: h2.signal, options: e2, context: s2 }, T = (d, b2 = false) => {
+          f4();
+          let { aborted: g } = h2.signal, _ = e2.ignoreFetchAbort && d !== void 0, w = e2.ignoreFetchAbort || !!(e2.allowStaleOnFetchAbort && d !== void 0);
+          if (e2.status && (g && !b2 ? (e2.status.fetchAborted = true, e2.status.fetchError = h2.signal.reason, _ && (e2.status.fetchAbortIgnored = true)) : e2.status.fetchResolved = true), g && !_ && !b2) return m2(h2.signal.reason, w);
+          let v = F2, y = this.#t[i2];
+          return (y === F2 || y === void 0 && _ && b2) && (d === void 0 ? v.__staleWhileFetching !== void 0 ? this.#t[i2] = v.__staleWhileFetching : this.#A(t2, "fetch") : (e2.status && (e2.status.fetchUpdated = true), this.#D(t2, d, a.options, v))), d;
+        }, u = (d) => (f4(), e2.status && (e2.status.fetchRejected = true, e2.status.fetchError = d), m2(d, false)), m2 = (d, b2) => {
+          let { aborted: g } = h2.signal, _ = g && e2.allowStaleOnFetchAbort, w = _ || e2.allowStaleOnFetchRejection, v = w || e2.noDeleteOnFetchRejection, y = F2;
+          if (this.#t[i2] === F2 && (!v || y.__staleWhileFetching === void 0 && !(b2 && _) ? this.#A(t2, "fetch") : _ || (this.#t[i2] = y.__staleWhileFetching)), w) return e2.status && y.__staleWhileFetching !== void 0 && (e2.status.returnedStale = true), y.__staleWhileFetching;
+          if (y.__returned === y) throw d;
+        }, S3 = () => {
+          if (this.#t[i2] !== F2) return;
+          let d = F2;
+          (e2.noDeleteOnFetchRejection || e2.allowStaleOnFetchRejection) && d.__staleWhileFetching !== void 0 ? this.#t[i2] = d.__staleWhileFetching : this.#A(t2, "fetch");
+        }, A2 = (d, b2) => {
+          let g = this.#U?.(t2, n2, a);
+          o = () => {
+            f4(), (!e2.ignoreFetchAbort || e2.allowStaleOnFetchAbort) && (d(void 0), e2.allowStaleOnFetchAbort && (d = (w) => T(w, true), b2 = S3));
           };
-          let T = o;
-          h2.signal.addEventListener("abort", T), h2.signal.aborted && T(), p && p instanceof Promise ? p.then((g) => {
-            clearTimeout(w), a(g === void 0 ? void 0 : g);
-          }, (g) => {
-            clearTimeout(w), m2(g);
-          }) : a(p === void 0 ? void 0 : p);
+          let _ = o;
+          h2.signal.addEventListener("abort", _), h2.signal.aborted && _(), g && g instanceof Promise ? g.then((w) => d(w === void 0 ? void 0 : w), (w) => b2(w)) : d(g === void 0 ? void 0 : g);
         };
-        e2.status && (e2.status.fetchDispatched = true), f4 = new Promise(E).then(S3, _);
-        let O = Object.assign(f4, { __abortController: h2, __staleWhileFetching: n2, __returned: void 0 });
-        return i2 === void 0 ? (this.#D(t2, O, { ...d.options, status: void 0 }), i2 = this.#s.get(t2)) : this.#t[i2] = O, O;
+        e2.status && (e2.status.fetchDispatched = true);
+        let F2 = new Promise(A2).then(T, u), z = Object.assign(F2, { __abortController: h2, __staleWhileFetching: n2, __returned: void 0 });
+        return i2 === void 0 ? (this.#D(t2, z, { ...a.options, status: void 0 }), i2 = this.#s.get(t2)) : this.#t[i2] = z, z;
       }
       #e(t2) {
-        if (!this.#P) return false;
+        if (!this.#G) return false;
         let i2 = t2;
         return !!i2 && i2 instanceof Promise && Object.hasOwn(i2, "__staleWhileFetching") && i2.__abortController instanceof AbortController;
       }
       fetch(t2, i2 = {}) {
-        let e2 = b2.tracing.hasSubscribers, { status: s2 = M() ? {} : void 0 } = i2;
+        let e2 = p.tracing.hasSubscribers, { status: s2 = L() ? {} : void 0 } = i2;
         s2 && i2.context && (s2.context = i2.context);
-        let n2 = this.#N(t2, i2, s2);
-        return s2 && e2 && (s2.trace = true, b2.tracing.tracePromise(() => n2, s2).catch(() => {
+        let n2 = this.#q(t2, i2, s2);
+        return s2 && e2 && (s2.trace = true, p.tracing.tracePromise(() => n2, s2).catch(() => {
         })), n2;
       }
-      async #N(t2, i2 = {}, e2 = i2.status) {
-        let { allowStale: s2 = this.allowStale, updateAgeOnGet: n2 = this.updateAgeOnGet, noDeleteOnStaleGet: h2 = this.noDeleteOnStaleGet, ttl: l = this.ttl, noDisposeOnSet: r2 = this.noDisposeOnSet, size: o = 0, sizeCalculation: c = this.sizeCalculation, noUpdateTTL: d = this.noUpdateTTL, noDeleteOnFetchRejection: y = this.noDeleteOnFetchRejection, allowStaleOnFetchRejection: f4 = this.allowStaleOnFetchRejection, ignoreFetchAbort: S3 = this.ignoreFetchAbort, allowStaleOnFetchAbort: _ = this.allowStaleOnFetchAbort, staleFetchTimeout: A2 = this.staleFetchTimeout, context: v, forceRefresh: E = false, signal: O } = i2;
-        if (e2 && (e2.op = "fetch", e2.key = t2, E && (e2.forceRefresh = true), e2.cache = this), !this.#P) return e2 && (e2.fetch = "get"), this.#x(t2, { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, status: e2 });
-        let a = { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, ttl: l, noDisposeOnSet: r2, size: o, sizeCalculation: c, noUpdateTTL: d, noDeleteOnFetchRejection: y, allowStaleOnFetchRejection: f4, allowStaleOnFetchAbort: _, ignoreFetchAbort: S3, staleFetchTimeout: A2, status: e2, signal: O }, m2 = this.#s.get(t2);
-        if (m2 === void 0) {
+      async #q(t2, i2 = {}, e2 = i2.status) {
+        let { allowStale: s2 = this.allowStale, updateAgeOnGet: n2 = this.updateAgeOnGet, noDeleteOnStaleGet: h2 = this.noDeleteOnStaleGet, ttl: l = this.ttl, noDisposeOnSet: r2 = this.noDisposeOnSet, size: o = 0, sizeCalculation: f4 = this.sizeCalculation, noUpdateTTL: a = this.noUpdateTTL, noDeleteOnFetchRejection: T = this.noDeleteOnFetchRejection, allowStaleOnFetchRejection: u = this.allowStaleOnFetchRejection, ignoreFetchAbort: m2 = this.ignoreFetchAbort, allowStaleOnFetchAbort: S3 = this.allowStaleOnFetchAbort, context: A2, forceRefresh: F2 = false, signal: z } = i2;
+        if (e2 && (e2.op = "fetch", e2.key = t2, F2 && (e2.forceRefresh = true), e2.cache = this), !this.#G) return e2 && (e2.fetch = "get"), this.#j(t2, { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, status: e2 });
+        let d = { allowStale: s2, updateAgeOnGet: n2, noDeleteOnStaleGet: h2, ttl: l, noDisposeOnSet: r2, size: o, sizeCalculation: f4, noUpdateTTL: a, noDeleteOnFetchRejection: T, allowStaleOnFetchRejection: u, allowStaleOnFetchAbort: S3, ignoreFetchAbort: m2, status: e2, signal: z }, b2 = this.#s.get(t2);
+        if (b2 === void 0) {
           e2 && (e2.fetch = "miss");
-          let p = this.#k(t2, m2, a, v);
-          return p.__returned = p;
+          let g = this.#k(t2, b2, d, A2);
+          return g.__returned = g;
         } else {
-          let p = this.#t[m2];
-          if (this.#e(p)) {
-            let W = s2 && p.__staleWhileFetching !== void 0;
-            return e2 && (e2.fetch = "inflight", W && (e2.returnedStale = true)), W ? p.__staleWhileFetching : p.__returned = p;
+          let g = this.#t[b2];
+          if (this.#e(g)) {
+            let O = s2 && g.__staleWhileFetching !== void 0;
+            return e2 && (e2.fetch = "inflight", O && (e2.returnedStale = true)), O ? g.__staleWhileFetching : g.__returned = g;
           }
-          let w = this.#m(m2);
-          if (!E && !w) return e2 && (e2.fetch = "hit"), this.#j(m2), n2 && this.#C(m2), e2 && this.#O(e2, m2), p;
-          let F2 = this.#k(t2, m2, a, v), g = F2.__staleWhileFetching !== void 0 && s2;
-          return e2 && (e2.fetch = w ? "stale" : "refresh", g && w && (e2.returnedStale = true)), g ? F2.__staleWhileFetching : F2.__returned = F2;
+          let _ = this.#p(b2);
+          if (!F2 && !_) return e2 && (e2.fetch = "hit"), this.#x(b2), n2 && this.#L(b2), e2 && this.#O(e2, b2), g;
+          let w = this.#k(t2, b2, d, A2), y = w.__staleWhileFetching !== void 0 && s2;
+          return e2 && (e2.fetch = _ ? "stale" : "refresh", y && _ && (e2.returnedStale = true)), y ? w.__staleWhileFetching : w.__returned = w;
         }
       }
       forceFetch(t2, i2 = {}) {
-        let e2 = b2.tracing.hasSubscribers, { status: s2 = M() ? {} : void 0 } = i2;
+        let e2 = p.tracing.hasSubscribers, { status: s2 = L() ? {} : void 0 } = i2;
         s2 && i2.context && (s2.context = i2.context);
         let n2 = this.#Q(t2, i2, s2);
-        return s2 && e2 && (s2.trace = true, b2.tracing.tracePromise(() => n2, s2).catch(() => {
+        return s2 && e2 && (s2.trace = true, p.tracing.tracePromise(() => n2, s2).catch(() => {
         })), n2;
       }
       async #Q(t2, i2 = {}, e2 = i2.status) {
-        let s2 = await this.#N(t2, i2, e2);
+        let s2 = await this.#q(t2, i2, e2);
         if (s2 === void 0) throw new Error("fetch() returned undefined");
         return s2;
       }
       memo(t2, i2 = {}) {
-        let { status: e2 = b2.metrics.hasSubscribers ? {} : void 0 } = i2;
+        let { status: e2 = p.metrics.hasSubscribers ? {} : void 0 } = i2;
         e2 && (e2.op = "memo", e2.key = t2, i2.context && (e2.context = i2.context), e2.cache = this);
         let s2 = this.#Z(t2, i2, e2);
-        return e2 && (e2.value = s2), b2.metrics.hasSubscribers && b2.metrics.publish(e2), s2;
+        return e2 && (e2.value = s2), p.metrics.hasSubscribers && p.metrics.publish(e2), s2;
       }
       #Z(t2, i2 = {}, e2 = i2.status) {
         let s2 = this.#I;
         if (!s2) throw new Error("no memoMethod provided to constructor");
         let { context: n2, status: h2 = e2, forceRefresh: l, ...r2 } = i2;
         h2 && l && (h2.forceRefresh = true);
-        let o = this.#x(t2, r2), c = l || o === void 0;
-        if (h2 && (h2.memo = c ? "miss" : "hit", c || (h2.value = o)), !c) return o;
-        let d = s2(t2, o, { options: r2, context: n2 });
-        return h2 && (h2.value = d), this.#D(t2, d, r2), d;
+        let o = this.#j(t2, r2), f4 = l || o === void 0;
+        if (h2 && (h2.memo = f4 ? "miss" : "hit", f4 || (h2.value = o)), !f4) return o;
+        let a = s2(t2, o, { options: r2, context: n2 });
+        return h2 && (h2.value = a), this.#D(t2, a, r2), a;
       }
       get(t2, i2 = {}) {
-        let { status: e2 = b2.metrics.hasSubscribers ? {} : void 0 } = i2;
+        let { status: e2 = p.metrics.hasSubscribers ? {} : void 0 } = i2;
         e2 && (e2.op = "get", e2.key = t2, e2.cache = this);
-        let s2 = this.#x(t2, i2, e2);
-        return e2 && (s2 !== void 0 && (e2.value = s2), b2.metrics.hasSubscribers && b2.metrics.publish(e2)), s2;
+        let s2 = this.#j(t2, i2, e2);
+        return e2 && (s2 !== void 0 && (e2.value = s2), p.metrics.hasSubscribers && p.metrics.publish(e2)), s2;
       }
-      #x(t2, i2 = {}, e2 = i2.status) {
+      #j(t2, i2 = {}, e2 = i2.status) {
         let { allowStale: s2 = this.allowStale, updateAgeOnGet: n2 = this.updateAgeOnGet, noDeleteOnStaleGet: h2 = this.noDeleteOnStaleGet } = i2, l = this.#s.get(t2);
         if (l === void 0) {
           e2 && (e2.get = "miss");
           return;
         }
         let r2 = this.#t[l], o = this.#e(r2);
-        return e2 && this.#O(e2, l), this.#m(l) ? o ? (e2 && (e2.get = "stale-fetching"), s2 && r2.__staleWhileFetching !== void 0 ? (e2 && (e2.returnedStale = true), r2.__staleWhileFetching) : void 0) : (h2 || this.#z(t2, "expire"), e2 && (e2.get = "stale"), s2 ? (e2 && (e2.returnedStale = true), r2) : void 0) : (e2 && (e2.get = o ? "fetching" : "hit"), this.#j(l), n2 && this.#C(l), o ? r2.__staleWhileFetching : r2);
+        return e2 && this.#O(e2, l), this.#p(l) ? o ? (e2 && (e2.get = "stale-fetching"), s2 && r2.__staleWhileFetching !== void 0 ? (e2 && (e2.returnedStale = true), r2.__staleWhileFetching) : void 0) : (h2 || this.#A(t2, "expire"), e2 && (e2.get = "stale"), s2 ? (e2 && (e2.returnedStale = true), r2) : void 0) : (e2 && (e2.get = o ? "fetching" : "hit"), this.#x(l), n2 && this.#L(l), o ? r2.__staleWhileFetching : r2);
       }
       #$(t2, i2) {
-        this.#u[i2] = t2, this.#c[t2] = i2;
+        this.#u[i2] = t2, this.#f[t2] = i2;
       }
-      #j(t2) {
-        t2 !== this.#h && (this.#w++, t2 === this.#o ? this.#o = this.#c[t2] : this.#$(this.#u[t2], this.#c[t2]), this.#$(this.#h, t2), this.#h = t2);
+      #x(t2) {
+        t2 !== this.#h && (this.#w++, t2 === this.#l ? this.#l = this.#f[t2] : this.#$(this.#u[t2], this.#f[t2]), this.#$(this.#h, t2), this.#h = t2);
       }
       delete(t2) {
-        return this.#z(t2, "delete");
+        return this.#A(t2, "delete");
       }
-      #z(t2, i2) {
-        b2.metrics.hasSubscribers && b2.metrics.publish({ op: "delete", delete: i2, key: t2, cache: this });
+      #A(t2, i2) {
+        p.metrics.hasSubscribers && p.metrics.publish({ op: "delete", delete: i2, key: t2, cache: this });
         let e2 = false;
         if (this.#n !== 0) {
           let s2 = this.#s.get(t2);
@@ -63437,20 +63180,20 @@ var require_index_min = __commonJS({
             let n2 = this.#t[s2], h2 = this.#e(n2);
             h2 && n2.__abortController.abort(new Error("deleted"));
             let l = h2 ? n2.__staleWhileFetching : n2;
-            if (l !== void 0 && (this.#v || this.#a) && (this.#v && this.#p?.(l, t2, i2), this.#a && this.#r?.push([l, t2, i2])), this.#s.delete(t2), this.#i[s2] = void 0, this.#t[s2] = void 0, s2 === this.#h) this.#h = this.#u[s2];
-            else if (s2 === this.#o) this.#o = this.#c[s2];
+            if (l !== void 0 && (this.#v || this.#c) && (this.#v && this.#m?.(l, t2, i2), this.#c && this.#r?.push([l, t2, i2])), this.#s.delete(t2), this.#i[s2] = void 0, this.#t[s2] = void 0, s2 === this.#h) this.#h = this.#u[s2];
+            else if (s2 === this.#l) this.#l = this.#f[s2];
             else {
               let r2 = this.#u[s2];
-              this.#c[r2] = this.#c[s2];
-              let o = this.#c[s2];
+              this.#f[r2] = this.#f[s2];
+              let o = this.#f[s2];
               this.#u[o] = this.#u[s2];
             }
             this.#n--, this.#y.push(s2);
           }
         }
-        if (this.#a && this.#r?.length) {
+        if (this.#c && this.#r?.length) {
           let s2 = this.#r, n2;
-          for (; n2 = s2?.shift(); ) this.#S?.(...n2);
+          for (; n2 = s2?.shift(); ) this.#b?.(...n2);
         }
         return e2;
       }
@@ -63465,7 +63208,7 @@ var require_index_min = __commonJS({
           let n2 = s2 ? e2.__staleWhileFetching : e2;
           if (n2 !== void 0) {
             let h2 = this.#i[i2];
-            this.#v && this.#p?.(n2, h2, t2), this.#a && this.#r?.push([n2, h2, t2]);
+            this.#v && this.#m?.(n2, h2, t2), this.#c && this.#r?.push([n2, h2, t2]);
           }
         }
         if (this.#s.clear(), this.#t.fill(void 0), this.#i.fill(void 0), this.#d && this.#T) {
@@ -63473,9 +63216,9 @@ var require_index_min = __commonJS({
           for (let i2 of this.#g ?? []) i2 !== void 0 && clearTimeout(i2);
           this.#g?.fill(void 0);
         }
-        if (this.#F && this.#F.fill(0), this.#o = 0, this.#h = 0, this.#y.length = 0, this.#_ = 0, this.#n = 0, this.#a && this.#r) {
+        if (this.#F && this.#F.fill(0), this.#l = 0, this.#h = 0, this.#y.length = 0, this.#_ = 0, this.#n = 0, this.#c && this.#r) {
           let i2 = this.#r, e2;
-          for (; e2 = i2?.shift(); ) this.#S?.(...e2);
+          for (; e2 = i2?.shift(); ) this.#b?.(...e2);
         }
       }
     };
@@ -64105,9 +63848,9 @@ var require_lodash8 = __commonJS({
   }
 });
 
-// node_modules/lru-memoizer/lib/freeze.js
+// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/freeze.js
 var require_freeze = __commonJS({
-  "node_modules/lru-memoizer/lib/freeze.js"(exports2) {
+  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/freeze.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.deepFreeze = void 0;
@@ -64126,9 +63869,9 @@ var require_freeze = __commonJS({
   }
 });
 
-// node_modules/lru-memoizer/lib/sync.js
+// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/sync.js
 var require_sync = __commonJS({
-  "node_modules/lru-memoizer/lib/sync.js"(exports2) {
+  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/sync.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -64212,9 +63955,9 @@ var require_sync = __commonJS({
   }
 });
 
-// node_modules/lru-memoizer/lib/async.js
+// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/async.js
 var require_async = __commonJS({
-  "node_modules/lru-memoizer/lib/async.js"(exports2) {
+  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/async.js"(exports2) {
     "use strict";
     var __importDefault = exports2 && exports2.__importDefault || function(mod4) {
       return mod4 && mod4.__esModule ? mod4 : { "default": mod4 };
@@ -64323,9 +64066,9 @@ var require_async = __commonJS({
   }
 });
 
-// node_modules/lru-memoizer/lib/index.js
+// node_modules/jwks-rsa/node_modules/lru-memoizer/lib/index.js
 var require_lib3 = __commonJS({
-  "node_modules/lru-memoizer/lib/index.js"(exports2, module2) {
+  "node_modules/jwks-rsa/node_modules/lru-memoizer/lib/index.js"(exports2, module2) {
     "use strict";
     var async_1 = require_async();
     module2.exports = async_1.asyncMemoizer;
@@ -67116,7 +66859,16 @@ var require_auth2 = __commonJS({
 // server.ts
 var server_exports = {};
 __export(server_exports, {
-  default: () => server_default
+  broadcastScannerEvent: () => broadcastScannerEvent,
+  collectDexLegs: () => collectDexLegs,
+  default: () => server_default,
+  jsonRpcResultWithFallback: () => jsonRpcResultWithFallback,
+  readOnChainUsdPrice: () => readOnChainUsdPrice,
+  readRouteLegPrice: () => readRouteLegPrice,
+  refreshTrackedPools: () => refreshTrackedPools,
+  requoteState: () => requoteState,
+  scannerStreamClients: () => scannerStreamClients,
+  verifiedOverlay: () => verifiedOverlay
 });
 module.exports = __toCommonJS(server_exports);
 var import_express = __toESM(require_express2(), 1);
@@ -70035,7 +69787,7 @@ computeHmac.register = function(func) {
 };
 Object.freeze(computeHmac);
 
-// node_modules/@noble/hashes/esm/_assert.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/_assert.js
 function number(n2) {
   if (!Number.isSafeInteger(n2) || n2 < 0)
     throw new Error(`Wrong positive integer: ${n2}`);
@@ -70066,7 +69818,7 @@ function output(out, instance) {
   }
 }
 
-// node_modules/@noble/hashes/esm/_u64.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/_u64.js
 var U32_MASK64 = /* @__PURE__ */ BigInt(2 ** 32 - 1);
 var _32n = /* @__PURE__ */ BigInt(32);
 function fromBig(n2, le = false) {
@@ -70088,11 +69840,11 @@ var rotlSL = (h2, l, s2) => l << s2 | h2 >>> 32 - s2;
 var rotlBH = (h2, l, s2) => l << s2 - 32 | h2 >>> 64 - s2;
 var rotlBL = (h2, l, s2) => h2 << s2 - 32 | l >>> 64 - s2;
 
-// node_modules/@noble/hashes/esm/cryptoNode.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/cryptoNode.js
 var nc = __toESM(require("node:crypto"), 1);
 var crypto2 = nc && typeof nc === "object" && "webcrypto" in nc ? nc.webcrypto : void 0;
 
-// node_modules/@noble/hashes/esm/utils.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/utils.js
 var u8a = (a) => a instanceof Uint8Array;
 var u32 = (arr) => new Uint32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
 var createView = (arr) => new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
@@ -70172,7 +69924,7 @@ function randomBytes2(bytesLength = 32) {
   throw new Error("crypto.getRandomValues must be defined");
 }
 
-// node_modules/@noble/hashes/esm/sha3.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/sha3.js
 var [SHA3_PI, SHA3_ROTL, _SHA3_IOTA] = [[], [], []];
 var _0n = /* @__PURE__ */ BigInt(0);
 var _1n = /* @__PURE__ */ BigInt(1);
@@ -70374,7 +70126,7 @@ keccak256.register = function(func) {
 };
 Object.freeze(keccak256);
 
-// node_modules/@noble/hashes/esm/_sha2.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/_sha2.js
 function setBigUint64(view, byteOffset, value, isLE2) {
   if (typeof view.setBigUint64 === "function")
     return view.setBigUint64(byteOffset, value, isLE2);
@@ -70474,7 +70226,7 @@ var SHA2 = class extends Hash {
   }
 };
 
-// node_modules/@noble/hashes/esm/ripemd160.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/ripemd160.js
 var Rho = /* @__PURE__ */ new Uint8Array([7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8]);
 var Id = /* @__PURE__ */ Uint8Array.from({ length: 16 }, (_, i2) => i2);
 var Pi = /* @__PURE__ */ Id.map((i2) => (9 * i2 + 5) % 16);
@@ -70637,7 +70389,7 @@ randomBytes3.register = function(func) {
 };
 Object.freeze(randomBytes3);
 
-// node_modules/@noble/hashes/esm/sha256.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/sha256.js
 var Chi = (a, b2, c) => a & b2 ^ ~a & c;
 var Maj = (a, b2, c) => a & b2 ^ a & c ^ b2 & c;
 var SHA256_K = /* @__PURE__ */ new Uint32Array([
@@ -70789,7 +70541,7 @@ var SHA256 = class extends SHA2 {
 };
 var sha256 = /* @__PURE__ */ wrapConstructor(() => new SHA256());
 
-// node_modules/@noble/hashes/esm/hmac.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/hmac.js
 var HMAC = class extends Hash {
   constructor(hash2, _key) {
     super();
@@ -70854,7 +70606,7 @@ var HMAC = class extends Hash {
 var hmac = (hash2, key, message2) => new HMAC(hash2, key).update(message2).digest();
 hmac.create = (hash2, key) => new HMAC(hash2, key);
 
-// node_modules/@noble/hashes/esm/pbkdf2.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/pbkdf2.js
 function pbkdf2Init(hash2, _password, _salt, _opts) {
   hash(hash2);
   const opts = checkOpts({ dkLen: 32, asyncTick: 10 }, _opts);
@@ -70899,7 +70651,7 @@ function pbkdf22(hash2, password, salt, opts) {
   return pbkdf2Output(PRF, PRFSalt, DK, prfW, u);
 }
 
-// node_modules/@noble/hashes/esm/scrypt.js
+// node_modules/ethers/node_modules/@noble/hashes/esm/scrypt.js
 var rotl2 = (a, b2) => a << b2 | a >>> 32 - b2;
 function XorAndSalsa(prev, pi, input, ii, out, oi) {
   let y00 = prev[pi++] ^ input[ii++], y01 = prev[pi++] ^ input[ii++];
@@ -71161,7 +70913,7 @@ sha512.register = function(func) {
 };
 Object.freeze(sha2562);
 
-// node_modules/@noble/curves/esm/abstract/utils.js
+// node_modules/ethers/node_modules/@noble/curves/esm/abstract/utils.js
 var utils_exports = {};
 __export(utils_exports, {
   bitGet: () => bitGet,
@@ -71376,7 +71128,7 @@ function validateObject(object2, validators, optValidators = {}) {
   return object2;
 }
 
-// node_modules/@noble/curves/esm/abstract/modular.js
+// node_modules/ethers/node_modules/@noble/curves/esm/abstract/modular.js
 var _0n3 = BigInt(0);
 var _1n3 = BigInt(1);
 var _2n3 = BigInt(2);
@@ -71642,7 +71394,7 @@ function mapHashToField(key, fieldOrder, isLE2 = false) {
   return isLE2 ? numberToBytesLE(reduced, fieldLen) : numberToBytesBE(reduced, fieldLen);
 }
 
-// node_modules/@noble/curves/esm/abstract/curve.js
+// node_modules/ethers/node_modules/@noble/curves/esm/abstract/curve.js
 var _0n4 = BigInt(0);
 var _1n4 = BigInt(1);
 function wNAF(c, bits) {
@@ -71760,7 +71512,7 @@ function validateBasic(curve) {
   });
 }
 
-// node_modules/@noble/curves/esm/abstract/weierstrass.js
+// node_modules/ethers/node_modules/@noble/curves/esm/abstract/weierstrass.js
 function validatePointOpts(curve) {
   const opts = validateBasic(curve);
   validateObject(opts, {
@@ -72552,7 +72304,7 @@ function weierstrass(curveDef) {
   };
 }
 
-// node_modules/@noble/curves/esm/_shortw_utils.js
+// node_modules/ethers/node_modules/@noble/curves/esm/_shortw_utils.js
 function getHash(hash2) {
   return {
     hash: hash2,
@@ -72565,7 +72317,7 @@ function createCurve(curveDef, defHash) {
   return Object.freeze({ ...create(defHash), create });
 }
 
-// node_modules/@noble/curves/esm/secp256k1.js
+// node_modules/ethers/node_modules/@noble/curves/esm/secp256k1.js
 var secp256k1P = BigInt("0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f");
 var secp256k1N = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
 var _1n6 = BigInt(1);
@@ -90938,6 +90690,32 @@ var FLASH_EXECUTOR_ARTIFACT = {
     },
     {
       "inputs": [],
+      "name": "BaseFeeTooHigh",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "coinbase",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "amount",
+          "type": "uint256"
+        }
+      ],
+      "name": "BuilderTipPaymentFailed",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "ExpiredDeadline",
+      "type": "error"
+    },
+    {
+      "inputs": [],
       "name": "InactiveFlashLoan",
       "type": "error"
     },
@@ -90945,12 +90723,12 @@ var FLASH_EXECUTOR_ARTIFACT = {
       "inputs": [
         {
           "internalType": "uint256",
-          "name": "finalBalance",
+          "name": "balance",
           "type": "uint256"
         },
         {
           "internalType": "uint256",
-          "name": "requiredAmount",
+          "name": "required",
           "type": "uint256"
         }
       ],
@@ -90965,6 +90743,17 @@ var FLASH_EXECUTOR_ARTIFACT = {
     {
       "inputs": [],
       "name": "InvalidBatchLength",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "uint256",
+          "name": "hopCount",
+          "type": "uint256"
+        }
+      ],
+      "name": "InvalidHopCount",
       "type": "error"
     },
     {
@@ -90996,7 +90785,44 @@ var FLASH_EXECUTOR_ARTIFACT = {
     },
     {
       "inputs": [],
+      "name": "InvalidSwapDelta",
+      "type": "error"
+    },
+    {
+      "inputs": [],
       "name": "InvalidZeroAddress",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "asset",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "available",
+          "type": "uint256"
+        },
+        {
+          "internalType": "uint256",
+          "name": "required",
+          "type": "uint256"
+        }
+      ],
+      "name": "InventoryOnlyRequired",
+      "type": "error"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "asset",
+          "type": "address"
+        }
+      ],
+      "name": "NativeBuilderTipUnavailable",
       "type": "error"
     },
     {
@@ -91072,6 +90898,11 @@ var FLASH_EXECUTOR_ARTIFACT = {
         }
       ],
       "name": "UnauthorizedCallback",
+      "type": "error"
+    },
+    {
+      "inputs": [],
+      "name": "UnauthorizedOperator",
       "type": "error"
     },
     {
@@ -91165,6 +90996,25 @@ var FLASH_EXECUTOR_ARTIFACT = {
         {
           "indexed": true,
           "internalType": "address",
+          "name": "operator",
+          "type": "address"
+        },
+        {
+          "indexed": false,
+          "internalType": "bool",
+          "name": "allowed",
+          "type": "bool"
+        }
+      ],
+      "name": "OperatorSet",
+      "type": "event"
+    },
+    {
+      "anonymous": false,
+      "inputs": [
+        {
+          "indexed": true,
+          "internalType": "address",
           "name": "token",
           "type": "address"
         },
@@ -91186,6 +91036,32 @@ var FLASH_EXECUTOR_ARTIFACT = {
     },
     {
       "inputs": [],
+      "name": "FLAG_AUTO_SWEEP",
+      "outputs": [
+        {
+          "internalType": "uint8",
+          "name": "",
+          "type": "uint8"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "FLAG_INVENTORY_ONLY",
+      "outputs": [
+        {
+          "internalType": "uint8",
+          "name": "",
+          "type": "uint8"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [],
       "name": "aavePool",
       "outputs": [
         {
@@ -91195,6 +91071,29 @@ var FLASH_EXECUTOR_ARTIFACT = {
         }
       ],
       "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "int256",
+          "name": "amount0Delta",
+          "type": "int256"
+        },
+        {
+          "internalType": "int256",
+          "name": "amount1Delta",
+          "type": "int256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "data",
+          "type": "bytes"
+        }
+      ],
+      "name": "algebraSwapCallback",
+      "outputs": [],
+      "stateMutability": "nonpayable",
       "type": "function"
     },
     {
@@ -91230,56 +91129,9 @@ var FLASH_EXECUTOR_ARTIFACT = {
               "type": "uint256"
             },
             {
-              "components": [
-                {
-                  "internalType": "enum FlashArbitrageExecutor.LenderType",
-                  "name": "lender",
-                  "type": "uint8"
-                },
-                {
-                  "internalType": "address",
-                  "name": "asset",
-                  "type": "address"
-                },
-                {
-                  "internalType": "address",
-                  "name": "quoteAsset",
-                  "type": "address"
-                },
-                {
-                  "internalType": "address",
-                  "name": "buyRouter",
-                  "type": "address"
-                },
-                {
-                  "internalType": "address",
-                  "name": "sellRouter",
-                  "type": "address"
-                },
-                {
-                  "internalType": "bytes",
-                  "name": "buyCalldata",
-                  "type": "bytes"
-                },
-                {
-                  "internalType": "bytes",
-                  "name": "sellCalldata",
-                  "type": "bytes"
-                },
-                {
-                  "internalType": "uint256",
-                  "name": "minProfit",
-                  "type": "uint256"
-                },
-                {
-                  "internalType": "address",
-                  "name": "expectedPool",
-                  "type": "address"
-                }
-              ],
-              "internalType": "struct FlashArbitrageExecutor.ArbParams",
-              "name": "params",
-              "type": "tuple"
+              "internalType": "bytes",
+              "name": "route",
+              "type": "bytes"
             }
           ],
           "internalType": "struct FlashArbitrageExecutor.BatchArbCall[]",
@@ -91316,56 +91168,9 @@ var FLASH_EXECUTOR_ARTIFACT = {
           "type": "uint256"
         },
         {
-          "components": [
-            {
-              "internalType": "enum FlashArbitrageExecutor.LenderType",
-              "name": "lender",
-              "type": "uint8"
-            },
-            {
-              "internalType": "address",
-              "name": "asset",
-              "type": "address"
-            },
-            {
-              "internalType": "address",
-              "name": "quoteAsset",
-              "type": "address"
-            },
-            {
-              "internalType": "address",
-              "name": "buyRouter",
-              "type": "address"
-            },
-            {
-              "internalType": "address",
-              "name": "sellRouter",
-              "type": "address"
-            },
-            {
-              "internalType": "bytes",
-              "name": "buyCalldata",
-              "type": "bytes"
-            },
-            {
-              "internalType": "bytes",
-              "name": "sellCalldata",
-              "type": "bytes"
-            },
-            {
-              "internalType": "uint256",
-              "name": "minProfit",
-              "type": "uint256"
-            },
-            {
-              "internalType": "address",
-              "name": "expectedPool",
-              "type": "address"
-            }
-          ],
-          "internalType": "struct FlashArbitrageExecutor.ArbParams",
-          "name": "params",
-          "type": "tuple"
+          "internalType": "bytes",
+          "name": "packedRoute",
+          "type": "bytes"
         }
       ],
       "name": "executeFlashArbitrage",
@@ -91419,6 +91224,25 @@ var FLASH_EXECUTOR_ARTIFACT = {
       "type": "function"
     },
     {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "",
+          "type": "address"
+        }
+      ],
+      "name": "isOperator",
+      "outputs": [
+        {
+          "internalType": "bool",
+          "name": "",
+          "type": "bool"
+        }
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
       "inputs": [],
       "name": "owner",
       "outputs": [
@@ -91429,6 +91253,29 @@ var FLASH_EXECUTOR_ARTIFACT = {
         }
       ],
       "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "int256",
+          "name": "amount0Delta",
+          "type": "int256"
+        },
+        {
+          "internalType": "int256",
+          "name": "amount1Delta",
+          "type": "int256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "data",
+          "type": "bytes"
+        }
+      ],
+      "name": "pancakeV3SwapCallback",
+      "outputs": [],
+      "stateMutability": "nonpayable",
       "type": "function"
     },
     {
@@ -91462,9 +91309,69 @@ var FLASH_EXECUTOR_ARTIFACT = {
     {
       "inputs": [
         {
+          "internalType": "address",
+          "name": "target",
+          "type": "address"
+        },
+        {
+          "internalType": "bytes",
+          "name": "data",
+          "type": "bytes"
+        }
+      ],
+      "name": "rescueCall",
+      "outputs": [
+        {
+          "internalType": "bytes",
+          "name": "result",
+          "type": "bytes"
+        }
+      ],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "operator",
+          "type": "address"
+        },
+        {
+          "internalType": "bool",
+          "name": "allowed",
+          "type": "bool"
+        }
+      ],
+      "name": "setOperator",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
           "internalType": "address payable",
           "name": "to",
           "type": "address"
+        }
+      ],
+      "name": "sweepETH",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address payable",
+          "name": "to",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "amount",
+          "type": "uint256"
         }
       ],
       "name": "sweepETH",
@@ -91493,13 +91400,41 @@ var FLASH_EXECUTOR_ARTIFACT = {
     {
       "inputs": [
         {
+          "internalType": "address",
+          "name": "token",
+          "type": "address"
+        },
+        {
+          "internalType": "address",
+          "name": "to",
+          "type": "address"
+        },
+        {
           "internalType": "uint256",
-          "name": "fee0",
+          "name": "amount",
+          "type": "uint256"
+        }
+      ],
+      "name": "sweepToken",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "address",
+          "name": "sender",
+          "type": "address"
+        },
+        {
+          "internalType": "uint256",
+          "name": "amount0",
           "type": "uint256"
         },
         {
           "internalType": "uint256",
-          "name": "fee1",
+          "name": "amount1",
           "type": "uint256"
         },
         {
@@ -91508,13 +91443,40 @@ var FLASH_EXECUTOR_ARTIFACT = {
           "type": "bytes"
         }
       ],
-      "name": "uniswapV3FlashCallback",
+      "name": "uniswapV2Call",
       "outputs": [],
       "stateMutability": "nonpayable",
       "type": "function"
+    },
+    {
+      "inputs": [
+        {
+          "internalType": "int256",
+          "name": "amount0Delta",
+          "type": "int256"
+        },
+        {
+          "internalType": "int256",
+          "name": "amount1Delta",
+          "type": "int256"
+        },
+        {
+          "internalType": "bytes",
+          "name": "data",
+          "type": "bytes"
+        }
+      ],
+      "name": "uniswapV3SwapCallback",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "stateMutability": "payable",
+      "type": "receive"
     }
   ],
-  "bytecode": "0x60e060405260015f55348015610013575f5ffd5b50604051612a6d380380612a6d833981016040819052610032916100a4565b6001600160a01b03821615801561005057506001600160a01b038116155b1561006e5760405163f6b2911f60e01b815260040160405180910390fd5b336080526001600160a01b0391821660a0521660c0526100d5565b80516001600160a01b038116811461009f575f5ffd5b919050565b5f5f604083850312156100b5575f5ffd5b6100be83610089565b91506100cc60208401610089565b90509250929050565b60805160a05160c05161290d6101605f395f818160b9015281816107b9015281816107fb015281816109a701528181611727015261181701525f818161015a0152818161032f015281816103710152818161046901528181611641015261169d01525f8181610133015281816101ee015281816104f601528181610a8b0152610c3d015261290d5ff3fe608060405234801561000f575f5ffd5b506004361061009b575f3560e01c8063a03e4bc311610063578063a03e4bc314610155578063e9cbafb01461017c578063f04f27071461018f578063f27aaa0a146101a2578063fd7545f6146101c2575f5ffd5b80631163b2b01461009f578063158274a5146100b45780631b11d0ff146100f8578063258836fe1461011b5780638da5cb5b1461012e575b5f5ffd5b6100b26100ad366004611e76565b6101e3565b005b6100db7f000000000000000000000000000000000000000000000000000000000000000081565b6040516001600160a01b0390911681526020015b60405180910390f35b61010b610106366004611eec565b610323565b60405190151581526020016100ef565b6100b2610129366004611f62565b6104eb565b6100db7f000000000000000000000000000000000000000000000000000000000000000081565b6100db7f000000000000000000000000000000000000000000000000000000000000000081565b6100b261018a366004611f99565b61063d565b6100b261019d366004612027565b6107ae565b6101b56101b03660046120f1565b610a7e565b6040516100ef9190612169565b6101d56101d0366004612189565b610c31565b6040519081526020016100ef565b336001600160a01b037f0000000000000000000000000000000000000000000000000000000000000000161461022c5760405163de271cf560e01b815260040160405180910390fd5b6001600160a01b0381166102535760405163f6b2911f60e01b815260040160405180910390fd5b47801561031f575f826001600160a01b0316826040515f6040518083038185875af1925050503d805f81146102a3576040519150601f19603f3d011682016040523d82523d5f602084013e6102a8565b606091505b50509050806102da576040516340a1c6c960e01b81526001600160a01b03841660048201526024015b60405180910390fd5b826001600160a01b03167fe901d1b59f1ff1fd9148d2556987aeae9812e642db2b40296421f8325d8c70f78360405161031591815260200190565b60405180910390a2505b5050565b5f336001600160a01b037f0000000000000000000000000000000000000000000000000000000000000000161461039e576040516375287b7b60e01b81523360048201526001600160a01b037f00000000000000000000000000000000000000000000000000000000000000001660248201526044016102d1565b6001600160a01b03841630146103d2576040516302a868ed60e41b81526001600160a01b03851660048201526024016102d1565b5f6103df838501856122b9565b90505f5f8989846040516020016103f99493929190612422565b6040516020818303038152906040528051906020012090505f5f1b600154148061042557508060015414155b156104435760405163316f748360e01b815260040160405180910390fd5b5f6001819055610453888a61251f565b90505f610461848b84610cba565b905061048e8b7f000000000000000000000000000000000000000000000000000000000000000084610ffe565b6001600160a01b038b165f604080518d8152602081018d90529081018490527f39ae85c1972eb4fa2c4129515ee69e1b74870f4cc9d0e9110e55c22e8e99cd689060600160405180910390a35060019a9950505050505050505050565b336001600160a01b037f000000000000000000000000000000000000000000000000000000000000000016146105345760405163de271cf560e01b815260040160405180910390fd5b6001600160a01b038216158061055157506001600160a01b038116155b1561056f5760405163f6b2911f60e01b815260040160405180910390fd5b6040516370a0823160e01b81523060048201525f906001600160a01b038416906370a0823190602401602060405180830381865afa1580156105b3573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906105d79190612532565b90508015610638576105ea8383836112d5565b816001600160a01b0316836001600160a01b03167fd092d7fceb5ea5a962639fcc27a7bb315e7637e699e3b108cd570c38c75843008360405161062f91815260200190565b60405180910390a35b505050565b5f61064a828401846122b9565b90508061010001516001600160a01b0316336001600160a01b03161461069b576101008101516040516375287b7b60e01b81523360048201526001600160a01b0390911660248201526044016102d1565b5f60025490505f6002836020015183856040516020016106be9493929190612422565b6040516020818303038152906040528051906020012090505f5f1b60015414806106ea57508060015414155b156107085760405163316f748360e01b815260040160405180910390fd5b5f600181905560045460ff1661071e5786610720565b875b90505f61072d828561251f565b90505f61073b868684610cba565b90506107518660200151876101000151846112d5565b60208601516001600160a01b0316600260408051888152602081018790529081018490527f39ae85c1972eb4fa2c4129515ee69e1b74870f4cc9d0e9110e55c22e8e99cd689060600160405180910390a350505050505050505050565b336001600160a01b037f00000000000000000000000000000000000000000000000000000000000000001614610828576040516375287b7b60e01b81523360048201526001600160a01b037f00000000000000000000000000000000000000000000000000000000000000001660248201526044016102d1565b600187141580610839575060018514155b80610845575060018314155b156108635760405163ef4ced1d60e01b815260040160405180910390fd5b5f610870828401846122b9565b90505f60018a8a5f81811061088757610887612549565b905060200201602081019061089c9190611e76565b89895f8181106108ae576108ae612549565b90506020020135846040516020016108c99493929190612422565b6040516020818303038152906040528051906020012090505f5f1b60015414806108f557508060015414155b156109135760405163316f748360e01b815260040160405180910390fd5b5f60018190558686828161092957610929612549565b9050602002013589895f81811061094257610942612549565b90506020020135610953919061251f565b90505f610979848b8b5f81811061096c5761096c612549565b9050602002013584610cba565b90506109cc8c8c5f81811061099057610990612549565b90506020020160208101906109a59190611e76565b7f0000000000000000000000000000000000000000000000000000000000000000846112d5565b8b8b5f8181106109de576109de612549565b90506020020160208101906109f39190611e76565b6001600160a01b031660017f39ae85c1972eb4fa2c4129515ee69e1b74870f4cc9d0e9110e55c22e8e99cd688c8c5f818110610a3157610a31612549565b905060200201358b8b5f818110610a4a57610a4a612549565b60408051948552602091820293909301359084015250810185905260600160405180910390a3505050505050505050505050565b6060336001600160a01b037f00000000000000000000000000000000000000000000000000000000000000001614610ac95760405163de271cf560e01b815260040160405180910390fd5b5f54600114610aeb57604051630e62d69f60e01b815260040160405180910390fd5b60025f5581801580610afd5750600a81115b15610b1b5760405163ca3487f760e01b815260040160405180910390fd5b806001600160401b03811115610b3357610b336121f3565b604051908082528060200260200182016040528015610b5c578160200160208202803683370190505b5091505f5b81811015610bed5736858583818110610b7c57610b7c612549565b9050602002810190610b8e919061255d565b9050610bc7610ba0602083018361257b565b610bb06040840160208501611e76565b6040840135610bc26060860186612594565b6113c4565b848381518110610bd957610bd9612549565b602090810291909101015250600101610b61565b50807fd7d6e2c5920e3ca8dc43a808a3ff9156e0d1af6edc97044228dc157f72216dad83604051610c1e9190612169565b60405180910390a25060015f5592915050565b5f336001600160a01b037f00000000000000000000000000000000000000000000000000000000000000001614610c7b5760405163de271cf560e01b815260040160405180910390fd5b5f54600114610c9d57604051630e62d69f60e01b815260040160405180910390fd5b60025f55610cad858585856113c4565b60015f5595945050505050565b60408084015190516370a0823160e01b81523060048201525f9182916001600160a01b03909116906370a0823190602401602060405180830381865afa158015610d06573d5f5f3e3d5ffd5b505050506040513d601f19601f82011682018060405250810190610d2a9190612532565b9050610d3f8560200151866060015186610ffe565b5f5f86606001516001600160a01b03168760a00151604051610d6191906125a9565b5f604051808303815f865af19150503d805f8114610d9a576040519150601f19603f3d011682016040523d82523d5f602084013e610d9f565b606091505b509150915081610dc6575f81604051636b665a9760e01b81526004016102d19291906125bf565b610dd887602001518860600151611b87565b60408088015190516370a0823160e01b81523060048201525f916001600160a01b0316906370a0823190602401602060405180830381865afa158015610e20573d5f5f3e3d5ffd5b505050506040513d601f19601f82011682018060405250810190610e449190612532565b90505f848211610e54575f610e5e565b610e5e85836125e2565b90505f610e6f8a60c0015183611c83565b9050610e848a604001518b6080015184610ffe565b5f5f8b608001516001600160a01b031683604051610ea291906125a9565b5f604051808303815f865af19150503d805f8114610edb576040519150601f19603f3d011682016040523d82523d5f602084013e610ee0565b606091505b509150915081610f0857600181604051636b665a9760e01b81526004016102d19291906125bf565b610f1a8c604001518d60800151611b87565b60208c01516040516370a0823160e01b81523060048201525f916001600160a01b0316906370a0823190602401602060405180830381865afa158015610f62573d5f5f3e3d5ffd5b505050506040513d601f19601f82011682018060405250810190610f869190612532565b90505f8d60e001518c600354610f9c919061251f565b610fa6919061251f565b905080821015610fd35760405163a19e0ccd60e01b815260048101839052602481018290526044016102d1565b8b60035483610fe291906125e2565b610fec91906125e2565b9e9d5050505050505050505050505050565b805f0361100f576106388383611b87565b604080516001600160a01b038481166024830152604480830185905283518084039091018152606490920183526020820180516001600160e01b031663095ea7b360e01b17905291515f9283929087169161106a91906125a9565b5f604051808303815f865af19150503d805f81146110a3576040519150601f19603f3d011682016040523d82523d5f602084013e6110a8565b606091505b50915091508115806110d657508051158015906110d65750808060200190518101906110d491906125f5565b155b156112ce57604080516001600160a01b0386811660248301525f604480840182905284518085039091018152606490930184526020830180516001600160e01b031663095ea7b360e01b1790529251839291891691611134916125a9565b5f604051808303815f865af19150503d805f811461116d576040519150601f19603f3d011682016040523d82523d5f602084013e611172565b606091505b50915091508115806111a057508051158015906111a057508080602001905181019061119e91906125f5565b155b156111d1576040516303b10c9360e61b81526001600160a01b038089166004830152871660248201526044016102d1565b604080516001600160a01b038881166024830152604480830189905283518084039091018152606490920183526020820180516001600160e01b031663095ea7b360e01b17905291515f928392908b169161122c91906125a9565b5f604051808303815f865af19150503d805f8114611265576040519150601f19603f3d011682016040523d82523d5f602084013e61126a565b606091505b5091509150811580611298575080511580159061129857508080602001905181019061129691906125f5565b155b156112c9576040516303b10c9360e61b81526001600160a01b03808b166004830152891660248201526044016102d1565b505050505b5050505050565b604080516001600160a01b038481166024830152604480830185905283518084039091018152606490920183526020820180516001600160e01b031663a9059cbb60e01b17905291515f9283929087169161133091906125a9565b5f604051808303815f865af19150503d805f8114611369576040519150601f19603f3d011682016040523d82523d5f602084013e61136e565b606091505b509150915081158061139c575080511580159061139c57508080602001905181019061139a91906125f5565b155b156112ce5760405162f5c17360e01b81526001600160a01b03861660048201526024016102d1565b5f825f036113e557604051631f2a200560e01b815260040160405180910390fd5b6001600160a01b038416158061141257505f6114076060840160408501611e76565b6001600160a01b0316145b8061143457505f6114296080840160608501611e76565b6001600160a01b0316145b8061145657505f61144b60a0840160808501611e76565b6001600160a01b0316145b156114745760405163f6b2911f60e01b815260040160405180910390fd5b611481602083018361257b565b6002811115611492576114926123c0565b8560028111156114a4576114a46123c0565b1415806114d257506114bc6040830160208401611e76565b6001600160a01b0316846001600160a01b031614155b806114fd57506114e86060830160408401611e76565b6001600160a01b0316846001600160a01b0316145b8061151f5750306115146080840160608501611e76565b6001600160a01b0316145b8061154157503061153660a0840160808501611e76565b6001600160a01b0316145b1561155f5760405163ef4ced1d60e01b815260040160405180910390fd5b6040516370a0823160e01b81523060048201525f906001600160a01b038616906370a0823190602401602060405180830381865afa1580156115a3573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906115c79190612532565b90505f836040516020016115db9190612773565b60408051601f198184030181529082905260038490556002879055915061160c908890889088908890602001612785565b60408051601f1981840301815291905280516020909101206001555f87600281111561163a5761163a6123c0565b0361170c577f00000000000000000000000000000000000000000000000000000000000000006001600160a01b03166116865760405163f6b2911f60e01b815260040160405180910390fd5b6040516310ac2ddf60e21b81526001600160a01b037f000000000000000000000000000000000000000000000000000000000000000016906342b0b77c906116da9030908a908a9087905f906004016127c2565b5f604051808303815f87803b1580156116f1575f5ffd5b505af1158015611703573d5f5f3e3d5ffd5b50505050611aa7565b6001876002811115611720576117206123c0565b03611886577f00000000000000000000000000000000000000000000000000000000000000006001600160a01b031661176c5760405163f6b2911f60e01b815260040160405180910390fd5b6040805160018082528183019092525f916020808301908036833750506040805160018082528183019092529293505f9291506020808301908036833701905050905087825f815181106117c2576117c2612549565b60200260200101906001600160a01b031690816001600160a01b03168152505086815f815181106117f5576117f5612549565b6020908102919091010152604051632e1c224f60e11b81526001600160a01b037f00000000000000000000000000000000000000000000000000000000000000001690635c38449e9061185290309086908690899060040161280a565b5f604051808303815f87803b158015611869575f5ffd5b505af115801561187b573d5f5f3e3d5ffd5b505050505050611aa7565b5f61189961012086016101008701611e76565b6001600160a01b0316036118c05760405163f6b2911f60e01b815260040160405180910390fd5b5f6118d361012086016101008701611e76565b90505f876001600160a01b0316826001600160a01b0316630dfe16816040518163ffffffff1660e01b8152600401602060405180830381865afa15801561191c573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906119409190612890565b6001600160a01b03161490505f886001600160a01b0316836001600160a01b031663d21220a76040518163ffffffff1660e01b8152600401602060405180830381865afa158015611993573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906119b79190612890565b6001600160a01b0316149050811580156119cf575080155b15611a13576119e661012088016101008901611e76565b604051630de0e8f960e41b81526001600160a01b039182166004820152908a1660248201526044016102d1565b6004805460ff19168315151790555f82611a2d575f611a2f565b885b90505f82611a3d575f611a3f565b895b6040516312439b2f60e21b81529091506001600160a01b0386169063490e6cbc90611a74903090869086908c906004016128ab565b5f604051808303815f87803b158015611a8b575f5ffd5b505af1158015611a9d573d5f5f3e3d5ffd5b5050505050505050505b5f6001819055600281905560038190556004805460ff191681556040516370a0823160e01b815230918101919091526001600160a01b038816906370a0823190602401602060405180830381865afa158015611b05573d5f5f3e3d5ffd5b505050506040513d601f19601f82011682018060405250810190611b299190612532565b9050611b3960e08601358461251f565b811015611b715780611b4f60e08701358561251f565b60405163a19e0ccd60e01b8152600481019290925260248201526044016102d1565b611b7b83826125e2565b98975050505050505050565b604080516001600160a01b0383811660248301525f604480840182905284518085039091018152606490930184526020830180516001600160e01b031663095ea7b360e01b1790529251839291861691611be0916125a9565b5f604051808303815f865af19150503d805f8114611c19576040519150601f19603f3d011682016040523d82523d5f602084013e611c1e565b606091505b5091509150811580611c4c5750805115801590611c4c575080806020019051810190611c4a91906125f5565b155b15611c7d576040516303b10c9360e61b81526001600160a01b038086166004830152841660248201526044016102d1565b50505050565b8151829060041180611c93575081155b611e59575f81600381518110611cab57611cab612549565b602001015160f81c60f81b60f81c60ff16600883600281518110611cd157611cd1612549565b602001015160f81c60f81b60f81c60ff1663ffffffff16901b601084600181518110611cff57611cff612549565b602001015160f81c60f81b60f81c60ff1663ffffffff16901b6018855f81518110611d2c57611d2c612549565b016020015160f81c901b171717905060e081901b6304e45aaf60e01b6001600160e01b031982161480611d6f575063178ca23160e31b6001600160e01b03198216145b15611d895760e4835110611d84578360a48401525b611e56565b6001600160e01b0319811663414bf38960e01b03611db657610104835110611d84578360c4840152611e56565b6338ed173960e01b6001600160e01b031982161480611de5575063cac88ea960e01b6001600160e01b03198216145b15611dfe5760a4835110611d8457836024840152611e56565b6001600160e01b031981166352bbbe2960e01b03611e2c576101a4835110611d845783610184840152611e56565b6001600160e01b0319811663c872a3c560e01b03611e5657610584835110611e5657836104a48401525b50505b92915050565b6001600160a01b0381168114611e73575f5ffd5b50565b5f60208284031215611e86575f5ffd5b8135611e9181611e5f565b9392505050565b8035611ea381611e5f565b919050565b5f5f83601f840112611eb8575f5ffd5b5081356001600160401b03811115611ece575f5ffd5b602083019150836020828501011115611ee5575f5ffd5b9250929050565b5f5f5f5f5f5f60a08789031215611f01575f5ffd5b8635611f0c81611e5f565b955060208701359450604087013593506060870135611f2a81611e5f565b925060808701356001600160401b03811115611f44575f5ffd5b611f5089828a01611ea8565b979a9699509497509295939492505050565b5f5f60408385031215611f73575f5ffd5b8235611f7e81611e5f565b91506020830135611f8e81611e5f565b809150509250929050565b5f5f5f5f60608587031215611fac575f5ffd5b843593506020850135925060408501356001600160401b03811115611fcf575f5ffd5b611fdb87828801611ea8565b95989497509550505050565b5f5f83601f840112611ff7575f5ffd5b5081356001600160401b0381111561200d575f5ffd5b6020830191508360208260051b8501011115611ee5575f5ffd5b5f5f5f5f5f5f5f5f6080898b03121561203e575f5ffd5b88356001600160401b03811115612053575f5ffd5b61205f8b828c01611fe7565b90995097505060208901356001600160401b0381111561207d575f5ffd5b6120898b828c01611fe7565b90975095505060408901356001600160401b038111156120a7575f5ffd5b6120b38b828c01611fe7565b90955093505060608901356001600160401b038111156120d1575f5ffd5b6120dd8b828c01611ea8565b999c989b5096995094979396929594505050565b5f5f60208385031215612102575f5ffd5b82356001600160401b03811115612117575f5ffd5b61212385828601611fe7565b90969095509350505050565b5f8151808452602084019350602083015f5b8281101561215f578151865260209586019590910190600101612141565b5093949350505050565b602081525f611e91602083018461212f565b803560038110611ea3575f5ffd5b5f5f5f5f6080858703121561219c575f5ffd5b6121a58561217b565b935060208501356121b581611e5f565b92506040850135915060608501356001600160401b038111156121d6575f5ffd5b850161012081880312156121e8575f5ffd5b939692955090935050565b634e487b7160e01b5f52604160045260245ffd5b60405161012081016001600160401b038111828210171561222a5761222a6121f3565b60405290565b5f82601f83011261223f575f5ffd5b81356001600160401b03811115612258576122586121f3565b604051601f8201601f19908116603f011681016001600160401b0381118282101715612286576122866121f3565b60405281815283820160200185101561229d575f5ffd5b816020850160208301375f918101602001919091529392505050565b5f602082840312156122c9575f5ffd5b81356001600160401b038111156122de575f5ffd5b820161012081850312156122f0575f5ffd5b6122f8612207565b6123018261217b565b815261230f60208301611e98565b602082015261232060408301611e98565b604082015261233160608301611e98565b606082015261234260808301611e98565b608082015260a08201356001600160401b0381111561235f575f5ffd5b61236b86828501612230565b60a08301525060c08201356001600160401b03811115612389575f5ffd5b61239586828501612230565b60c08301525060e082810135908201526123b26101008301611e98565b610100820152949350505050565b634e487b7160e01b5f52602160045260245ffd5b600381106123f057634e487b7160e01b5f52602160045260245ffd5b9052565b5f81518084528060208401602086015e5f602082860101526020601f19601f83011685010191505092915050565b61242c81866123d4565b60018060a01b0384166020820152826040820152608060608201526124556080820183516123d4565b5f602083015161247060a08401826001600160a01b03169052565b5060408301516001600160a01b0390811660c08401526060840151811660e084015260808401511661010083015260a0830151610120808401526124b86101a08401826123f4565b905060c0840151607f19848303016101408501526124d682826123f4565b91505060e08401516101608401526101008401516125006101808501826001600160a01b03169052565b509695505050505050565b634e487b7160e01b5f52601160045260245ffd5b80820180821115611e5957611e5961250b565b5f60208284031215612542575f5ffd5b5051919050565b634e487b7160e01b5f52603260045260245ffd5b5f8235607e19833603018112612571575f5ffd5b9190910192915050565b5f6020828403121561258b575f5ffd5b611e918261217b565b5f823561011e19833603018112612571575f5ffd5b5f82518060208501845e5f920191825250919050565b60ff83168152604060208201525f6125da60408301846123f4565b949350505050565b81810381811115611e5957611e5961250b565b5f60208284031215612605575f5ffd5b81518015158114611e91575f5ffd5b5f5f8335601e19843603018112612629575f5ffd5b83016020810192503590506001600160401b03811115612647575f5ffd5b803603821315611ee5575f5ffd5b81835281816020850137505f828201602090810191909152601f909101601f19169091010190565b61268f8261268a8361217b565b6123d4565b5f61269c60208301611e98565b6001600160a01b031660208401526126b660408301611e98565b6001600160a01b031660408401526126d060608301611e98565b6001600160a01b031660608401526126ea60808301611e98565b6001600160a01b0316608084015261270560a0830183612614565b61012060a086015261271c61012086018284612655565b91505061272c60c0840184612614565b85830360c087015261273f838284612655565b60e08681013590880152925061275b9150506101008401611e98565b6001600160a01b038116610100860152509392505050565b602081525f611e91602083018461267d565b61278f81866123d4565b60018060a01b0384166020820152826040820152608060608201525f6127b8608083018461267d565b9695505050505050565b6001600160a01b038681168252851660208201526040810184905260a0606082018190525f906127f4908301856123f4565b905061ffff831660808301529695505050505050565b6001600160a01b03851681526080602080830182905285519183018290525f919086019060a0840190835b8181101561285c5783516001600160a01b0316835260209384019390920191600101612835565b50508381036040850152612870818761212f565b915050828103606084015261288581856123f4565b979650505050505050565b5f602082840312156128a0575f5ffd5b8151611e9181611e5f565b60018060a01b0385168152836020820152826040820152608060608201525f6127b860808301846123f456fea2646970667358221220a553ed22fa33219d071218f276c2d6a6bb739bf3142d904fd7eb77d29d98898564736f6c63430008270033"
+  "bytecode": "0x60e0346100ff57601f61474538819003918201601f19168301916001600160401b038311848410176101035780849260409485528339810103126100ff57610052602061004b83610117565b9201610117565b903360805260a05260c052335f525f60205260405f20600160ff19825416179055604051614619908161012c823960805181818161020d015281816105dd0152818161090801528181610d3501528181610dd901528181610ed5015281816110ae01528181612c9f0152612f5e015260a051818181610739015281816110f20152611850015260c0518181816106b801528181611a4101528181611e8b015281816123b5015261406c0152f35b5f80fd5b634e487b7160e01b5f52604160045260245ffd5b51906001600160a01b03821682036100ff5756fe608060405260033611610019575b3615610017575f80fd5b005b5f3560e01c8063075a7a651461014f57806310d1e85c1461014a5780631163b2b014610145578063158274a5146101405780631b11d0ff1461013b57806323a69e75146100fa578063258836fe146101365780632c1a819b146101315780632c8958f6146100fa578063558a72971461012c5780635b116ab81461012757806364aff9ec146101225780636d70f7ae1461011d57806386f6f2d0146101185780638da5cb5b14610113578063a03e4bc31461010e578063eba279c414610109578063f04f270714610104578063f0cc6b7d146100ff5763fa461e330361000d575b6108c3565b6111d9565b61113c565b611121565b6110dd565b611099565b61100e565b610fcf565b610ea5565b610db7565b610d08565b610a4e565b6108dd565b6106e7565b6106a3565b6105be565b6102c6565b6101ce565b6001600160a01b0381160361016557565b5f80fd5b9181601f84011215610165578235916001600160401b038311610165576020838186019501011161016557565b805180835260209291819084018484015e5f828201840152601f01601f1916010190565b9060206101cb928181520190610196565b90565b34610165576040366003190112610165576004356101eb81610154565b6024356001600160401b0381116101655761020a903690600401610169565b917f00000000000000000000000000000000000000000000000000000000000000006001600160a01b031633036102b7575f5c6102a85760015f5d6001600160a01b0381161561029957825f80949381946040519384928337810182815203925af161027461127d565b90156102915761028d905f805d604051918291826101ba565b0390f35b602081519101fd5b63f6b2911f60e01b5f5260045ffd5b630e62d69f60e01b5f5260045ffd5b63de271cf560e01b5f5260045ffd5b34610165576080366003190112610165576004356102e381610154565b602435604435916064356001600160401b03811161016557610309903690600401610169565b9160015c6001600160a01b038116330361059f5750306001600160a01b0382160361058357509061033991612173565b9160c08301805151156105745761035090516112c0565b518051339061036f906001600160a01b03165b6001600160a01b031690565b14801590610555575b6105465760608101516001600160a01b031684526040019161039a8351151590565b1561053e5750915b821561052f57604051630240bc6b60e21b8152606081600481335afa91821561052a57845f5160206145c45f395f51905f52936003955f945f926104cc575b50826001600160701b0361042461041f61044096836104309761040761042b9851151590565b9b8c156104c557809c5b156104bd57509a5b166113b4565b61137f565b96166113c7565b61139c565b61043a81856113e8565b936113f7565b6104ad575b61048961046f82865c6104588983612848565b815186906001600160a01b0316612dd3565b612dd3565b825190939033906001600160a01b0316613046565b613046565b51604080519586525f60208701528501919091526001600160a01b031692606090a3005b906104b790611401565b90610445565b90509a610419565b819c610411565b61040795506104309250926001600160701b0361042461041f838361042b9661050f6104409a60603d606011610523575b6105078183611208565b81019061132a565b509c909c99505096505096505050506103e1565b503d6104fd565b611360565b630b6431ed60e31b5f5260045ffd5b9050916103a2565b63316f748360e01b5f5260045ffd5b506020810151610564816112fa565b61056d816112fa565b1515610378565b63ef4ced1d60e01b5f5260045ffd5b6302a868ed60e41b5f526001600160a01b031660045260245b5ffd5b6375287b7b60e01b5f52336004526001600160a01b031660245260445ffd5b34610165576020366003190112610165576004356105db81610154565b7f00000000000000000000000000000000000000000000000000000000000000006001600160a01b031633036102b7575f5c6102a85760015f5d6001600160a01b031680156102995747801561068a575f80808084865af161063b61127d565b5015610677576040519081527fe901d1b59f1ff1fd9148d2556987aeae9812e642db2b40296421f8325d8c70f79080602081015b0390a25f805d005b506340a1c6c960e01b5f5260045260245ffd5b631f2a200560e01b5f5260045ffd5b5f91031261016557565b34610165575f366003190112610165576040517f00000000000000000000000000000000000000000000000000000000000000006001600160a01b03168152602090f35b346101655760a03660031901126101655760043561070481610154565b602435906064359060443561071883610154565b6084356001600160401b03811161016557610737903690600401610169565b7f000000000000000000000000000000000000000000000000000000000000000094909391906001600160a01b038616330361086d57306001600160a01b03821603610583575060025c6107a660035c926107928782612173565b6001600160a01b0386168152963691611419565b602081519101206040516107f1816107e360208201948c898760609194939260808201955f835260018060a01b0316602083015260408201520152565b03601f198101835282611208565b51902003610546575f9461083861085e926108318761081e8b5f5160206145c45f395f51905f529a6130e5565b50610829888c6114b5565b928388612dd3565b92856136ff565b60405193849360018060a01b031697846040919493926060820195825260208201520152565b0390a360405160018152602090f35b6375287b7b60e01b5f52336004526001600160a01b03861660245260445ffd5b6060600319820112610165576004359160243591604435906001600160401b038211610165576108bf91600401610169565b9091565b34610165576100176108d43661088d565b9291909161333b565b34610165576040366003190112610165576004356108fa81610154565b60243561090681610154565b7f00000000000000000000000000000000000000000000000000000000000000006001600160a01b031633036102b7575f5c6102a85760015f5d6001600160a01b0382169081158015610a0d575b610299576040516370a0823160e01b815230600482015292602084602481865afa93841561052a575f946109dc575b50831561068a57816109ba857fd092d7fceb5ea5a962639fcc27a7bb315e7637e699e3b108cd570c38c7584300946109d494613046565b6040519485526001600160a01b0316939081906020820190565b0390a35f805d005b6109ff91945060203d602011610a06575b6109f78183611208565b8101906114c2565b925f610983565b503d6109ed565b506001600160a01b03811615610954565b9181601f84011215610165578235916001600160401b038311610165576020808501948460051b01011161016557565b34610165576020366003190112610165576004356001600160401b03811161016557610a7e903690600401610a1e565b335f525f60205260ff60405f20541615610cf9575f5c6102a85760015f5d80158015610cef575b610ce057610ab28161150a565b505f5b818110610acb5763ef4ced1d60e01b5f5260045ffd5b610aec610ae6610adc83858761153c565b606081019061155e565b90612173565b610b0b610b01604083015164ffffffffff1690565b64ffffffffff1690565b8015159081610cd6575b50610cc757610b3d610b3160608301516001600160401b031690565b6001600160401b031690565b8015159081610cbd575b50610cae57610b5782848661153c565b60408101359182158015610c92575b610574576002610b7d6020610b8493015160ff1690565b1660ff1690565b151580610c2b575b610b9a575050600101610ab5565b60200190610bb6610363610363610bb085611590565b94611590565b6040516370a0823160e01b81523060048201529290602090849060249082905afa90811561052a5761059c935f92610c0b575b5063671b26d560e01b5f526001600160a01b0316600452602452604452606490565b610c2491925060203d8111610a06576109f78183611208565b9084610be9565b50610c3e61036361036360208401611590565b6040516370a0823160e01b815230600482015290602090829060249082905afa801561052a5783915f91610c74575b5010610b8c565b610c8c915060203d8111610a06576109f78183611208565b5f610c6d565b506001600160a01b03610ca760208401611590565b1615610b66565b63774510c960e01b5f5260045ffd5b905048115f610b47565b63f87d927160e01b5f5260045ffd5b905042115f610b15565b63ca3487f760e01b5f5260045ffd5b50600a8111610aa5565b6326b9cdff60e11b5f5260045ffd5b3461016557604036600319011261016557600435610d2581610154565b60243590811515809203610165577f00000000000000000000000000000000000000000000000000000000000000006001600160a01b031633036102b7576001600160a01b03169081156102995760207f1a594081ae893ab78e67d9b9e843547318164322d32c65369d78a96172d9dc8f91835f525f825260405f2060ff1981541660ff8316179055604051908152a2005b3461016557604036600319011261016557600435610dd481610154565b6024357f00000000000000000000000000000000000000000000000000000000000000006001600160a01b031633036102b7575f5c6102a85760015f5d6001600160a01b03821691821561029957478211610e8d575f80808085875af1610e3961127d565b5015610e7257506040519081527fe901d1b59f1ff1fd9148d2556987aeae9812e642db2b40296421f8325d8c70f790806020810161066f565b6340a1c6c960e01b5f526001600160a01b031660045260245ffd5b63a19e0ccd60e01b5f5247600452602482905260445ffd5b3461016557606036600319011261016557600435610ec281610154565b60243590610ecf82610154565b604435917f00000000000000000000000000000000000000000000000000000000000000006001600160a01b031633036102b7575f5c6102a85760015f5d6001600160a01b0382169182158015610fbe575b610299576040516370a0823160e01b8152306004820152602081602481875afa90811561052a575f91610f9f575b50808511610f885750816109ba857fd092d7fceb5ea5a962639fcc27a7bb315e7637e699e3b108cd570c38c7584300946109d494613046565b63a19e0ccd60e01b5f52600452602484905260445ffd5b610fb8915060203d602011610a06576109f78183611208565b5f610f4f565b506001600160a01b03821615610f21565b3461016557602036600319011261016557600435610fec81610154565b60018060a01b03165f525f602052602060ff60405f2054166040519015158152f35b34610165576080366003190112610165576004356004811015610165576024359061103882610154565b6044356064356001600160401b0381116101655761105a903690600401610169565b91335f525f60205260ff60405f20541615610cf9575f5c6102a85761028d946110869460015f5d611733565b5f805d6040519081529081906020820190565b34610165575f366003190112610165576040517f00000000000000000000000000000000000000000000000000000000000000006001600160a01b03168152602090f35b34610165575f366003190112610165576040517f00000000000000000000000000000000000000000000000000000000000000006001600160a01b03168152602090f35b34610165575f36600319011261016557602060405160018152f35b34610165576080366003190112610165576004356001600160401b0381116101655761116c903690600401610a1e565b6024356001600160401b0381116101655761118b903690600401610a1e565b6044939193356001600160401b038111610165576111ad903690600401610a1e565b91606435956001600160401b038711610165576111d1610017973690600401610169565b969095611e85565b34610165575f36600319011261016557602060405160028152f35b634e487b7160e01b5f52604160045260245ffd5b90601f801991011681019081106001600160401b0382111761122957604052565b6111f4565b6040519061123d60c083611208565b565b6040519061123d608083611208565b6001600160401b03811161122957601f01601f191660200190565b60405190611278602083611208565b5f8252565b3d156112a7573d9061128e8261124e565b9161129c6040519384611208565b82523d5f602084013e565b606090565b634e487b7160e01b5f52603260045260245ffd5b8051156112cd5760200190565b6112ac565b80518210156112cd5760209160051b010190565b634e487b7160e01b5f52602160045260245ffd5b6006111561130457565b6112e6565b5160068110156113045790565b51906001600160701b038216820361016557565b908160609103126101655761133e81611316565b91604061134d60208401611316565b92015163ffffffff811681036101655790565b6040513d5f823e3d90fd5b634e487b7160e01b5f52601160045260245ffd5b906103e88202918083046103e8149015171561139757565b61136b565b906103e58202918083046103e5149015171561139757565b8181029291811591840414171561139757565b9190820391821161139757565b634e487b7160e01b5f52601260045260245ffd5b81156113f2570490565b6113d4565b81156113f2570690565b5f1981146113975760010190565b6004111561130457565b9291926114258261124e565b916114336040519384611208565b829481845281830111610165578281602093845f960137010152565b90919493926080820195600484101561130457606093835260018060a01b0316602083015260408201520152565b906016820180921161139757565b90602c820180921161139757565b90605e820180921161139757565b906001820180921161139757565b9190820180921161139757565b90816020910312610165575190565b6001600160401b0381116112295760051b60200190565b604080519091906114f98382611208565b6001815291601f1901366020840137565b90611514826114d1565b6115216040519182611208565b8281528092611532601f19916114d1565b0190602036910137565b91908110156112cd5760051b81013590607e1981360301821215610165570190565b903590601e198136030182121561016557018035906001600160401b0382116101655760200191813603831361016557565b356101cb81610154565b908060209392818452848401375f828201840152601f01601f1916010190565b90926080926101cb96948352602083015260018060a01b03166040820152816060820152019161159a565b600160ff1b8114611397575f0390565b6001600160a01b039182168152911515602083015260408201929092529116606082015260a0608082018190526101cb9391019161159a565b909280926014946bffffffffffffffffffffffff199060601b1683528483013701015f815290565b6001600160a01b03909116815260806020808301829052835191830182905260a0830196959301905f5b8181106116d55750505080850360408201526020808451968781520193015f955b8087106116bd5750506101cb9394506060818403910152610196565b909360208060019287518152019501960195906116a1565b82516001600160a01b0316885260209788019790920191600101611680565b6001600160a01b03918216815291166020820152604081019190915260a0606082018190529093925f9260809261172e929087019161159a565b930152565b9190949392811561068a576001600160a01b038616938415610299576117598183612173565b6001600160a01b038816815296604088015164ffffffffff1664ffffffffff811615159081611e4e575b50610cc75760608801516001600160401b03168015159081611e3b575b50610cae57602088019260026117b7855160ff1690565b16611dc0575b6040516370a0823160e01b8152306004820152936020856024818b5afa94851561052a575f95611d9f575b50866107e36118156117fb368887611419565b602081519101206040519283918b8960208501978861144f565b51902060025d8460035d8560045d6118376002610b7d88881015935160ff1690565b611d97575b611d4c576118498661140f565b85611a2c577f00000000000000000000000000000000000000000000000000000000000000006001600160a01b0316801561029957803b1561016557855f80946118aa604051978896879586946310ac2ddf60e21b865230600487016116f4565b03925af1801561052a57611a12575b505b6040516370a0823160e01b815230600482015290602082602481885afa91821561052a576118f782611908946080935f916119f3575b506113c7565b976119006134f6565b0151906114b5565b6040516370a0823160e01b8152306004820152602081602481885afa801561052a5782915f916119d4575b50106119715750845f5160206145c45f395f51905f52916119538461140f565b604080519182525f602083015281019190915280606081015b0390a3565b6040516370a0823160e01b815230600482015290602082602481885afa801561052a5761059c925f916119b5575b5063a19e0ccd60e01b5f52600452602452604490565b6119ce915060203d602011610a06576109f78183611208565b8361199f565b6119ed915060203d602011610a06576109f78183611208565b5f611933565b611a0c915060203d602011610a06576109f78183611208565b5f6118f1565b80611a205f611a2693611208565b80610699565b5f6118b9565b9091611a378661140f565b60018603611b20577f00000000000000000000000000000000000000000000000000000000000000006001600160a01b0316801561029957611acb611a7a6114e8565b93611a9f611a866114e8565b96611a90876112c0565b6001600160a01b039091169052565b87611aa9876112c0565b52611abd604051948592306020850161162e565b03601f198101845283611208565b803b1561016557611af7935f809460405196879586948593632e1c224f60e11b85523060048601611656565b03925af1801561052a57611b0c575b506118bb565b80611a205f611b1a93611208565b5f611b06565b611b2c8693929361140f565b6002861480611d3e575b80611d1a575b15611c3457611b4e60c08a01516112c0565b5160608101519092908890611b6b906001600160a01b0316610363565b03611c1157508151604090611b9c90610363906001600160a01b03168060015d600160055d6001600160a01b031690565b920191611ba98351151590565b92611bbd611bb6886115e5565b9151151590565b15611bf6576401000276a4925b823b15610165575f94611af7869260405198899788968795630251596160e31b875230600488016115f5565b73fffd8963efd1fc6a506488495d951d5263988d2592611bca565b8251630de0e8f960e41b5f526001600160a01b039081166004521660245260445ffd5b919050611c408561140f565b6003851480611d0c575b80611ce3575b1561057457611c6260c08901516112c0565b5190611c976040611c8f610363611c7f865160018060a01b031690565b8060015d6001600160a01b031690565b930151151590565b918215611cdc575f925b15611cd55785925b813b15610165575f8094611af76040519788968795869463022c0d9f60e01b86523091600487016115ba565b5f92611ca9565b8592611ca1565b50611cfd6020611cf660c08b01516112c0565b5101611309565b611d06816112fa565b15611c50565b5060c0880151511515611c4a565b506001611d2f6020611cf660c08d01516112c0565b611d38816112fa565b14611b3c565b5060c0890151511515611b36565b505050509293611d6a845f5160206145c45f395f51905f52926130e5565b8094611d746134f6565b611d7d8461140f565b604080519182525f6020830152810191909152606090a390565b50600161183c565b611db991955060203d602011610a06576109f78183611208565b935f6117e8565b6040516370a0823160e01b81523060048201526020816024818b5afa90811561052a575f91611e1c575b50858110611df857506117bd565b63671b26d560e01b5f526001600160a01b038316600452602452604485905260645ffd5b611e35915060203d602011610a06576109f78183611208565b5f611dea565b6001600160401b0316905048115f6117a0565b64ffffffffff16905042115f611783565b909291928360141161016557831161016557601401916013190190565b90156112cd5790565b939692957f0000000000000000000000000000000000000000000000000000000000000000949293906001600160a01b038616330361086d5760018314801590612065575b801561205a575b8015612050575b61057457803560601c30810361058357509080611ef492611e5f565b959092611f018785612173565b96611f24611f17611f128685611e7c565b611590565b6001600160a01b03168952565b8860025c91611f8f611f5360035c98611f4a611f43611f128b8a611e7c565b958c611e7c565b35933691611419565b60208151910120916107e360405193849260208401968760609194939260808201956001835260018060a01b0316602083015260408201520152565b51902003610546578761201c611f12612029956120229461201761196c998f60019f9e5f5160206145c45f395f51905f529f612009928f8d611fec8483611fe6611fdf611ffa98611ff397611e7c565b35896130e5565b50611e7c565b3592611e7c565b35906114b5565b928361046a611f128989611e7c565b9c610484611f128686611e7c565b611e7c565b95611e7c565b3597611e7c565b3592604051938493878060a01b031697846040919493926060820195825260208201520152565b5060148210611ed8565b506001871415611ed1565b506001881415611eca565b6040519060e082018281106001600160401b0382111761122957604052606060c0835f81525f60208201525f60408201525f838201525f60808201525f60a08201520152565b6040519061010082018281106001600160401b03821117611229576040525f60e0838281528260208201528260408201528260608201528260808201528260a08201528260c08201520152565b9061210d826114d1565b61211a6040519182611208565b828152809261212b601f19916114d1565b01905f5b82811061213b57505050565b6020906121466120b6565b8282850101520161212f565b60068210156113045752565b9081602091031261016557516101cb81610154565b919061217d612070565b92603182106105745780355f1a90602e81013560f01c9160308201355f1a9260018410801561283e575b61282a5760fc82161580159061281f575b610574576121cf6121fe92602089019060ff169052565b600183013560d81c6040880152600683013560c01c6060880152600e830135608088015261ffff1660a0870152565b61220782612103565b9160c086019283526031925f926005905b83851061222b5750505050500361057457565b90919293948661223a8261147d565b116105745781810180355f81901a97916002013560601c9060011a8589118015612815575b801561280d575b61057457856122736120b6565b6001600160a01b038416815299612289816112fa565b61229760208c019182612152565b6122aa600160408d019414849015159052565b600281516122b7816112fa565b6122c0816112fa565b036123e357505050886122d284611499565b1180156123b2575b61057457828401906016820135604a603684013560601c93013560601c918115908115612391575b508015612389575b8015612381575b8015612378575b6105745760a08a01526001600160a01b03909116606089015260019261236d91839161235891612353905b6001600160a01b031660808d0152565b611499565b985b87519061236783836112d2565b526112d2565b500193929190612218565b50818314612318565b508115612311565b50821561230a565b90506001600160a01b036123a9610363606085901c81565b1614155f612302565b507f00000000000000000000000000000000000000000000000000000000000000006001600160a01b0316156122da565b600481969596949394516123f6816112fa565b6123ff816112fa565b0361251c5750509050886124128361148b565b1161057457818401906016820135906018825f1a9260011a93013560601c8383148015612514575b61057457612448848361350c565b91816001600160a01b0361245c868461350c565b1614801590612503575b80156124f1575b6124d05750936124c561236d946124bb88979560c08f6124b26124ca986124a260019e9b606085019060018060a01b03169052565b6001600160a01b03166080830152565b019060ff169052565b60ff1660e08d0152565b61148b565b9861235a565b630de0e8f960e41b5f526001600160a01b039081166004521660245260445ffd5b506001600160a01b038316821461246d565b506001600160a01b03831615612466565b50801561243a565b8051612527816112fa565b612530816112fa565b6126a8575050604051630dfe168160e01b815291602083600481855afa92831561052a575f93612688575b5060405163d21220a760e01b8152602081600481865afa90811561052a575f9161265a575b5092915b6001600160a01b0383168015908115612648575b8115612635575b50612613575084936125fe61236d94600197946125e8858f6125e2906125c86124ca9951151590565b1561260a57606085915b6001600160a01b03909216910152565b51151590565b1561260357506001600160a01b031660808d0152565b61147d565b9050612343565b606086916125d2565b630de0e8f960e41b5f9081526001600160a01b0390911660045260245260445ffd5b6001600160a01b0386161490505f61259f565b6001600160a01b038616159150612598565b61267b915060203d8111612681575b6126738183611208565b81019061215e565b5f612580565b503d612669565b6126a191935060203d8111612681576126738183611208565b915f61255b565b600381516126b5816112fa565b6126be816112fa565b03612755575050604051630dfe168160e01b815291602083600481855afa92831561052a575f93612735575b5060405163d21220a760e01b8152602081600481865afa90811561052a575f91612717575b509291612584565b61272f915060203d8111612681576126738183611208565b5f61270f565b61274e91935060203d8111612681576126738183611208565b915f6126ea565b5161275f816112fa565b612768816112fa565b036127bd57604051630dfe168160e01b815291602083600481855afa92831561052a575f93612735575060405163d21220a760e01b8152602081600481865afa90811561052a575f9161271757509291612584565b604051630dfe168160e01b815291602083600481855afa92831561052a575f93612735575060405163d21220a760e01b8152602081600481865afa90811561052a575f9161271757509291612584565b508115612266565b506001811161225f565b5061271081116121b8565b6319bb5c0d60e01b5f52600484905260245ffd5b50600884116121a7565b91909160c08101926001845151106105745783518051156112cd5760200151608001518451516001600160a01b039091169290600111610574576001929192915b85518051841015612aa6578361289e916112d2565b5160608101519094906128b9906001600160a01b0316610363565b8015908115612a85575b8115612a71575b50610574576128d8846114a7565b8751511180612a05575b156129fe5761290c6128fe88516128f8876114a7565b906112d2565b51516001600160a01b031690565b905b60208601805161291d816112fa565b612926816112fa565b612955575061293592866142f0565b925b831561052f57608001516001906001600160a01b0316920191612889565b60018151612962816112fa565b61296b816112fa565b03612981575061297b928661388c565b92612937565b6002815161298e816112fa565b612997816112fa565b036129a8575061297b92508561406a565b600381516129b5816112fa565b6129be816112fa565b036129ce575061297b9286613d1c565b600490516129db816112fa565b6129e4816112fa565b036129f45761297b925085613b6c565b61297b928661388c565b309061290e565b50602085018051612a15816112fa565b612a1e816112fa565b15908115612a52575b8115612a34575b506128e2565b6003915051612a42816112fa565b612a4b816112fa565b145f612a2e565b905060018151612a61816112fa565b612a6a816112fa565b1490612a27565b6001600160a01b038416141590505f6128ca565b6080870151909150612a9f906001600160a01b0316610363565b15906128c3565b50905193945092612ac292506001600160a01b03169050610363565b6001600160a01b039091160361057457565b6040516370a0823160e01b81523060048201529293926001600160a01b0382169291602082602481875afa91821561052a575f92612db2575b50612b185f846114b5565b91612b2960808801938451906114b5565b808210612d9a57505f612b3f85612b44936113c7565b6113c7565b8251808210612d9a5750612b86612b7e612b5f8551846113c7565b612b78612b7160a08c015161ffff1690565b61ffff1690565b906113b4565b612710900490565b80612ccb575b506001612b9e60208399015160ff1690565b16612c99575b50506040516370a0823160e01b8152306004820152602081602481875afa90811561052a575f91612c7a575b50612be6612bde5f856114b5565b8351906114b5565b11612bf057505050565b6040516370a0823160e01b815230600482015292602090849060249082905afa90811561052a5761059c935f92612c51575b50612c315f612c3993946114b5565b9051906114b5565b63a19e0ccd60e01b5f52600491909152602452604490565b612c3992505f612c72612c319260203d602011610a06576109f78183611208565b935050612c22565b612c93915060203d602011610a06576109f78183611208565b5f612bd0565b612cc4917f000000000000000000000000000000000000000000000000000000000000000090613046565b5f80612ba4565b9041158015612d91575b612d6057604051632e1a7d4d60e01b602082019081526024820184905247915f918291612d0581604481016107e3565b519082885af1612d1361127d565b5015908115612d7c575b50612d60575f80808085415af1612d3261127d565b5015612d485790612d42916113c7565b5f612b8c565b63fb1b67e360e01b5f5241600452602482905260445ffd5b63adb5105760e01b5f526001600160a01b03831660045260245ffd5b9050612d898347926114b5565b14155f612d1d565b50304114612cd5565b63a19e0ccd60e01b5f5260049190915260245260445ffd5b612dcc91925060203d602011610a06576109f78183611208565b905f612b0d565b6040516370a0823160e01b81523060048201529394936001600160a01b038216939291602082602481885afa91821561052a575f92613025575b50612e1883856114b5565b91612e2960808901938451906114b5565b808210612d9a575083612b3f86612e3f936113c7565b8251808210612d9a5750612e6c612b7e612e5a8551846113c7565b612b78612b7160a08d015161ffff1690565b80612f8a575b506001612e846020839a015160ff1690565b16612f58575b50506040516370a0823160e01b8152306004820152602081602481885afa90811561052a575f91612f39575b50612ec4612bde84866114b5565b11612ecf5750505050565b6040516370a0823160e01b815230600482015293602090859060249082905afa91821561052a5761059c945f93612f10575b50612c3190612c3993946114b5565b612c39935090612f31612c319260203d602011610a06576109f78183611208565b935090612f01565b612f52915060203d602011610a06576109f78183611208565b5f612eb6565b612f83917f000000000000000000000000000000000000000000000000000000000000000090613046565b5f80612e8a565b904115801561301c575b612d6057604051632e1a7d4d60e01b602082019081526024820184905247915f918291612fc481604481016107e3565b519082885af1612fd261127d565b5015908115613007575b50612d60575f80808085415af1612ff161127d565b5015612d485790613001916113c7565b5f612e72565b90506130148347926114b5565b14155f612fdc565b50304114612f94565b61303f91925060203d602011610a06576109f78183611208565b905f612e0d565b60405163a9059cbb60e01b602082019081526001600160a01b0390931660248201526044810193909352915f91829161308281606481016107e3565b519082855af161309061127d565b90159081156130c1575b506130a25750565b62f5c17360e01b5f9081526001600160a01b0391909116600452602490fd5b805115159150816130d4575b505f61309a565b6130de91506135d0565b155f6130cd565b805160c082019360035c93925f929091906001600160a01b03165b865180518510156133095784613115916112d2565b516060810151909590613130906001600160a01b0316610363565b80159081156132e8575b81156132d4575b506105745761314f856114a7565b8851511180613268575b156132615761316f6128fe89516128f8886114a7565b905b602087018051613180816112fa565b613189816112fa565b6131b8575061319892876142f0565b935b841561052f57608001516001906001600160a01b0316930192613100565b600181516131c5816112fa565b6131ce816112fa565b036131e457506131de928761388c565b9361319a565b600281516131f1816112fa565b6131fa816112fa565b0361320b57506131de92508661406a565b60038151613218816112fa565b613221816112fa565b0361323157506131de9287613d1c565b6004905161323e816112fa565b613247816112fa565b03613257576131de925086613b6c565b6131de928761388c565b3090613171565b50602086018051613278816112fa565b613281816112fa565b159081156132b5575b8115613297575b50613159565b60039150516132a5816112fa565b6132ae816112fa565b145f613291565b9050600181516132c4816112fa565b6132cd816112fa565b149061328a565b6001600160a01b038416141590505f613141565b6080880151909150613302906001600160a01b0316610363565b159061313a565b5082519196509193506001600160a01b0390811691160390506105745780516101cb92906001600160a01b0316612ad4565b92909160025c9160055c60015c6001600160a01b038116330361059f575083156105465761342557602003610574573503610546575f8213808061341b575b156133d0575050604051630dfe168160e01b815290602082600481335afa801561052a5761123d925f916133b1575b503390613046565b6133ca915060203d602011612681576126738183611208565b5f6133a9565b9091505f82139081613412575b501561052f5760405163d21220a760e01b815290602082600481335afa801561052a5761123d925f916133b157503390613046565b9050155f6133dd565b505f82131561337a565b906134339250939293612173565b9160c083018051511561057457604061344f61346792516112c0565b5160608101516001600160a01b031686520151151590565b9182156134ef5780925b156134e857505b5f82138015906134de575b61052f576002916134a15f5160206145c45f395f51905f52926115e5565b936134b661046f8260035c6104588983612848565b51604080519586525f60208701528501919091526001600160a01b031692806060810161196c565b505f811215613483565b9050613478565b8192613471565b5f60015d5f60025d5f60035d5f60045d5f60055d565b60405163046e8dd760e31b6020820190815260ff909316600f81900b6024830152925f9182919061354081604481016107e3565b5190845afa9161354e61127d565b929081158481156135c4575b50613580575b50158015613575575b61261357506020015190565b506020825110613569565b60405163c661065760e01b6020820190815260248201929092529293505f928392506135af81604481016107e3565b5190845afa906135bd61127d565b915f613560565b6020915051105f61355a565b905f916020815110156135e05750565b6020015115159150565b604051636eb1769f60e11b81523060048201526001600160a01b0383166024820152602081806044810103816001600160a01b0386165afa90811561052a575f916136e0575b50613639575050565b60405163095ea7b360e01b602082019081526001600160a01b03841660248301525f604483018190529182919061367381606481016107e3565b519082855af161368161127d565b90159081156136b5575b50613694575050565b6303b10c9360e61b5f526001600160a01b039081166004521660245260445ffd5b805115159150816136c8575b505f61368b565b6136da91506136d6906135d0565b1590565b5f6136c1565b6136f9915060203d602011610a06576109f78183611208565b5f613630565b604051636eb1769f60e11b81523060048201526001600160a01b038316602482015291929091602081806044810103816001600160a01b0387165afa90811561052a575f91613834575b50613793575b8061375957505050565b60405163095ea7b360e01b602082019081526001600160a01b038516602483015260448201929092525f91829161367381606481016107e3565b60405163095ea7b360e01b602082019081526001600160a01b03851660248301525f60448301819052918291906137cd81606481016107e3565b519082865af16137db61127d565b901590811561380d575b501561374f576303b10c9360e61b5f526001600160a01b03808316600452831660245260445ffd5b80511515915081613820575b505f6137e5565b61382e91506136d6906135d0565b5f613819565b61384d915060203d602011610a06576109f78183611208565b5f613749565b6001600160a01b039182168152911515602083015260408201929092529116606082015260a0608082018190526101cb92910190610196565b805191939092916138a790610363906001600160a01b031681565b604051630dfe168160e01b81529094602082600481895afa91821561052a575f92613b4b575b5060405163d21220a760e01b8152906020826004818a5afa91821561052a575f92613b2a575b506001600160a01b03908116921682149182159182613b16575b50508015613af8575b8015613ae8575b6105745760808401805190939061393e90610363906001600160a01b031681565b6040516370a0823160e01b81526001600160a01b03851660048201529690602090889060249082905afa95861561052a576139b7975f97613ac3575b50516001600160a01b03165b9160025c9260015d5f60055d8315613aa5576139c56401000276a4935b604051998a91602083019190602083019252565b03601f1981018a5289611208565b813b15610165575f80946139f06040519a8b9687958694630251596160e31b86528b60048701613853565b03925af191821561052a57610363610363613a1f92613a4c97602096613a91575b50516001600160a01b031690565b6040516370a0823160e01b81526001600160a01b0390921660048301529093849190829081906024820190565b03915afa91821561052a575f92613a70575b508082111561052f576101cb916113c7565b613a8a91925060203d602011610a06576109f78183611208565b905f613a5e565b80611a205f613a9f93611208565b5f613a11565b6139c573fffd8963efd1fc6a506488495d951d5263988d25936139a3565b613986919750613ae19060203d602011610a06576109f78183611208565b969061397a565b506001600160ff1b03831161391d565b50613b0e613b096040860151151590565b151590565b811415613916565b6001600160a01b0316141590505f8061390d565b613b4491925060203d602011612681576126738183611208565b905f6138f3565b613b6591925060203d602011612681576126738183611208565b905f6138cd565b60808101805191929091613b8a90610363906001600160a01b031681565b6040516370a0823160e01b81526001600160a01b03861660048201529390602090859060249082905afa93841561052a575f94613cf7575b5080613ca9613c9b5f806060613caf960196613bf981613be88a5160018060a01b031690565b88516001600160a01b0316906136ff565b85516001600160a01b03169082613c38613c20613c1a60c08b015160ff1690565b60ff1690565b6fffffffffffffffffffffffffffffffff16600f0b90565b91613c8e613c50613c20613c1a60e08d015160ff1690565b6107e36040519384926020840197630f7c084960e21b89526024850160609194935f936080830196600f0b8352600f0b602083015260408201520152565b51925af194613a1161127d565b91516001600160a01b031690565b906135ea565b15613cd05751613a4c92602091613a1f90610363906001600160a01b031681565b60408051636b665a9760e01b815260048082015260248101919091525f6044820152606490fd5b613caf919450613d159060203d602011610a06576109f78183611208565b9390613bc2565b805190949390613d3690610363906001600160a01b031681565b9260405195630dfe168160e01b8752602087600481885afa96871561052a575f97613f97575b5060405163d21220a760e01b815291602083600481895afa92831561052a575f93613f76575b506001600160a01b03858116981688149283159081613f62575b508015613f49575b610574576040516378a051ad60e11b8152600481018290526001600160a01b0386166024820152946020866044818a5afa95861561052a575f96613f28575b508598861561052f576040516370a0823160e01b815230600482015290602090829060249082905afa801561052a5783915f91613f09575b501015613eea575b5050505f14613e9857823b156101655760405163022c0d9f60e01b81525f6004820181905260248201939093526001600160a01b039091166044820152608060648201526084810182905291829081838160a481015b03925af1801561052a57613e8a5750565b80611a205f61123d93611208565b823b156101655760405163022c0d9f60e01b815260048101929092525f602483018190526001600160a01b03909116604483015260806064830152608482018190529091829081838160a48101613e79565b9151613f0192906001600160a01b03165b90613046565b5f8080613e23565b613f22915060203d602011610a06576109f78183611208565b5f613e1b565b613f4291965060203d602011610a06576109f78183611208565b945f613de3565b50613f5a613b096040840151151590565b831415613da4565b6001600160a01b031689141590505f613d9c565b613f9091935060203d602011612681576126738183611208565b915f613d82565b613fb191975060203d602011612681576126738183611208565b955f613d5c565b61406061402360a060c0949796959760e08552805160e086015260ff602082015116610100860152600180831b03604082015116610120860152600180831b0360608201511661014086015260808101516101608601520151846101808501526101a0840190610196565b9560208301906060809160018060a01b03815116845260208101511515602085015260018060a01b03604082015116604085015201511515910152565b5f60a08201520152565b7f00000000000000000000000000000000000000000000000000000000000000006001600160a01b03811693919290841580156142e4575b610574576060840180516140c290849084906001600160a01b03166136ff565b6080850180519093906140df90610363906001600160a01b031681565b6040516370a0823160e01b81526001600160a01b03871660048201529790602090899060249082905afa96871561052a576141cc985f986142bb575b5060a00151835160209391929190614176906001600160a01b03168851614166906001600160a01b03169161414e61122e565b9687525f888801526001600160a01b03166040870152565b6001600160a01b03166060850152565b6080830152614183611269565b60a083015261419061123f565b3081525f818501526001600160a01b03881660408201525f60608201525f604051809b819582946352bbbe2960e01b8452429160048501613fb8565b03925af195861561052a575f96614290575b50516141f891906001600160a01b03166135ea565b6135ea565b831561052f57516142479160209161421a90610363906001600160a01b031681565b6040516370a0823160e01b81526001600160a01b0390921660048301529092839190829081906024820190565b03915afa90811561052a575f91614271575b508181111561426c576101cb92506113c7565b505090565b61428a915060203d602011610a06576109f78183611208565b5f614259565b6141f8929196506142b26141f39160203d602011610a06576109f78183611208565b969192506141de565b602093929198506142da60a091853d8711610a06576109f78183611208565b989192935061411b565b5060a0840151156140a2565b80519294939290919061430d90610363906001600160a01b031681565b9160405195630dfe168160e01b8752602087600481875afa96871561052a575f976145a2575b5060405163d21220a760e01b815292602084600481885afa93841561052a575f94614581575b506001600160a01b0381811698168814938415908161456d575b5061057457614388613b096040850151151590565b840361057457604051630240bc6b60e21b8152606081600481895afa801561052a575f915f91614542575b506001600160701b0390861561453b5781835b1692871561453457505b16908015801561452c575b6105745761440761440d926144026143fc6143f58861139c565b92836113b4565b9361137f565b6114b5565b906113e8565b6040516370a0823160e01b81523060048201529098602090829060249082905afa801561052a5783915f9161450d575b5010156144f0575b5050505f1461449f57803b156101655760405163022c0d9f60e01b81525f60048201819052602482018690526001600160a01b03909316604482015260806064820152608481018390529190829081838160a48101613e79565b803b156101655760405163022c0d9f60e01b8152600481018590525f602482018190526001600160a01b03909316604482015260806064820152608481018390529190829081838160a48101613e79565b915161450592906001600160a01b0316613efb565b5f8080614445565b614526915060203d602011610a06576109f78183611208565b5f61443d565b5081156143db565b90506143d0565b81816143c6565b6001600160701b039250614565915060603d606011610523576105078183611208565b5090916143b3565b6001600160a01b031689141590505f614373565b61459b91945060203d602011612681576126738183611208565b925f614359565b6145bc91975060203d602011612681576126738183611208565b955f61433356fe39ae85c1972eb4fa2c4129515ee69e1b74870f4cc9d0e9110e55c22e8e99cd68a2646970667358221220b38885b44b827f0e85aed9da83723a6d6aaa4f5a205923f535fca66a9651d44164736f6c63430008270033"
 };
 
 // src/lib/executorAbi.ts
@@ -91522,136 +91484,135 @@ var FLASH_EXECUTOR_ABI = FLASH_EXECUTOR_ARTIFACT.abi;
 var FLASH_EXECUTOR_BYTECODE = FLASH_EXECUTOR_ARTIFACT.bytecode;
 var FLASH_EXECUTOR_SOLC_VERSION = FLASH_EXECUTOR_ARTIFACT.solcVersion;
 var flashExecutorInterface = new ethers_exports.Interface(FLASH_EXECUTOR_ABI);
+var FLAG_AUTO_SWEEP = 1;
+var FLAG_INVENTORY_ONLY = 2;
+var ALLOWED_FLAGS_MASK = FLAG_AUTO_SWEEP | FLAG_INVENTORY_ONLY;
 var LENDER_TYPE_INDEX = {
   aave_v3: 0,
   balancer_v2: 1,
-  uniswap_v3: 2
+  uniswap_v3: 2,
+  uniswap_v2: 3
 };
 function isSupportedExecutorLender(provider) {
-  return provider === "aave_v3" || provider === "balancer_v2" || provider === "uniswap_v3";
+  return provider === "aave_v3" || provider === "balancer_v2" || provider === "uniswap_v3" || provider === "uniswap_v2";
 }
-function encodeExecuteFlashArbitrage(params) {
-  if (!isSupportedExecutorLender(params.lender)) {
-    throw new Error(
-      `Flash-loan provider "${params.lender}" is not supported by FlashArbitrageExecutor.sol (supported: aave_v3, balancer_v2, uniswap_v3).`
+function encodePackedRoute(params) {
+  const flags = params.flags ?? 0;
+  const deadline = BigInt(params.deadline ?? 0);
+  const maxBaseFee = params.maxBaseFee ?? 0n;
+  const builderTipBps = params.builderTipBps ?? 0;
+  const hops = params.hops;
+  if (!Number.isInteger(flags) || (flags & ~ALLOWED_FLAGS_MASK) !== 0) {
+    throw new Error("Packed route flags may only set FLAG_AUTO_SWEEP (0x01) or FLAG_INVENTORY_ONLY (0x02).");
+  }
+  if (deadline < 0n || deadline >= 1n << 40n) {
+    throw new Error("deadline must fit in uint40.");
+  }
+  if (maxBaseFee < 0n || maxBaseFee >= 1n << 64n) {
+    throw new Error("maxBaseFee must fit in uint64.");
+  }
+  if (!Number.isInteger(builderTipBps) || builderTipBps < 0 || builderTipBps > 1e4) {
+    throw new Error("builderTipBps must be an integer between 0 and 10000.");
+  }
+  if (params.minProfit < 0n || params.minProfit >= 1n << 256n) {
+    throw new Error("minProfit must fit in uint256.");
+  }
+  if (hops.length === 0 || hops.length > 8) {
+    throw new Error("Packed route must contain between 1 and 8 hops.");
+  }
+  const packedParts = [
+    ethers_exports.solidityPacked(
+      ["uint8", "uint40", "uint64", "uint256", "uint16", "uint8"],
+      [flags, deadline, maxBaseFee, params.minProfit, builderTipBps, hops.length]
+    )
+  ];
+  for (const [index, hop] of hops.entries()) {
+    if (!ethers_exports.isAddress(hop.pool) || ethers_exports.getAddress(hop.pool) === ethers_exports.ZeroAddress) {
+      throw new Error(`Hop #${index + 1}: invalid or zero pool address.`);
+    }
+    if (hop.dexType < 0 || hop.dexType > 5) {
+      throw new Error(`Hop #${index + 1}: unsupported DEX type.`);
+    }
+    packedParts.push(
+      ethers_exports.solidityPacked(
+        ["uint8", "uint8", "address"],
+        [hop.dexType, hop.zeroForOne ? 1 : 0, ethers_exports.getAddress(hop.pool)]
+      )
     );
+    if (hop.dexType === 2) {
+      const poolId = hop.poolId;
+      const tokenIn = hop.tokenIn;
+      const tokenOut = hop.tokenOut;
+      if (!poolId || !/^0x[0-9a-fA-F]{64}$/.test(poolId) || BigInt(poolId) === 0n) {
+        throw new Error(`Hop #${index + 1}: Balancer hop requires a non-zero bytes32 poolId.`);
+      }
+      if (ethers_exports.getAddress(`0x${poolId.slice(2, 42)}`) !== ethers_exports.getAddress(hop.pool)) {
+        throw new Error(`Hop #${index + 1}: Balancer pool address must match the poolId prefix.`);
+      }
+      if (!tokenIn || !tokenOut || !ethers_exports.isAddress(tokenIn) || !ethers_exports.isAddress(tokenOut) || ethers_exports.getAddress(tokenIn) === ethers_exports.ZeroAddress || ethers_exports.getAddress(tokenOut) === ethers_exports.ZeroAddress || ethers_exports.getAddress(tokenIn) === ethers_exports.getAddress(tokenOut)) {
+        throw new Error(`Hop #${index + 1}: Balancer hop requires distinct non-zero token addresses.`);
+      }
+      packedParts.push(
+        ethers_exports.solidityPacked(
+          ["bytes32", "address", "address"],
+          [poolId, ethers_exports.getAddress(tokenIn), ethers_exports.getAddress(tokenOut)]
+        )
+      );
+    } else if (hop.dexType === 4) {
+      if (!Number.isInteger(hop.curveI) || !Number.isInteger(hop.curveJ) || hop.curveI < 0 || hop.curveI > 127 || hop.curveJ < 0 || hop.curveJ > 127 || hop.curveI === hop.curveJ || !hop.tokenIn || !ethers_exports.isAddress(hop.tokenIn) || ethers_exports.getAddress(hop.tokenIn) === ethers_exports.ZeroAddress) {
+        throw new Error(`Hop #${index + 1}: Curve hop requires valid i, j, and tokenIn metadata.`);
+      }
+      packedParts.push(
+        ethers_exports.solidityPacked(
+          ["uint8", "uint8", "address"],
+          [hop.curveI, hop.curveJ, ethers_exports.getAddress(hop.tokenIn)]
+        )
+      );
+    }
+  }
+  return ethers_exports.concat(packedParts);
+}
+function validateFlashCall(params, index) {
+  const prefix = index === void 0 ? "" : `Batch item #${index + 1}: `;
+  if (!isSupportedExecutorLender(params.lender)) {
+    throw new Error(`${prefix}flash-loan provider "${params.lender}" is unsupported.`);
   }
   if (!ethers_exports.isAddress(params.asset) || ethers_exports.getAddress(params.asset) === ethers_exports.ZeroAddress) {
-    throw new Error("Invalid or zero borrowed asset address.");
+    throw new Error(`${prefix}invalid or zero borrowed asset address.`);
   }
-  if (!ethers_exports.isAddress(params.quoteAsset) || ethers_exports.getAddress(params.quoteAsset) === ethers_exports.ZeroAddress) {
-    throw new Error("Invalid or zero quoteAsset address.");
+  if (params.amount <= 0n) throw new Error(`${prefix}flash borrow amount must be greater than 0.`);
+  if (params.lender === "uniswap_v3" && params.hops[0]?.dexType !== 0 && params.hops[0]?.dexType !== 1) {
+    throw new Error(`${prefix}This first-hop DEX requires an Aave V3 or Balancer V2 fallback lender.`);
   }
-  if (!ethers_exports.isAddress(params.buyRouter) || ethers_exports.getAddress(params.buyRouter) === ethers_exports.ZeroAddress) {
-    throw new Error("Invalid or zero buyRouter address.");
+  if (params.lender === "uniswap_v2" && params.hops[0]?.dexType !== 0) {
+    throw new Error(`${prefix}Uniswap V2 flash swap requires a Uniswap V2 first hop.`);
   }
-  if (!ethers_exports.isAddress(params.sellRouter) || ethers_exports.getAddress(params.sellRouter) === ethers_exports.ZeroAddress) {
-    throw new Error("Invalid or zero sellRouter address.");
-  }
-  if (!ethers_exports.isAddress(params.expectedPool)) {
-    throw new Error("Invalid expectedPool address.");
-  }
-  if (params.lender === "uniswap_v3" && ethers_exports.getAddress(params.expectedPool) === ethers_exports.ZeroAddress) {
-    throw new Error("Uniswap V3 flash loan requires a non-zero expectedPool address.");
-  }
-  if (params.amount <= 0n) {
-    throw new Error("Flash borrow amount must be greater than 0.");
-  }
-  if (params.minProfit < 0n) {
-    throw new Error("minProfit cannot be negative.");
-  }
-  const hexBytesRe = /^0x([0-9a-fA-F]{2})*$/;
-  if (!hexBytesRe.test(params.buyCalldata)) {
-    throw new Error("buyCalldata must be an even-length 0x-prefixed hex string.");
-  }
-  if (!hexBytesRe.test(params.sellCalldata)) {
-    throw new Error("sellCalldata must be an even-length 0x-prefixed hex string.");
-  }
-  const lenderEnumIndex = LENDER_TYPE_INDEX[params.lender];
-  const asset = ethers_exports.getAddress(params.asset);
-  const quoteAsset = ethers_exports.getAddress(params.quoteAsset);
-  const buyRouter = ethers_exports.getAddress(params.buyRouter);
-  const sellRouter = ethers_exports.getAddress(params.sellRouter);
-  const expectedPool = ethers_exports.getAddress(params.expectedPool);
+  return {
+    lender: params.lender,
+    asset: ethers_exports.getAddress(params.asset),
+    route: encodePackedRoute(params)
+  };
+}
+function encodeExecuteFlashArbitrage(params) {
+  const validated = validateFlashCall(params);
   return flashExecutorInterface.encodeFunctionData("executeFlashArbitrage", [
-    lenderEnumIndex,
-    asset,
+    LENDER_TYPE_INDEX[validated.lender],
+    validated.asset,
     params.amount,
-    {
-      lender: lenderEnumIndex,
-      asset,
-      quoteAsset,
-      buyRouter,
-      sellRouter,
-      buyCalldata: params.buyCalldata,
-      sellCalldata: params.sellCalldata,
-      minProfit: params.minProfit,
-      expectedPool
-    }
+    validated.route
   ]);
 }
 function encodeExecuteBatchFlashArbitrage(calls) {
   if (!Array.isArray(calls) || calls.length === 0 || calls.length > 10) {
     throw new Error("Batch arbitrage transaction must contain between 1 and 10 calls.");
   }
-  const hexBytesRe = /^0x([0-9a-fA-F]{2})*$/;
-  const formattedCalls = calls.map((params, idx) => {
-    const lender = params.lender;
-    if (!isSupportedExecutorLender(lender)) {
-      throw new Error(
-        `Batch item #${idx + 1}: provider "${lender}" is not supported by FlashArbitrageExecutor.sol.`
-      );
-    }
-    if (!ethers_exports.isAddress(params.asset) || ethers_exports.getAddress(params.asset) === ethers_exports.ZeroAddress) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero borrowed asset address.`);
-    }
-    if (!ethers_exports.isAddress(params.quoteAsset) || ethers_exports.getAddress(params.quoteAsset) === ethers_exports.ZeroAddress) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero quoteAsset address.`);
-    }
-    if (!ethers_exports.isAddress(params.buyRouter) || ethers_exports.getAddress(params.buyRouter) === ethers_exports.ZeroAddress) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero buyRouter address.`);
-    }
-    if (!ethers_exports.isAddress(params.sellRouter) || ethers_exports.getAddress(params.sellRouter) === ethers_exports.ZeroAddress) {
-      throw new Error(`Batch item #${idx + 1}: invalid or zero sellRouter address.`);
-    }
-    if (!ethers_exports.isAddress(params.expectedPool)) {
-      throw new Error(`Batch item #${idx + 1}: invalid expectedPool address.`);
-    }
-    if (lender === "uniswap_v3" && ethers_exports.getAddress(params.expectedPool) === ethers_exports.ZeroAddress) {
-      throw new Error(
-        `Batch item #${idx + 1}: Uniswap V3 flash loan requires a non-zero expectedPool address.`
-      );
-    }
-    if (params.amount <= 0n) {
-      throw new Error(`Batch item #${idx + 1}: flash borrow amount must be greater than 0.`);
-    }
-    if (params.minProfit < 0n) {
-      throw new Error(`Batch item #${idx + 1}: minProfit cannot be negative.`);
-    }
-    if (!hexBytesRe.test(params.buyCalldata) || !hexBytesRe.test(params.sellCalldata)) {
-      throw new Error(`Batch item #${idx + 1}: swap calldata must be valid 0x-prefixed hex.`);
-    }
-    const lenderEnumIndex = LENDER_TYPE_INDEX[lender];
-    const asset = ethers_exports.getAddress(params.asset);
-    const quoteAsset = ethers_exports.getAddress(params.quoteAsset);
-    const buyRouter = ethers_exports.getAddress(params.buyRouter);
-    const sellRouter = ethers_exports.getAddress(params.sellRouter);
-    const expectedPool = ethers_exports.getAddress(params.expectedPool);
+  const formattedCalls = calls.map((params, index) => {
+    const validated = validateFlashCall(params, index);
     return {
-      lender: lenderEnumIndex,
-      asset,
+      lender: LENDER_TYPE_INDEX[validated.lender],
+      asset: validated.asset,
       amount: params.amount,
-      params: {
-        lender: lenderEnumIndex,
-        asset,
-        quoteAsset,
-        buyRouter,
-        sellRouter,
-        buyCalldata: params.buyCalldata,
-        sellCalldata: params.sellCalldata,
-        minProfit: params.minProfit,
-        expectedPool
-      }
+      route: validated.route
     };
   });
   return flashExecutorInterface.encodeFunctionData("executeBatchFlashArbitrage", [formattedCalls]);
@@ -91821,6 +91782,15 @@ function decodeEvmRevertData(rawHex) {
           remediation: "Ensure top-level lender & asset match ArbParams and buyRouter/sellRouter are external DEX routers."
         };
       }
+      if (parsed.name === "InvalidHopCount") {
+        return {
+          rawHex: clean,
+          errorType: "ExecutorCustomError",
+          name: "InvalidHopCount",
+          reason: `Packed route hop count ${parsed.args[0]} is outside the supported range of 1 to 8.`,
+          remediation: "Submit a route containing between one and eight hops."
+        };
+      }
       if (parsed.name === "InvalidPoolAsset") {
         return {
           rawHex: clean,
@@ -91941,10 +91911,19 @@ var CHAIN_DEX_ROUTERS = {
     { dexName: "Uniswap V3", routerAddress: "0x2626664c2603336E57B271c5C0b26F421741e481", kind: "uniswap_v3_router" },
     { dexName: "Uniswap V2", routerAddress: "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24", kind: "uniswap_v2_router" },
     { dexName: "PancakeSwap V3", routerAddress: "0x1b81D678ffb9C0263b24A97847620C99d213eB14", kind: "uniswap_v3_v1_router" },
-    { dexName: "Aerodrome", routerAddress: "0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43", kind: "solidly_router" },
+    { dexName: "PancakeSwap V2", routerAddress: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb", kind: "uniswap_v2_router" },
+    { dexName: "Aerodrome", routerAddress: "0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43", kind: "aerodrome_router" },
+    { dexName: "BaseSwap", routerAddress: "0x327Df1E6de05895d2ab08513aaDD9313Fe505d86", kind: "uniswap_v2_router" },
+    { dexName: "BaseSwap V3", routerAddress: "0x1B8eea9315bE495187D873DA7773a874545D9D48", kind: "uniswap_v3_v1_router" },
+    { dexName: "Alien Base", routerAddress: "0x8c1A3cF8f83074169FE5D7aD50B978e1cD6b37c7", kind: "uniswap_v2_router" },
+    { dexName: "Alien Base V3", routerAddress: "0xB20C411FC84FBB27e78608C24d0056D974ea9411", kind: "uniswap_v3_router" },
+    { dexName: "RocketSwap", routerAddress: "0x4cf76043B3f97ba06917cBd90F9e3A2AAC1B306e", kind: "uniswap_v2_router" },
     { dexName: "SushiSwap V3", routerAddress: "0xFB7eF66a7e61224DD6FcD0D7d9C3be5C8B049b9f", kind: "uniswap_v3_v1_router" },
     { dexName: "SushiSwap", routerAddress: "0x6BDED42c6DA8FBf0d2bA55B2fa120C5e0c8D7891", kind: "uniswap_v2_router" },
     { dexName: "Balancer V2", routerAddress: "0xBA12222222228d8Ba445958a75a0704d566BF2C8", kind: "balancer_vault" }
+  ],
+  base_sepolia: [
+    { dexName: "Uniswap V3", routerAddress: null, kind: "uniswap_v3_router", directOnly: true }
   ],
   optimism: [
     { dexName: "Uniswap V3", routerAddress: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45", kind: "uniswap_v3_router" },
@@ -92016,10 +91995,10 @@ function resolveVerifiedDexRouter(chainId, dexLabel) {
     if (normalized === key || normalized.replace(/\s+/g, "") === key.replace(/\s+/g, "")) {
       return {
         verified: true,
-        routerAddress: ethers_exports.getAddress(entry.routerAddress),
+        routerAddress: entry.routerAddress ? ethers_exports.getAddress(entry.routerAddress) : null,
         matchedDex: entry.dexName,
         kind: entry.kind,
-        reason: `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`
+        reason: entry.directOnly ? `Verified ${entry.dexName} direct-pool executor handler on ${chainId}.` : `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`
       };
     }
   }
@@ -92033,10 +92012,10 @@ function resolveVerifiedDexRouter(chainId, dexLabel) {
     if (inputVersion && !entryVersion) continue;
     return {
       verified: true,
-      routerAddress: ethers_exports.getAddress(entry.routerAddress),
+      routerAddress: entry.routerAddress ? ethers_exports.getAddress(entry.routerAddress) : null,
       matchedDex: entry.dexName,
       kind: entry.kind,
-      reason: `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`
+      reason: entry.directOnly ? `Verified ${entry.dexName} direct-pool executor handler on ${chainId}.` : `Verified ${entry.dexName} router (${entry.routerAddress}) on ${chainId}.`
     };
   }
   return {
@@ -92271,9 +92250,10 @@ function validateOptionalAddress(raw, fieldName, fallback, options = {}) {
 
 // src/lib/jsonRpc.ts
 var JsonRpcCallError = class extends Error {
-  constructor(kind, message2) {
+  constructor(kind, message2, data4) {
     super(message2);
     this.kind = kind;
+    this.data = data4;
     this.name = "JsonRpcCallError";
   }
 };
@@ -92284,6 +92264,9 @@ function isHexQuantity(value) {
   return /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value);
 }
 function isValidMethodResult(method, value) {
+  if (method === "eth_getLogs") {
+    return Array.isArray(value) && value.every(isValidLogEntry);
+  }
   if (method === "eth_getTransactionReceipt") {
     return value === null || isRecord(value);
   }
@@ -92292,8 +92275,32 @@ function isValidMethodResult(method, value) {
   if (method === "eth_sendRawTransaction") return /^0x[0-9a-fA-F]{64}$/.test(value);
   return isHexQuantity(value);
 }
+function isValidLogEntry(entry) {
+  return isRecord(entry) && typeof entry.address === "string" && /^0x[0-9a-fA-F]{40}$/.test(entry.address) && Array.isArray(entry.topics) && entry.topics.every((t2) => typeof t2 === "string" && /^0x[0-9a-fA-F]{64}$/.test(t2)) && typeof entry.data === "string" && /^0x(?:[0-9a-fA-F]{2})*$/.test(entry.data) && typeof entry.blockNumber === "string" && /^0x[0-9a-fA-F]+$/.test(entry.blockNumber);
+}
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function extractRevertData(value) {
+  const pending = [value];
+  const visited = /* @__PURE__ */ new Set();
+  const nestedErrorKeys = ["data", "error", "info", "originalError", "cause", "result", "return"];
+  while (pending.length > 0) {
+    const current = pending.shift();
+    if (typeof current === "string") {
+      const text = current.trim();
+      if (/^0x(?:[a-fA-F0-9]{2})*$/.test(text)) return text;
+      const embeddedHex = text.match(/0x(?:[a-fA-F0-9]{2}){4,}/);
+      if (embeddedHex) return embeddedHex[0];
+      continue;
+    }
+    if (!isRecord(current) || visited.has(current)) continue;
+    visited.add(current);
+    for (const key of nestedErrorKeys) {
+      if (key in current) pending.push(current[key]);
+    }
+  }
+  return void 0;
 }
 async function jsonRpcCallResult(rpcUrl, method, params = [], fetcher = fetch) {
   let response;
@@ -92328,7 +92335,8 @@ async function jsonRpcCallResult(rpcUrl, method, params = [], fetcher = fetch) {
   if (Object.hasOwn(payload, "error")) {
     const rpcError = payload.error;
     if (isRecord(rpcError) && typeof rpcError.code === "number" && typeof rpcError.message === "string") {
-      throw new JsonRpcCallError("json_rpc", "RPC endpoint returned a JSON-RPC error.");
+      const revertData = extractRevertData(rpcError);
+      throw new JsonRpcCallError("json_rpc", "RPC endpoint returned a JSON-RPC error.", revertData);
     }
     throw new JsonRpcCallError("malformed", "RPC returned an invalid JSON-RPC error.");
   }
@@ -92472,6 +92480,15 @@ var TokenDecimalError = class extends Error {
   }
 };
 var CANONICAL_TOKENS = {
+  ethereum_sepolia: {
+    "0x94a9d9ac8a22534e3faca9f4e7f2e2cf85d5e4c8": { symbol: "USDC", decimals: 6 },
+    "0xfff9976782d46cc05630d1f6ebab18b2324d6b14": { symbol: "WETH", decimals: 18 },
+    "0xc558dbdd856501fcd9aaf1e62eae57a9f0629a3c": { symbol: "WETH", decimals: 18 }
+  },
+  base_sepolia: {
+    "0x4200000000000000000000000000000000000006": { symbol: "WETH", decimals: 18 },
+    "0x036cbd53842c5426634e7929541ec2318f3dcf7c": { symbol: "USDC", decimals: 6 }
+  },
   ethereum: {
     "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": { symbol: "WETH", decimals: 18 },
     "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599": { symbol: "WBTC", decimals: 8 },
@@ -92720,7 +92737,14 @@ var PANCAKE_V3_QUOTER_V2 = {
   bsc: "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997"
 };
 var SUSHI_V3_QUOTER_V2 = {
-  arbitrum: "0x0524E833cCD057e4d7A296e3aaAb9f7675964Ce1"
+  arbitrum: "0x0524E833cCD057e4d7A296e3aaAb9f7675964Ce1",
+  base: "0xb1E835Dc2785b52265711e17fCCb0fd018226a6e"
+};
+var BASESWAP_V3_QUOTER_V2 = {
+  base: "0x222cA98F00eD15B1faE10B61c277703a194cf5d2"
+};
+var ALIENBASE_V3_QUOTER_V2 = {
+  base: "0xd9820a17053d6314B20642E465a84Bf01a3D64f5"
 };
 var ALGEBRA_CAMELOT_QUOTER = {
   arbitrum: "0x0Fc73040b26E9bC8514fA028D998E73A254Fa76E"
@@ -92825,6 +92849,24 @@ async function resolveCurveCoins(poolAddress, ethCall) {
   }
   return { coins, isUintCoins };
 }
+async function resolveCurveRouteParams(poolAddress, tokenIn, tokenOut, ethCall) {
+  if (!ethers_exports.isAddress(poolAddress) || !ethers_exports.isAddress(tokenIn) || !ethers_exports.isAddress(tokenOut) || ethers_exports.getAddress(tokenIn) === ethers_exports.getAddress(tokenOut)) {
+    return null;
+  }
+  const cleanPool = ethers_exports.getAddress(poolAddress);
+  const { coins, isUintCoins } = await resolveCurveCoins(cleanPool, ethCall);
+  const i2 = coins.findIndex((coin) => coin.toLowerCase() === tokenIn.toLowerCase());
+  const j = coins.findIndex((coin) => coin.toLowerCase() === tokenOut.toLowerCase());
+  if (i2 < 0 || j < 0 || i2 === j || i2 > 127 || j > 127) return null;
+  return {
+    poolAddress: cleanPool,
+    i: i2,
+    j,
+    swapType: 1,
+    poolType: isUintCoins ? 2 : 1,
+    nCoins: coins.length
+  };
+}
 async function quoteDexLegOnChain(params) {
   if (params.amountInRaw <= 0n) return null;
   if (!ethers_exports.isAddress(params.tokenIn) || !ethers_exports.isAddress(params.tokenOut)) return null;
@@ -92834,8 +92876,10 @@ async function quoteDexLegOnChain(params) {
   const lowerDex = params.dexName.toLowerCase();
   const isPancake = lowerDex.includes("pancake");
   const isSushi = lowerDex.includes("sushi");
+  const isBaseSwap = lowerDex.includes("baseswap");
+  const isAlienBase = lowerDex.includes("alien");
   if (params.routerKind === "uniswap_v3_router" || params.routerKind === "uniswap_v3_v1_router") {
-    const quoterAddress = isPancake ? PANCAKE_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId] : isSushi ? SUSHI_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId] : UNISWAP_V3_QUOTER_V2[params.chainId];
+    const quoterAddress = isPancake ? PANCAKE_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId] : isSushi ? SUSHI_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId] : isBaseSwap ? BASESWAP_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId] : isAlienBase ? ALIENBASE_V3_QUOTER_V2[params.chainId] ?? UNISWAP_V3_QUOTER_V2[params.chainId] : UNISWAP_V3_QUOTER_V2[params.chainId];
     if (!quoterAddress) return null;
     const poolFee = typeof params.explicitFeePpm === "number" && params.explicitFeePpm > 0 ? params.explicitFeePpm : await fetchPoolFeePpm(params.poolAddress, params.ethCall);
     const candidateTiers = Array.from(
@@ -92932,7 +92976,7 @@ async function quoteDexLegOnChain(params) {
     }
     return null;
   }
-  if (params.routerKind === "solidly_router") {
+  if (params.routerKind === "solidly_router" || params.routerKind === "aerodrome_router") {
     const factory = SOLIDLY_FACTORIES[params.chainId];
     if (!factory) return null;
     let bestOut = 0n;
@@ -93129,28 +93173,130 @@ function applySlippageFloor(amountRaw, slippageBps) {
   return floored > 0n ? floored : 1n;
 }
 
+// src/lib/poolResolution.ts
+function mergeIndexedDexPools(...poolGroups) {
+  const merged = /* @__PURE__ */ new Map();
+  for (const pool of poolGroups.flat()) {
+    const key = pool.pairAddress.toLowerCase();
+    const existing = merged.get(key);
+    if (!existing || (pool.liquidity?.usd ?? 0) > (existing.liquidity?.usd ?? 0)) {
+      merged.set(key, pool);
+    }
+  }
+  return [...merged.values()];
+}
+var DEX_BRANDS = {
+  uniswap: ["uniswap"],
+  pancakeswap: ["pancake", "pancakeswap"],
+  sushi: ["sushi", "sushiswap"],
+  aerodrome: ["aerodrome"],
+  balancer: ["balancer"],
+  curve: ["curve"],
+  camelot: ["camelot"],
+  baseswap: ["baseswap"],
+  quickswap: ["quickswap"],
+  velodrome: ["velodrome"],
+  traderjoe: ["traderjoe", "trader joe"],
+  pangolin: ["pangolin"]
+};
+function dexLabelKey(dexName) {
+  return dexName.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+function findIndexedDexPoolCandidates(pools, chainId, dexName, tokenA, tokenB) {
+  if (!ethers_exports.isAddress(tokenA) || !ethers_exports.isAddress(tokenB) || tokenA.toLowerCase() === tokenB.toLowerCase()) return [];
+  const normalizedDex = dexLabelKey(dexName);
+  const brand = Object.entries(DEX_BRANDS).find(([key]) => normalizedDex.includes(key));
+  if (!brand) return [];
+  const version2 = normalizedDex.match(/v([23])/i)?.[1];
+  const matching = pools.filter((pool) => {
+    if (pool.chainId.toLowerCase() !== chainId) return false;
+    const dexId = dexLabelKey(pool.dexId);
+    if (!brand[1].some((alias) => dexId.includes(dexLabelKey(alias)))) return false;
+    const tokenAddresses = [pool.baseToken?.address, pool.quoteToken?.address];
+    if (!tokenAddresses.every((address) => typeof address === "string" && ethers_exports.isAddress(address)) || !tokenAddresses.some((address) => address.toLowerCase() === tokenA.toLowerCase()) || !tokenAddresses.some((address) => address.toLowerCase() === tokenB.toLowerCase())) {
+      return false;
+    }
+    if (version2) {
+      const versionLabels = [pool.dexId, ...pool.labels ?? []].join(" ").match(/\bv([23])\b/gi)?.map((label) => label.slice(-1));
+      if (versionLabels?.length && versionLabels.some((label) => label !== version2)) return false;
+    }
+    return ethers_exports.isAddress(pool.pairAddress) && ethers_exports.getAddress(pool.pairAddress) !== ethers_exports.ZeroAddress;
+  });
+  matching.sort((left, right) => (right.liquidity?.usd ?? 0) - (left.liquidity?.usd ?? 0));
+  return matching;
+}
+
 // src/lib/swapCalldata.ts
-var swapRouter02Iface = new ethers_exports.Interface([
-  "function exactInputSingle(tuple(address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) external payable returns (uint256 amountOut)"
+function getDirectPoolDexType(routerKind) {
+  if (routerKind === "uniswap_v2_router") return "uniswap_v2";
+  if (routerKind === "uniswap_v3_router") return "uniswap_v3";
+  if (routerKind === "uniswap_v3_v1_router") return "uniswap_v3";
+  if (routerKind === "algebra_v3_router") return "camelot_v3";
+  if (routerKind === "balancer_vault") return "balancer";
+  if (routerKind === "aerodrome_router") return "aerodrome";
+  if (routerKind === "curve_router") return "curve";
+  return null;
+}
+var uniswapV2PairIface = new ethers_exports.Interface([
+  "function token0() view returns (address)",
+  "function token1() view returns (address)",
+  "function getReserves() view returns (uint112 reserve0, uint112 reserve1, uint32 blockTimestampLast)",
+  "function swap(uint256 amount0Out, uint256 amount1Out, address to, bytes data)"
 ]);
-var swapRouterV1Iface = new ethers_exports.Interface([
-  "function exactInputSingle(tuple(address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params) external payable returns (uint256 amountOut)"
+var uniswapV3PoolIface = new ethers_exports.Interface([
+  "function token0() view returns (address)",
+  "function token1() view returns (address)",
+  "function swap(address recipient, bool zeroForOne, int256 amountSpecified, uint160 sqrtPriceLimitX96, bytes data)"
 ]);
-var algebraRouterIface = new ethers_exports.Interface([
-  "function exactInputSingle(tuple(address tokenIn, address tokenOut, address recipient, uint256 deadline, uint256 amountIn, uint256 amountOutMinimum, uint160 limitSqrtPrice) params) external payable returns (uint256 amountOut)"
-]);
-var v2RouterIface = new ethers_exports.Interface([
-  "function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline) external returns (uint256[] amounts)"
-]);
-var solidlyRouterIface = new ethers_exports.Interface([
-  "function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, tuple(address from, address to, bool stable, address factory)[] routes, address to, uint256 deadline) external returns (uint256[] amounts)"
+var aerodromePoolIface = new ethers_exports.Interface([
+  "function token0() view returns (address)",
+  "function token1() view returns (address)",
+  "function getAmountOut(uint256 amountIn,address tokenIn) view returns (uint256 amountOut)",
+  "function swap(uint256 amount0Out,uint256 amount1Out,address to,bytes data)"
 ]);
 var balancerVaultIface = new ethers_exports.Interface([
-  "function swap(tuple(bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, tuple(address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds, uint256 limit, uint256 deadline) external payable returns (uint256 amountCalculated)"
+  "function swap(tuple(bytes32 poolId, uint8 kind, address assetIn, address assetOut, uint256 amount, bytes userData) singleSwap, tuple(address sender, bool fromInternalBalance, address recipient, bool toInternalBalance) funds, uint256 limit, uint256 deadline) payable returns (uint256)"
+]);
+var swapRouter02Iface = new ethers_exports.Interface([
+  "function exactInputSingle(tuple(address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)"
+]);
+var swapRouterV1Iface = new ethers_exports.Interface([
+  "function exactInputSingle(tuple(address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 deadline,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)"
+]);
+var algebraRouterIface = new ethers_exports.Interface([
+  "function exactInputSingle(tuple(address tokenIn,address tokenOut,address recipient,uint256 deadline,uint256 amountIn,uint256 amountOutMinimum,uint160 limitSqrtPrice) params)"
+]);
+var v2RouterIface = new ethers_exports.Interface([
+  "function swapExactTokensForTokens(uint256 amountIn,uint256 amountOutMin,address[] path,address to,uint256 deadline)"
+]);
+var solidlyRouterIface = new ethers_exports.Interface([
+  "function swapExactTokensForTokens(uint256 amountIn,uint256 amountOutMin,tuple(address from,address to,bool stable,address factory)[] routes,address to,uint256 deadline)"
 ]);
 var curveRouterNgIface = new ethers_exports.Interface([
-  "function exchange(address[11] _route, uint256[5][5] _swap_params, uint256 _amount, uint256 _min_dy, address[5] _pools, address _receiver) external payable returns (uint256)"
+  "function exchange(address[11] route,uint256[5][5] swapParams,uint256 amount,uint256 minDy,address[5] pools,address receiver)"
 ]);
+var hopCoder = new ethers_exports.AbiCoder();
+var hopTuple = "tuple(address pool,uint8 dexType,bool zeroForOne,address recipient,address tokenIn,address tokenOut,uint256 amountOutMinimum,bytes32 poolId,uint8 curveI,uint8 curveJ)";
+function encodeDirectPoolHop(hop) {
+  const pool = ethers_exports.getAddress(hop.pool);
+  const recipient = ethers_exports.getAddress(hop.recipient);
+  const tokenIn = ethers_exports.getAddress(hop.tokenIn);
+  const tokenOut = ethers_exports.getAddress(hop.tokenOut);
+  const dexType = hop.dexType === "uniswap_v2" ? 0 : hop.dexType === "uniswap_v3" ? 1 : hop.dexType === "balancer" ? 2 : hop.dexType === "aerodrome" ? 3 : hop.dexType === "curve" ? 4 : 5;
+  const poolId = hop.poolId && /^0x[0-9a-fA-F]{64}$/.test(hop.poolId) ? hop.poolId : ethers_exports.ZeroHash;
+  return hopCoder.encode([hopTuple], [[
+    pool,
+    dexType,
+    hop.zeroForOne,
+    recipient,
+    tokenIn,
+    tokenOut,
+    hop.amountOutMinimum,
+    poolId,
+    hop.curveI ?? 0,
+    hop.curveJ ?? 0
+  ]]);
+}
 function encodeDexLegSwapCalldata(params) {
   if (!ethers_exports.isAddress(params.tokenIn) || ethers_exports.getAddress(params.tokenIn) === ethers_exports.ZeroAddress) {
     return { ok: false, calldata: "0x", methodSignature: null, reason: "Invalid tokenIn address." };
@@ -93164,200 +93310,172 @@ function encodeDexLegSwapCalldata(params) {
   if (params.amountInRaw <= 0n) {
     return { ok: false, calldata: "0x", methodSignature: null, reason: "Swap amountIn must be > 0." };
   }
-  if (params.minAmountOutRaw < 0n) {
-    return { ok: false, calldata: "0x", methodSignature: null, reason: "minAmountOut cannot be negative." };
-  }
   const tokenIn = ethers_exports.getAddress(params.tokenIn);
   const tokenOut = ethers_exports.getAddress(params.tokenOut);
+  const recipient = ethers_exports.getAddress(params.recipient);
   if (tokenIn === tokenOut) {
     return { ok: false, calldata: "0x", methodSignature: null, reason: "tokenIn and tokenOut must differ." };
   }
-  const recipient = ethers_exports.getAddress(params.recipient);
-  const deadline = params.deadlineUnix ?? BigInt(Math.floor(Date.now() / 1e3) + 45);
-  const fee = typeof params.feePpm === "number" && Number.isInteger(params.feePpm) && params.feePpm > 0 ? params.feePpm : 500;
-  switch (params.routerKind) {
-    case "uniswap_v3_router": {
-      const calldata = swapRouter02Iface.encodeFunctionData("exactInputSingle", [
-        {
-          tokenIn,
-          tokenOut,
-          fee,
-          recipient,
-          amountIn: params.amountInRaw,
-          amountOutMinimum: params.minAmountOutRaw,
-          sqrtPriceLimitX96: 0n
-        }
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: "exactInputSingle(IV3SwapRouter.ExactInputSingleParams)",
-        reason: `Encoded SwapRouter02 exactInputSingle (fee ${fee} ppm).`
-      };
-    }
-    case "uniswap_v3_v1_router": {
-      const calldata = swapRouterV1Iface.encodeFunctionData("exactInputSingle", [
-        {
-          tokenIn,
-          tokenOut,
-          fee,
-          recipient,
-          deadline,
-          amountIn: params.amountInRaw,
-          amountOutMinimum: params.minAmountOutRaw,
-          sqrtPriceLimitX96: 0n
-        }
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: "exactInputSingle(ISwapRouter.ExactInputSingleParams)",
-        reason: `Encoded V3 SwapRouter exactInputSingle with deadline (fee ${fee} ppm).`
-      };
-    }
-    case "algebra_v3_router": {
-      const calldata = algebraRouterIface.encodeFunctionData("exactInputSingle", [
-        {
-          tokenIn,
-          tokenOut,
-          recipient,
-          deadline,
-          amountIn: params.amountInRaw,
-          amountOutMinimum: params.minAmountOutRaw,
-          limitSqrtPrice: 0n
-        }
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: "exactInputSingle(IAlgebraRouter.ExactInputSingleParams)",
-        reason: "Encoded Camelot/Algebra V3 exactInputSingle."
-      };
-    }
-    case "uniswap_v2_router": {
-      const calldata = v2RouterIface.encodeFunctionData("swapExactTokensForTokens", [
-        params.amountInRaw,
-        params.minAmountOutRaw,
-        [tokenIn, tokenOut],
-        recipient,
-        deadline
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: "swapExactTokensForTokens(uint256,uint256,address[],address,uint256)",
-        reason: "Encoded Uniswap V2-compatible swapExactTokensForTokens."
-      };
-    }
-    case "solidly_router": {
-      const factory = params.factoryAddress ?? SOLIDLY_FACTORIES[params.chainId];
-      if (!factory || !ethers_exports.isAddress(factory)) {
-        return {
-          ok: false,
-          calldata: "0x",
-          methodSignature: null,
-          reason: `No Solidly factory configured on ${params.chainId}.`
-        };
-      }
-      const calldata = solidlyRouterIface.encodeFunctionData("swapExactTokensForTokens", [
-        params.amountInRaw,
-        params.minAmountOutRaw,
-        [
-          {
-            from: tokenIn,
-            to: tokenOut,
-            stable: Boolean(params.stable),
-            factory: ethers_exports.getAddress(factory)
-          }
-        ],
-        recipient,
-        deadline
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: "swapExactTokensForTokens(uint256,uint256,Route[],address,uint256)",
-        reason: `Encoded Solidly swapExactTokensForTokens (stable=${Boolean(params.stable)}).`
-      };
-    }
-    case "balancer_vault": {
-      const poolId = params.balancerPoolId?.trim();
-      if (!poolId || !/^0x[0-9a-fA-F]{64}$/.test(poolId)) {
-        return {
-          ok: false,
-          calldata: "0x",
-          methodSignature: null,
-          reason: "Balancer V2 swap encoding requires a 32-byte poolId (unavailable for this pair)."
-        };
-      }
-      const calldata = balancerVaultIface.encodeFunctionData("swap", [
-        {
-          poolId,
-          kind: 0,
-          assetIn: tokenIn,
-          assetOut: tokenOut,
-          amount: params.amountInRaw,
-          userData: "0x"
-        },
-        {
-          sender: recipient,
-          fromInternalBalance: false,
-          recipient,
-          toInternalBalance: false
-        },
-        params.minAmountOutRaw,
-        deadline
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: "swap(SingleSwap,FundManagement,uint256,uint256)",
-        reason: `Encoded Balancer V2 Vault.swap (${poolId.slice(0, 10)}...).`
-      };
-    }
-    case "curve_router": {
-      const crp = params.curveRouteParams;
-      if (!crp || !ethers_exports.isAddress(crp.poolAddress)) {
-        return {
-          ok: false,
-          calldata: "0x",
-          methodSignature: null,
-          reason: "CurveRouterNG encoding requires resolved pool coin indices (coins() unavailable on pool)."
-        };
-      }
-      const pool = ethers_exports.getAddress(crp.poolAddress);
-      const route = [tokenIn, pool, tokenOut, ...Array(8).fill(ethers_exports.ZeroAddress)];
-      const swapParams = [
-        [crp.i, crp.j, crp.swapType, crp.poolType, crp.nCoins],
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0],
-        [0, 0, 0, 0, 0]
-      ];
-      const pools = [pool, ...Array(4).fill(ethers_exports.ZeroAddress)];
-      const calldata = curveRouterNgIface.encodeFunctionData("exchange", [
-        route,
-        swapParams,
-        params.amountInRaw,
-        params.minAmountOutRaw,
-        pools,
-        recipient
-      ]);
-      return {
-        ok: true,
-        calldata,
-        methodSignature: "exchange(address[11],uint256[5][5],uint256,uint256,address[5],address)",
-        reason: `Encoded CurveRouterNG.exchange (pool ${pool.slice(0, 8)}..., ${crp.i}->${crp.j}).`
-      };
-    }
+  const poolAddress = params.poolAddress?.trim() || params.rawPairAddress?.trim();
+  if (!poolAddress || !ethers_exports.isAddress(poolAddress) || ethers_exports.getAddress(poolAddress) === ethers_exports.ZeroAddress) {
+    return { ok: false, calldata: "0x", methodSignature: null, reason: "Direct pool address is required." };
   }
+  const pool = ethers_exports.getAddress(poolAddress);
+  const dexType = getDirectPoolDexType(params.routerKind);
+  if (!dexType) {
+    return {
+      ok: false,
+      calldata: "0x",
+      methodSignature: null,
+      reason: `DEX kind ${params.routerKind} has no executor direct-pool handler.`
+    };
+  }
+  if (dexType === "balancer") {
+    const poolId = params.balancerPoolId?.trim();
+    if (!poolId || !/^0x[0-9a-fA-F]{64}$/.test(poolId)) {
+      return { ok: false, calldata: "0x", methodSignature: null, reason: "Direct Balancer hop requires a 32-byte poolId." };
+    }
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType: "balancer",
+      zeroForOne: true,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: "Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)",
+      reason: `Encoded direct Balancer pool hop (${pool.slice(0, 10)}...).`
+    };
+  }
+  if (dexType === "uniswap_v2") {
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType,
+      zeroForOne: tokenIn < tokenOut,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId: ethers_exports.ZeroHash
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: "Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)",
+      reason: `Encoded direct Uniswap V2-compatible pair hop (${pool.slice(0, 10)}...).`
+    };
+  }
+  if (dexType === "uniswap_v3") {
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType,
+      zeroForOne: tokenIn < tokenOut,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId: ethers_exports.ZeroHash
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: "Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)",
+      reason: `Encoded direct Uniswap V3-compatible pool hop (${pool.slice(0, 10)}...).`
+    };
+  }
+  if (dexType === "aerodrome") {
+    const hop = encodeDirectPoolHop({
+      pool,
+      dexType,
+      zeroForOne: tokenIn < tokenOut,
+      recipient,
+      tokenIn,
+      tokenOut,
+      amountOutMinimum: params.minAmountOutRaw,
+      poolId: ethers_exports.ZeroHash
+    });
+    return {
+      ok: true,
+      calldata: hop,
+      methodSignature: "Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)",
+      reason: `Encoded direct Aerodrome volatile/stable pool hop (${pool.slice(0, 10)}...).`
+    };
+  }
+  if (dexType === "curve") {
+    const route = params.curveRouteParams;
+    if (!route || route.poolAddress.toLowerCase() !== pool.toLowerCase() || !Number.isInteger(route.i) || !Number.isInteger(route.j) || route.i < 0 || route.i > 127 || route.j < 0 || route.j > 127 || route.i === route.j) {
+      return {
+        ok: false,
+        calldata: "0x",
+        methodSignature: null,
+        reason: "Direct Curve hop requires verified pool coin indices."
+      };
+    }
+    return {
+      ok: true,
+      calldata: encodeDirectPoolHop({
+        pool,
+        dexType,
+        zeroForOne: tokenIn.toLowerCase() < tokenOut.toLowerCase(),
+        recipient,
+        tokenIn,
+        tokenOut,
+        amountOutMinimum: params.minAmountOutRaw,
+        poolId: ethers_exports.ZeroHash,
+        curveI: route.i,
+        curveJ: route.j
+      }),
+      methodSignature: "Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)",
+      reason: `Encoded direct Curve pool hop (${pool.slice(0, 10)}...) with coins(${route.i}, ${route.j}).`
+    };
+  }
+  if (dexType === "camelot_v3") {
+    return {
+      ok: true,
+      calldata: encodeDirectPoolHop({
+        pool,
+        dexType,
+        zeroForOne: tokenIn.toLowerCase() < tokenOut.toLowerCase(),
+        recipient,
+        tokenIn,
+        tokenOut,
+        amountOutMinimum: params.minAmountOutRaw,
+        poolId: ethers_exports.ZeroHash
+      }),
+      methodSignature: "Hop(address,DexType,bool,address,address,address,uint256,bytes32,uint8,uint8)",
+      reason: `Encoded direct Camelot V3 pool hop (${pool.slice(0, 10)}...).`
+    };
+  }
+  return { ok: false, calldata: "0x", methodSignature: null, reason: "Unsupported direct pool hop." };
 }
+var DIRECT_POOL_INTERFACES = {
+  uniswapV2PairIface,
+  uniswapV3PoolIface,
+  aerodromePoolIface,
+  balancerVaultIface
+};
+var SWAP_ROUTER_INTERFACES = {
+  ...DIRECT_POOL_INTERFACES,
+  swapRouter02Iface,
+  swapRouterV1Iface,
+  algebraRouterIface,
+  v2RouterIface,
+  solidlyRouterIface,
+  curveRouterNgIface
+};
 
 // src/lib/executorAddresses.ts
 var EXECUTOR_CHAIN_KEYS = [
   "arbitrum",
   "base",
+  "base_sepolia",
   "ethereum",
+  "ethereum_sepolia",
   "optimism",
   "polygon",
   "bsc",
@@ -93844,8 +93962,1404 @@ function selectOptimalFlashLoanProvider(params) {
   };
 }
 
+// src/utils/mevRouter.ts
+var CHAIN_IDS = {
+  ethereum: 1,
+  ethereum_sepolia: 11155111,
+  arbitrum: 42161,
+  optimism: 10,
+  base: 8453,
+  base_sepolia: 84532,
+  polygon: 137,
+  bsc: 56,
+  avalanche: 43114,
+  celo: 42220,
+  linea: 59144,
+  zksync: 324,
+  sonic: 146,
+  unichain: 130,
+  world: 480,
+  xlayer: 196,
+  ink: 57073
+};
+var CHAIN_KEYS = Object.fromEntries(
+  Object.entries(CHAIN_IDS).map(([key, id2]) => [id2, key])
+);
+var DIRECT_RPC_URLS = {
+  1: "https://ethereum-rpc.publicnode.com",
+  10: "https://mainnet.optimism.io",
+  56: "https://bsc-dataseed.binance.org",
+  137: "https://polygon-rpc.com",
+  8453: "https://mainnet.base.org",
+  84532: "https://sepolia.base.org",
+  42161: "https://arb1.arbitrum.io/rpc",
+  43114: "https://api.avax.network/ext/bc/C/rpc",
+  11155111: "https://rpc.sepolia.org"
+};
+function normalizeChainId(chainId) {
+  if (typeof chainId === "number" && Number.isSafeInteger(chainId) && chainId > 0) {
+    return chainId;
+  }
+  if (typeof chainId === "string" && chainId in CHAIN_IDS) {
+    return CHAIN_IDS[chainId];
+  }
+  throw new RangeError(`Unsupported chain identifier: ${String(chainId)}`);
+}
+function normalizeProtectionSetting(setting) {
+  if (typeof setting === "boolean") return setting ? "flashbots_fast" : "public_mempool";
+  return setting;
+}
+function getMevProtectionModeForChain(chainId, preferredMode) {
+  const chainIdNum = normalizeChainId(chainId);
+  if (chainIdNum === 1) return preferredMode;
+  if (chainIdNum === 11155111) {
+    return preferredMode === "mev_blocker" ? "flashbots_fast" : preferredMode;
+  }
+  return "public_mempool";
+}
+function resolveConfiguredRpc(chainId, customPrivateRpcUrls) {
+  const chainKey = CHAIN_KEYS[chainId];
+  const configuredUrl = chainKey ? customPrivateRpcUrls[chainKey]?.trim() : void 0;
+  if (!configuredUrl) return {};
+  let url;
+  try {
+    url = new URL(configuredUrl);
+  } catch {
+    return { warning: `The configured private RPC URL for chain ${chainId} is invalid.` };
+  }
+  if (url.protocol !== "https:") {
+    return { warning: `The configured private RPC URL for chain ${chainId} must use HTTPS.` };
+  }
+  return { endpointUrl: url.toString() };
+}
+function resolveMevRoute(chainId, customPrivateRpcUrls, mevProtectionDefault) {
+  const chainIdNum = normalizeChainId(chainId);
+  const configuredRpc = resolveConfiguredRpc(chainIdNum, customPrivateRpcUrls);
+  if (chainIdNum === 10 || chainIdNum === 8453 || chainIdNum === 84532 || chainIdNum === 42161) {
+    return {
+      protected: true,
+      status: "sequencer_direct",
+      endpointUrl: configuredRpc.endpointUrl ?? DIRECT_RPC_URLS[chainIdNum] ?? "",
+      providerLabel: "Sequencer Direct",
+      revertProtection: false,
+      ...configuredRpc.warning ? { warning: configuredRpc.warning } : configuredRpc.endpointUrl ? { warning: "Sequencer ordering is direct; the configured RPC privacy is not independently verified." } : {}
+    };
+  }
+  if (configuredRpc.endpointUrl) {
+    return {
+      protected: true,
+      status: "private_relay",
+      endpointUrl: configuredRpc.endpointUrl,
+      providerLabel: "Custom Private RPC",
+      revertProtection: false,
+      warning: "The configured RPC is treated as private; its privacy and revert handling are not independently verified."
+    };
+  }
+  const mode = getMevProtectionModeForChain(
+    chainIdNum,
+    normalizeProtectionSetting(mevProtectionDefault)
+  );
+  if (chainIdNum === 1 || chainIdNum === 11155111) {
+    if (mode === "mev_blocker" && chainIdNum === 1) {
+      return {
+        protected: true,
+        status: "private_relay",
+        endpointUrl: MEV_BLOCKER_MAINNET.rpcUrl,
+        providerLabel: "MEV Blocker",
+        revertProtection: true,
+        ...configuredRpc.warning ? { warning: configuredRpc.warning } : {}
+      };
+    }
+    if (mode === "flashbots" || mode === "flashbots_fast") {
+      const target = resolveFlashbotsRpcTarget(mode, chainIdNum);
+      if (!target) {
+        return {
+          protected: false,
+          status: "public_mempool",
+          endpointUrl: DIRECT_RPC_URLS[chainIdNum] ?? "",
+          providerLabel: "Public RPC (Unprotected)",
+          revertProtection: false,
+          warning: `No private relay is available for chain ${chainIdNum}.`
+        };
+      }
+      return {
+        protected: true,
+        status: "private_relay",
+        endpointUrl: target.rpcUrl,
+        providerLabel: target.label,
+        revertProtection: true,
+        ...configuredRpc.warning ? { warning: configuredRpc.warning } : {}
+      };
+    }
+  }
+  const endpointUrl = DIRECT_RPC_URLS[chainIdNum] ?? "";
+  return {
+    protected: false,
+    status: "public_mempool",
+    endpointUrl,
+    providerLabel: "Public RPC (Unprotected)",
+    revertProtection: false,
+    warning: configuredRpc.warning ?? (endpointUrl ? "Transactions submitted through this RPC may be visible in the public mempool." : `No RPC endpoint is configured for chain ${chainIdNum}.`)
+  };
+}
+
+// src/lib/builderTips.ts
+var WRAPPED_NATIVE_BY_CHAIN = {
+  1: "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+  10: "0x4200000000000000000000000000000000000006",
+  56: "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+  137: "0x0d500b1d8e8ef31e21c99d1dba6444d3adf1270",
+  8453: "0x4200000000000000000000000000000000000006",
+  84532: "0x4200000000000000000000000000000000000006",
+  42161: "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+  11155111: "0xfff9976782d46cc05630d1f6ebab18b2324d6b14"
+};
+var BUILDER_TIP_BPS = {
+  flashbots_fast: 600,
+  flashbots: 800
+};
+function getBuilderTipBps(chainId, profitAsset, relayMode) {
+  const wrappedNative = WRAPPED_NATIVE_BY_CHAIN[chainId];
+  if (!wrappedNative || profitAsset.toLowerCase() !== wrappedNative) return 0;
+  if (chainId !== 1 && chainId !== 11155111) return 0;
+  return BUILDER_TIP_BPS[relayMode] ?? 0;
+}
+
+// src/lib/arbitrage.ts
+var GOLDEN_RATIO = (Math.sqrt(5) - 1) / 2;
+async function findOptimalBorrowAmount(params) {
+  const {
+    minBorrowAmountUsd,
+    maxBorrowAmountUsd,
+    flashLoanFeeBps,
+    estimatedGasCostUsd,
+    quoteGrossOutputUsd
+  } = params;
+  if (!Number.isFinite(minBorrowAmountUsd) || !Number.isFinite(maxBorrowAmountUsd) || minBorrowAmountUsd <= 0 || maxBorrowAmountUsd < minBorrowAmountUsd) {
+    throw new RangeError("Borrow-size bounds must be finite, positive, and ordered.");
+  }
+  if (!Number.isFinite(flashLoanFeeBps) || flashLoanFeeBps < 0 || flashLoanFeeBps >= 1e4 || !Number.isFinite(estimatedGasCostUsd) || estimatedGasCostUsd < 0) {
+    throw new RangeError("Flash-loan fee and estimated gas cost must be finite and non-negative.");
+  }
+  const pointCount = Math.max(10, Math.min(15, Math.round(params.curvePointCount ?? 12)));
+  const iterations = Math.max(24, Math.min(120, Math.round(params.iterations ?? 72)));
+  const cache2 = /* @__PURE__ */ new Map();
+  const evaluate = async (borrowAmountUsd) => {
+    const cached = cache2.get(borrowAmountUsd);
+    if (cached !== void 0) return cached;
+    const grossOutputUsd = await quoteGrossOutputUsd(borrowAmountUsd);
+    if (!Number.isFinite(grossOutputUsd) || grossOutputUsd < 0) {
+      throw new RangeError("Pool quote must return a finite, non-negative gross output.");
+    }
+    const flashLoanFeeUsd = borrowAmountUsd * flashLoanFeeBps / 1e4;
+    const netProfitUsd = grossOutputUsd - borrowAmountUsd - flashLoanFeeUsd - estimatedGasCostUsd;
+    cache2.set(borrowAmountUsd, netProfitUsd);
+    return netProfitUsd;
+  };
+  let low = minBorrowAmountUsd;
+  let high = maxBorrowAmountUsd;
+  let left = high - GOLDEN_RATIO * (high - low);
+  let right = low + GOLDEN_RATIO * (high - low);
+  let leftProfit = await evaluate(left);
+  let rightProfit = await evaluate(right);
+  for (let index = 0; index < iterations; index += 1) {
+    if (leftProfit > rightProfit) {
+      high = right;
+      right = left;
+      rightProfit = leftProfit;
+      left = high - GOLDEN_RATIO * (high - low);
+      leftProfit = await evaluate(left);
+    } else {
+      low = left;
+      left = right;
+      leftProfit = rightProfit;
+      right = low + GOLDEN_RATIO * (high - low);
+      rightProfit = await evaluate(right);
+    }
+  }
+  const candidates = [
+    minBorrowAmountUsd,
+    maxBorrowAmountUsd,
+    (low + high) / 2,
+    left,
+    right
+  ];
+  let optimalBorrowAmountUsd = candidates[0];
+  let maxNetProfitUsd = await evaluate(optimalBorrowAmountUsd);
+  for (const candidate of candidates.slice(1)) {
+    const profit = await evaluate(candidate);
+    if (profit > maxNetProfitUsd) {
+      optimalBorrowAmountUsd = candidate;
+      maxNetProfitUsd = profit;
+    }
+  }
+  const sampledAmounts = Array.from(
+    { length: pointCount },
+    (_, index) => minBorrowAmountUsd + (maxBorrowAmountUsd - minBorrowAmountUsd) * index / (pointCount - 1)
+  );
+  sampledAmounts.push(optimalBorrowAmountUsd);
+  const uniqueAmounts = [...new Set(sampledAmounts)].sort((a, b2) => a - b2);
+  const profitCurve = await Promise.all(
+    uniqueAmounts.map(async (borrowAmountUsd) => ({
+      borrowAmountUsd,
+      netProfitUsd: await evaluate(borrowAmountUsd)
+    }))
+  );
+  return {
+    optimalBorrowAmountUsd,
+    maxNetProfitUsd,
+    profitCurve
+  };
+}
+
+// src/lib/cexDexScanner.ts
+var CEX_TAKER_FEE_BPS = 10;
+var PAIRS = [
+  {
+    displayPair: "WETH/USDC",
+    normalizedBase: "ETH",
+    normalizedQuote: "USDC",
+    coinbaseProducts: ["ETH-USD", "ETH-USDC"],
+    krakenPairs: ["ETHUSD", "ETHUSDC"],
+    binanceSymbols: ["ETHUSDC", "ETHUSDT"]
+  },
+  {
+    displayPair: "WBTC/USDC",
+    normalizedBase: "BTC",
+    normalizedQuote: "USDC",
+    coinbaseProducts: ["BTC-USD", "BTC-USDC"],
+    krakenPairs: ["XBTUSD", "XXBTZUSD"],
+    binanceSymbols: ["BTCUSDC", "BTCUSDT"]
+  },
+  {
+    displayPair: "AERO/USD",
+    normalizedBase: "AERO",
+    normalizedQuote: "USD",
+    coinbaseProducts: ["AERO-USD"],
+    krakenPairs: [],
+    binanceSymbols: []
+  }
+];
+var VENUES = ["Coinbase", "Kraken", "Binance.US"];
+function positivePrice(value) {
+  const number2 = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(number2) && number2 > 0 ? number2 : null;
+}
+function parsePairSymbol(symbol) {
+  return symbol.trim().toUpperCase().replace(/^WETH$/, "ETH").replace(/^WBTC$/, "BTC");
+}
+function findPair(baseSymbol, quoteSymbol) {
+  const base = parsePairSymbol(baseSymbol);
+  const quote = quoteSymbol.trim().toUpperCase();
+  return PAIRS.find(
+    (pair) => pair.normalizedBase === base && (pair.normalizedQuote === quote || pair.normalizedQuote === "USD" && ["USDC", "USDT"].includes(quote))
+  ) ?? null;
+}
+async function fetchJson(url, fetcher) {
+  const response = await fetcher(url, { signal: AbortSignal.timeout(4e3) });
+  if (!response.ok) throw new HttpStatusError(response.status);
+  return response.json();
+}
+var HttpStatusError = class extends Error {
+  constructor(status) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+};
+function parseOrderBookLevels(bids, asks, label) {
+  const firstPrice = (levels) => {
+    if (!Array.isArray(levels) || !levels[0]) return null;
+    const level = levels[0];
+    if (Array.isArray(level)) return positivePrice(level[0]);
+    if (typeof level === "object") {
+      return positivePrice(level.price);
+    }
+    return null;
+  };
+  const bid = firstPrice(bids);
+  const ask = firstPrice(asks);
+  if (!bid || !ask || ask < bid) throw new Error(`${label} returned an invalid order book.`);
+  return { bid, ask };
+}
+function parseCoinbaseOrderBook(payload) {
+  if (!payload || typeof payload !== "object") throw new Error("Invalid Coinbase response.");
+  const row = payload;
+  const pricebook = row.pricebook && typeof row.pricebook === "object" ? row.pricebook : row;
+  return parseOrderBookLevels(pricebook.bids, pricebook.asks, "Coinbase");
+}
+function parseKrakenTicker(payload) {
+  if (!payload || typeof payload !== "object") throw new Error("Invalid Kraken response.");
+  const response = payload;
+  if (Array.isArray(response.error) && response.error.length > 0) {
+    throw new Error(`Kraken returned ${String(response.error[0])}.`);
+  }
+  const result = response.result;
+  if (!result || typeof result !== "object") throw new Error("Kraken returned no order book.");
+  const orderBook = Object.values(result)[0];
+  if (!orderBook || typeof orderBook !== "object") {
+    throw new Error("Kraken returned no order book.");
+  }
+  const book = orderBook;
+  return parseOrderBookLevels(book.b, book.a, "Kraken");
+}
+function parseBinanceUsBook(payload) {
+  if (!payload || typeof payload !== "object") throw new Error("Invalid Binance.US response.");
+  const row = payload;
+  const bid = positivePrice(row.bidPrice);
+  const ask = positivePrice(row.askPrice);
+  if (!bid || !ask || ask < bid) throw new Error("Binance.US returned an invalid book.");
+  return { bid, ask };
+}
+async function fetchCoinbaseQuote(pair, fetcher) {
+  let lastError = new Error("Coinbase endpoints are unavailable.");
+  for (const product of pair.coinbaseProducts) {
+    const requests = [
+      `https://api.exchange.coinbase.com/products/${encodeURIComponent(product)}/book?level=1`,
+      `https://api.coinbase.com/api/v3/brokerage/market/product_book?product_id=${encodeURIComponent(product)}&limit=1`
+    ];
+    for (const url of requests) {
+      try {
+        const book = parseCoinbaseOrderBook(await fetchJson(url, fetcher));
+        return { venue: "Coinbase", pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+      } catch (error) {
+        lastError = error;
+      }
+    }
+  }
+  throw new Error(`Coinbase quote unavailable: ${formatFetchError(lastError)}`);
+}
+async function fetchKrakenQuote(pair, fetcher) {
+  let lastError = new Error("Kraken endpoints are unavailable.");
+  for (const krakenPair of pair.krakenPairs) {
+    const url = `https://api.kraken.com/0/public/Ticker?pair=${encodeURIComponent(krakenPair)}`;
+    try {
+      const book = parseKrakenTicker(await fetchJson(url, fetcher));
+      return { venue: "Kraken", pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`Kraken quote unavailable: ${formatFetchError(lastError)}`);
+}
+async function fetchBinanceUsQuote(pair, fetcher) {
+  let lastError = new Error("Binance.US endpoints are unavailable.");
+  for (const symbol of pair.binanceSymbols) {
+    const query = `symbol=${encodeURIComponent(symbol)}`;
+    const usUrl = `https://api.binance.us/api/v3/ticker/bookTicker?${query}`;
+    try {
+      const book = parseBinanceUsBook(await fetchJson(usUrl, fetcher));
+      return { venue: "Binance.US", pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+    } catch (error) {
+      lastError = error;
+      if (error instanceof HttpStatusError && error.status === 451) break;
+    }
+    const globalUrl = `https://api.binance.com/api/v3/ticker/bookTicker?${query}`;
+    try {
+      const book = parseBinanceUsBook(await fetchJson(globalUrl, fetcher));
+      return { venue: "Binance.US", pair: pair.displayPair, ...book, fetchedAt: Date.now() };
+    } catch (error) {
+      lastError = error;
+      if (error instanceof HttpStatusError && error.status === 451) break;
+    }
+  }
+  throw new Error(`Binance.US quote unavailable: ${formatFetchError(lastError)}`);
+}
+function formatFetchError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+async function fetchVenueQuote(venue, pair, fetcher) {
+  if (venue === "Coinbase") return fetchCoinbaseQuote(pair, fetcher);
+  if (venue === "Kraken") return fetchKrakenQuote(pair, fetcher);
+  return fetchBinanceUsQuote(pair, fetcher);
+}
+async function fetchCexTopOfBookQuotes(fetcher = fetch) {
+  const quotes = [];
+  const errors = {};
+  const requests = PAIRS.flatMap((pair) => {
+    const listedVenues = VENUES.filter(
+      (venue) => venue === "Coinbase" || venue === "Kraken" && pair.krakenPairs.length > 0 || venue === "Binance.US" && pair.binanceSymbols.length > 0
+    );
+    return listedVenues.map(async (venue) => {
+      try {
+        quotes.push(await fetchVenueQuote(venue, pair, fetcher));
+      } catch (error) {
+        errors[`${venue}:${pair.displayPair}`] = error instanceof Error ? error.message : String(error);
+      }
+    });
+  });
+  await Promise.all(requests);
+  return { quotes, errors };
+}
+function calculateCexDexNetSpreads(markets, quotes, dexFeeBps) {
+  const opportunities = [];
+  for (const market of markets) {
+    const pair = findPair(market.baseSymbol, market.quoteSymbol);
+    if (!pair || ![market.buyPriceUsd, market.sellPriceUsd, market.notionalUsd, market.estimatedGasUsd].every((value) => Number.isFinite(value) && value >= 0) || market.buyPriceUsd <= 0 || market.notionalUsd <= 0) {
+      continue;
+    }
+    for (const quote of quotes) {
+      if (quote.pair !== pair.displayPair) continue;
+      const routes = [
+        {
+          direction: "DEX_TO_CEX",
+          buyPrice: market.buyPriceUsd,
+          sellPrice: quote.bid,
+          dex: market.buyDex,
+          cexFeeNotional: market.notionalUsd * quote.bid / market.buyPriceUsd
+        },
+        {
+          direction: "CEX_TO_DEX",
+          buyPrice: quote.ask,
+          sellPrice: market.sellPriceUsd,
+          dex: market.sellDex,
+          cexFeeNotional: market.notionalUsd
+        }
+      ];
+      for (const route of routes) {
+        const quantity = market.notionalUsd / route.buyPrice;
+        const grossSpreadUsd = quantity * route.sellPrice - market.notionalUsd;
+        const cexFeeUsd = route.cexFeeNotional * CEX_TAKER_FEE_BPS / 1e4;
+        const dexFeeUsd = market.notionalUsd * Math.max(0, dexFeeBps(route.dex)) / 1e4;
+        const netSpreadUsd = grossSpreadUsd - cexFeeUsd - dexFeeUsd - market.estimatedGasUsd;
+        opportunities.push({
+          pair: pair.displayPair,
+          venue: quote.venue,
+          direction: route.direction,
+          cexBid: quote.bid,
+          cexAsk: quote.ask,
+          notionalUsd: market.notionalUsd,
+          grossSpreadUsd,
+          cexFeeUsd,
+          dexFeeUsd,
+          estimatedGasUsd: market.estimatedGasUsd,
+          netSpreadUsd,
+          netSpreadBps: netSpreadUsd / market.notionalUsd * 1e4,
+          executionLabel: "Inventory / Dual-Leg Execution",
+          fetchedAt: quote.fetchedAt
+        });
+      }
+    }
+  }
+  return opportunities.sort((left, right) => right.netSpreadUsd - left.netSpreadUsd);
+}
+
+// src/lib/poolPriceReader.ts
+var POOL_SELECTORS = {
+  slot0: "0x3850c7bd",
+  getReserves: "0x0902f1ac",
+  token0: "0x0dfe1681",
+  token1: "0xd21220a7",
+  decimals: "0x313ce567",
+  // Algebra (Camelot V3): first word of the result is the sqrt price, like slot0.
+  globalState: "0xe76c01e4"
+};
+var SCALE = 10n ** 36n;
+function readWord(hex2, index) {
+  const body = hex2.startsWith("0x") ? hex2.slice(2) : hex2;
+  const chunk = body.slice(index * 64, (index + 1) * 64);
+  if (chunk.length !== 64) throw new Error("eth_call result too short");
+  return BigInt("0x" + chunk);
+}
+function readAddress(hex2, index) {
+  return "0x" + readWord(hex2, index).toString(16).padStart(40, "0");
+}
+function v3Price1Per0(sqrtPriceX96, decimals0, decimals1) {
+  if (sqrtPriceX96 <= 0n) throw new Error("sqrtPriceX96 must be positive");
+  const raw = Number(sqrtPriceX96 * sqrtPriceX96 * SCALE >> 192n) / 1e36;
+  return raw * 10 ** (decimals0 - decimals1);
+}
+function v2Price1Per0(reserve0, reserve1, decimals0, decimals1) {
+  if (reserve0 <= 0n || reserve1 <= 0n) throw new Error("pool has empty reserves");
+  const raw = Number(reserve1 * SCALE / reserve0) / 1e36;
+  return raw * 10 ** (decimals0 - decimals1);
+}
+function quotePerBase(price1Per0, token0, baseToken) {
+  if (!(price1Per0 > 0)) throw new Error("price must be positive");
+  return token0.toLowerCase() === baseToken.toLowerCase() ? price1Per0 : 1 / price1Per0;
+}
+function driftBps(onChainPrice, referencePrice) {
+  return referencePrice > 0 ? (onChainPrice - referencePrice) / referencePrice * 1e4 : 0;
+}
+
+// src/lib/mevShareStream.ts
+function resolveMevShareSseUrl(configuredUrl = process.env.MEV_SHARE_SSE_URL, network = process.env.MEV_SHARE_NETWORK) {
+  const defaultHost = network?.toLowerCase() === "sepolia" ? "https://mev-share-sepolia.flashbots.net" : "https://mev-share.flashbots.net";
+  const url = new URL(configuredUrl?.trim() || defaultHost);
+  if (url.protocol !== "https:") {
+    throw new Error("MEV_SHARE_SSE_URL must use HTTPS.");
+  }
+  return url.toString();
+}
+function getPublicEndpoint(endpoint) {
+  return new URL(endpoint).origin;
+}
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function parseMevShareHint(payload, trackedPoolAddresses) {
+  let event = payload;
+  if (typeof event === "string") {
+    try {
+      event = JSON.parse(event);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord2(event)) return null;
+  const hintTypes = [];
+  if (Array.isArray(event.txs)) hintTypes.push("txs");
+  if (Array.isArray(event.logs)) hintTypes.push("logs");
+  if (hintTypes.length === 0) return null;
+  const poolSet = new Set(
+    Array.from(trackedPoolAddresses, (address) => address.toLowerCase())
+  );
+  const matchedPools = /* @__PURE__ */ new Set();
+  if (Array.isArray(event.logs)) {
+    for (const log of event.logs) {
+      if (!isRecord2(log) || typeof log.address !== "string") continue;
+      const address = log.address.toLowerCase();
+      if (/^0x[0-9a-f]{40}$/.test(address) && poolSet.has(address)) {
+        matchedPools.add(address);
+      }
+    }
+  }
+  return { hintTypes, matchedPoolCount: matchedPools.size };
+}
+var MevShareStreamClient = class {
+  constructor(options) {
+    this.trackedPools = /* @__PURE__ */ new Set();
+    this.abortController = null;
+    this.running = false;
+    this.endpoint = options.endpoint ?? resolveMevShareSseUrl();
+    this.onHint = options.onHint;
+    this.onStatus = options.onStatus;
+    this.minRetryMs = options.minRetryMs ?? 500;
+    this.maxRetryMs = options.maxRetryMs ?? 3e4;
+    this.status = {
+      state: "stopped",
+      endpoint: getPublicEndpoint(this.endpoint),
+      connectedAt: null,
+      lastEventAt: null,
+      matchedEvents: 0,
+      reconnectCount: 0,
+      lastError: null
+    };
+  }
+  setTrackedPools(addresses) {
+    this.trackedPools.clear();
+    for (const address of addresses) {
+      if (/^0x[0-9a-fA-F]{40}$/.test(address)) {
+        this.trackedPools.add(address.toLowerCase());
+      }
+    }
+  }
+  getStatus() {
+    return { ...this.status };
+  }
+  start() {
+    if (this.running) return;
+    this.running = true;
+    void this.run();
+  }
+  stop() {
+    this.running = false;
+    this.abortController?.abort();
+    this.abortController = null;
+    this.updateStatus({ state: "stopped" });
+  }
+  updateStatus(patch) {
+    this.status = { ...this.status, ...patch };
+    this.onStatus?.(this.getStatus());
+  }
+  async run() {
+    let retryMs = this.minRetryMs;
+    while (this.running) {
+      this.abortController = new AbortController();
+      this.updateStatus({
+        state: this.status.reconnectCount === 0 ? "connecting" : "reconnecting"
+      });
+      try {
+        const response = await fetch(this.endpoint, {
+          headers: { Accept: "text/event-stream" },
+          signal: this.abortController.signal
+        });
+        if (!response.ok || !response.body) {
+          throw new Error(`MEV-Share returned HTTP ${response.status} without an SSE body.`);
+        }
+        retryMs = this.minRetryMs;
+        this.updateStatus({
+          state: "connected",
+          connectedAt: Date.now(),
+          lastError: null
+        });
+        await this.consume(response.body, this.abortController.signal);
+        if (this.running) throw new Error("MEV-Share SSE connection closed.");
+      } catch (error) {
+        if (!this.running) break;
+        this.updateStatus({
+          state: "reconnecting",
+          reconnectCount: this.status.reconnectCount + 1,
+          lastError: error instanceof Error ? error.message : String(error)
+        });
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, retryMs);
+          this.abortController?.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+        retryMs = Math.min(this.maxRetryMs, Math.max(this.minRetryMs, retryMs * 2));
+      }
+    }
+    this.abortController = null;
+  }
+  async consume(body, signal) {
+    const reader = body.getReader();
+    const decoder2 = new TextDecoder();
+    let buffer = "";
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        buffer += decoder2.decode(value, { stream: true });
+        let separator = /\r?\n\r?\n/.exec(buffer);
+        while (separator && separator.index !== void 0) {
+          const frame = buffer.slice(0, separator.index);
+          buffer = buffer.slice(separator.index + separator[0].length);
+          this.consumeFrame(frame);
+          separator = /\r?\n\r?\n/.exec(buffer);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  consumeFrame(frame) {
+    const data4 = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+    if (!data4) return;
+    const hint = parseMevShareHint(data4, this.trackedPools);
+    if (!hint) return;
+    this.updateStatus({
+      lastEventAt: Date.now(),
+      matchedEvents: this.status.matchedEvents + (hint.matchedPoolCount > 0 ? 1 : 0)
+    });
+    if (hint.matchedPoolCount > 0) this.onHint(hint);
+  }
+};
+
+// src/lib/swapLogs.ts
+var v2Iface = new ethers_exports.Interface([
+  "event Swap(address indexed sender, uint256 amount0In, uint256 amount1In, uint256 amount0Out, uint256 amount1Out, address indexed to)"
+]);
+var v3Iface = new ethers_exports.Interface([
+  "event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)"
+]);
+function topicOf(iface) {
+  const fragment = iface.getEvent("Swap");
+  if (!fragment) throw new Error("Swap event missing");
+  return fragment.topicHash;
+}
+var SWAP_V2_TOPIC = topicOf(v2Iface);
+var SWAP_V3_TOPIC = topicOf(v3Iface);
+var SWAP_TOPICS = [SWAP_V2_TOPIC, SWAP_V3_TOPIC];
+function swapKind(log) {
+  const topic = log.topics[0]?.toLowerCase();
+  if (topic === SWAP_V2_TOPIC) return "v2";
+  if (topic === SWAP_V3_TOPIC) return "v3";
+  return null;
+}
+function decodeSwapLog(log) {
+  const kind = swapKind(log);
+  if (!kind) return null;
+  try {
+    const parsed = (kind === "v2" ? v2Iface : v3Iface).parseLog({
+      topics: [...log.topics],
+      data: log.data
+    });
+    if (!parsed) return null;
+    const blockNumber = Number(BigInt(log.blockNumber));
+    const index = log.logIndex === void 0 ? 0 : Number(BigInt(log.logIndex));
+    return {
+      kind,
+      pool: log.address.toLowerCase(),
+      blockNumber,
+      key: `${log.transactionHash ?? "none"}:${index}`
+    };
+  } catch {
+    return null;
+  }
+}
+function backoffDelayMs(attempt, baseMs = 1e3, maxMs = 3e4) {
+  return Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
+}
+function nextPollRange(lastScanned, latest, maxSpan = 10) {
+  if (!(latest > 0)) return null;
+  if (lastScanned === null) return { from: latest, to: latest };
+  if (latest <= lastScanned) return null;
+  const from = lastScanned + 1;
+  return { from, to: Math.min(latest, from + maxSpan - 1) };
+}
+
+// src/lib/blockSwapCollector.ts
+var MAX_SEEN_KEYS = 5e3;
+var BlockSwapCollector = class {
+  constructor(opts) {
+    this.opts = opts;
+    this.timer = null;
+    this.running = false;
+    this.lastScanned = null;
+    this.latestHead = null;
+    this.failures = 0;
+    this.swapsSeen = 0;
+    this.lastError = null;
+    this.seen = /* @__PURE__ */ new Set();
+    this.pollIntervalMs = opts.pollIntervalMs ?? 2e3;
+    this.maxSpan = opts.maxSpan ?? 10;
+    this.maxPools = opts.maxPools ?? 50;
+  }
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.schedule(0);
+  }
+  stop() {
+    this.running = false;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+  getStatus() {
+    return {
+      chainId: this.opts.chainId,
+      running: this.running,
+      lastScannedBlock: this.lastScanned,
+      latestBlock: this.latestHead,
+      swapsSeen: this.swapsSeen,
+      consecutiveFailures: this.failures,
+      lastError: this.lastError
+    };
+  }
+  schedule(delayMs) {
+    if (!this.running) return;
+    this.timer = setTimeout(() => void this.tick(), delayMs);
+  }
+  reportError(error) {
+    try {
+      this.opts.onError?.(error);
+    } catch {
+    }
+  }
+  async tick() {
+    try {
+      await this.pollOnce();
+      this.failures = 0;
+      this.schedule(this.pollIntervalMs);
+    } catch (error) {
+      this.failures += 1;
+      this.lastError = error instanceof Error ? error.message : String(error);
+      this.reportError(error);
+      this.schedule(backoffDelayMs(this.failures - 1));
+    }
+  }
+  /** One poll step for the next block span. Exposed so tests can drive it directly. */
+  async pollOnce() {
+    const pools = this.opts.getTrackedPools().slice(0, this.maxPools);
+    if (pools.length === 0) return;
+    const latest = Number(BigInt(await this.opts.rpc("eth_blockNumber", [])));
+    this.latestHead = latest;
+    const range = nextPollRange(this.lastScanned, latest, this.maxSpan);
+    if (!range) return;
+    const logs = await this.opts.rpc("eth_getLogs", [
+      {
+        fromBlock: "0x" + range.from.toString(16),
+        toBlock: "0x" + range.to.toString(16),
+        address: pools,
+        topics: [SWAP_TOPICS]
+      }
+    ]);
+    for (const raw of Array.isArray(logs) ? logs : []) {
+      const swap = decodeSwapLog(raw);
+      if (!swap || this.seen.has(swap.key)) continue;
+      this.seen.add(swap.key);
+      if (this.seen.size > MAX_SEEN_KEYS) {
+        const oldest = this.seen.values().next().value;
+        if (oldest !== void 0) this.seen.delete(oldest);
+      }
+      this.swapsSeen += 1;
+      try {
+        this.opts.onSwap({ ...swap, chainId: this.opts.chainId });
+      } catch (error) {
+        this.reportError(error);
+      }
+    }
+    this.lastScanned = range.to;
+  }
+};
+
+// src/lib/reserveRequote.ts
+var touches = (o, pool) => o.buyPairAddress?.toLowerCase() === pool || o.sellPairAddress?.toLowerCase() === pool;
+var ReserveRequoteStrategy = class {
+  constructor(deps) {
+    this.deps = deps;
+    this.pending = /* @__PURE__ */ new Map();
+    this.queues = /* @__PURE__ */ new Map();
+    this.drains = /* @__PURE__ */ new Map();
+    this.stats = {
+      received: 0,
+      staleDropped: 0,
+      irrelevant: 0,
+      coalesced: 0,
+      requoted: 0,
+      unverifiable: 0,
+      errors: 0
+    };
+    this.now = deps.now ?? Date.now;
+    this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.maxStaleBlocks = deps.maxStaleBlocks ?? 3;
+    this.minIntervalMs = deps.minIntervalMs ?? 200;
+    this.maxPriceMoveBps = deps.maxPriceMoveBps ?? 500;
+  }
+  getStats() {
+    return { ...this.stats };
+  }
+  async flush() {
+    while (this.drains.size > 0) await Promise.all([...this.drains.values()]);
+  }
+  /** Synchronous and cheap: filters, coalesces and queues. Safe to call from the collector callback. */
+  handleSwap(swap) {
+    this.stats.received += 1;
+    const head = this.deps.getChainHead(swap.chainId) ?? swap.blockNumber;
+    if (head - swap.blockNumber > this.maxStaleBlocks) {
+      this.stats.staleDropped += 1;
+      return;
+    }
+    const pool = swap.pool.toLowerCase();
+    const key = `${swap.chainId}:${pool}`;
+    const existing = this.pending.get(key);
+    if (existing) {
+      existing.block = Math.max(existing.block, swap.blockNumber);
+      this.stats.coalesced += 1;
+      return;
+    }
+    if (!this.deps.getOpportunities().some((o) => o.chainId === swap.chainId && touches(o, pool))) {
+      this.stats.irrelevant += 1;
+      return;
+    }
+    this.pending.set(key, { chainId: swap.chainId, pool, block: swap.blockNumber });
+    const queue = this.queues.get(swap.chainId) ?? [];
+    queue.push(key);
+    this.queues.set(swap.chainId, queue);
+    if (!this.drains.has(swap.chainId)) {
+      this.drains.set(swap.chainId, this.drain(swap.chainId));
+    }
+  }
+  report(error) {
+    this.stats.errors += 1;
+    try {
+      this.deps.onError?.(error);
+    } catch {
+    }
+  }
+  /** One drain per chain: at most one pool is requoted per minIntervalMs. */
+  async drain(chainId) {
+    await Promise.resolve();
+    const queue = this.queues.get(chainId) ?? [];
+    try {
+      while (queue.length > 0) {
+        const key = queue.shift();
+        const item = this.pending.get(key);
+        this.pending.delete(key);
+        if (!item) continue;
+        const started = this.now();
+        try {
+          await this.requote(item.chainId, item.pool, item.block);
+        } catch (error) {
+          this.report(error);
+        }
+        const wait2 = this.minIntervalMs - (this.now() - started);
+        if (wait2 > 0 && queue.length > 0) await this.sleep(wait2);
+      }
+    } finally {
+      this.drains.delete(chainId);
+    }
+  }
+  async requote(chainId, pool, swapBlock) {
+    for (const opp of this.deps.getOpportunities()) {
+      if (opp.chainId !== chainId || !touches(opp, pool)) continue;
+      try {
+        const readBlock = this.deps.getChainHead(chainId) ?? swapBlock;
+        const [buy, sell] = await Promise.all([
+          this.deps.readLegPrice(chainId, opp, "buy"),
+          this.deps.readLegPrice(chainId, opp, "sell")
+        ]);
+        if (buy === null || sell === null || !this.plausible(buy, opp.buyPriceUsd) || !this.plausible(sell, opp.sellPriceUsd)) {
+          this.stats.unverifiable += 1;
+          continue;
+        }
+        this.deps.onVerified(this.build(opp, buy, sell, swapBlock, readBlock), opp);
+        this.stats.requoted += 1;
+      } catch (error) {
+        this.report(error);
+      }
+    }
+  }
+  /** Rejects non-positive prices and moves of more than maxPriceMoveBps from the stored price. */
+  plausible(price, reference) {
+    if (!Number.isFinite(price) || price <= 0) return false;
+    if (!(reference > 0)) return true;
+    return Math.abs(price - reference) / reference * 1e4 <= this.maxPriceMoveBps;
+  }
+  build(opp, buy, sell, swapBlock, readBlock) {
+    const econ = this.deps.evaluate({
+      buyPriceUsd: buy,
+      sellPriceUsd: sell,
+      buyDex: opp.buyDex,
+      sellDex: opp.sellDex,
+      buyLiquidityUsd: opp.buyLiquidityUsd,
+      sellLiquidityUsd: opp.sellLiquidityUsd,
+      estGasUsd: opp.estGasUsd,
+      flashProvider: opp.flashLoanProvider,
+      dataSource: opp.dataSource,
+      baseAddress: opp.baseAddress,
+      quoteAddress: opp.quoteAddress
+    });
+    const head = this.deps.getChainHead(opp.chainId) ?? readBlock;
+    return {
+      ...opp,
+      buyPriceUsd: buy,
+      sellPriceUsd: sell,
+      grossSpreadBps: econ.grossSpreadBps,
+      optimalBorrowUsd: econ.optimalBorrowUsd,
+      flashLoanFeeBps: econ.flashLoanFeeBps,
+      flashLoanFeeUsd: econ.flashLoanFeeUsd,
+      dexFeesUsd: econ.dexFeesUsd,
+      slippageImpactUsd: econ.slippageImpactUsd,
+      netProfitUsd: econ.netProfitUsd,
+      netRoiBps: econ.netRoiBps,
+      // Never promote past gates the scanner applied (router, lender, token checks) that this path does not re-run.
+      status: opp.status === "observed" ? opp.status : econ.status,
+      validationStage: opp.status === "observed" ? opp.validationStage : econ.validationStage,
+      safetyNotes: [...econ.safetyNotes, `Re-quoted on-chain at block ${readBlock} after a pool swap at block ${swapBlock}.`],
+      blockNumber: head,
+      blockAge: Math.max(0, head - readBlock),
+      wsConnected: true,
+      verifiedBy: "event_requote",
+      verifiedAtBlock: readBlock,
+      detectedAt: this.now()
+    };
+  }
+};
+
+// src/lib/verifiedOverlay.ts
+function routeKey(o) {
+  return `${o.chainId}:${o.buyPairAddress.toLowerCase()}:${o.sellPairAddress.toLowerCase()}`;
+}
+var VerifiedOverlay = class {
+  constructor(opts = {}) {
+    this.entries = /* @__PURE__ */ new Map();
+    this.ttlMs = opts.ttlMs ?? 15e3;
+    this.maxEntries = opts.maxEntries ?? 500;
+    this.now = opts.now ?? Date.now;
+  }
+  set(opp) {
+    const key = routeKey(opp);
+    this.entries.delete(key);
+    this.entries.set(key, { opp, at: this.now() });
+    this.prune();
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === void 0) break;
+      this.entries.delete(oldest);
+    }
+  }
+  get(route) {
+    const key = routeKey(route);
+    const entry = this.entries.get(key);
+    if (!entry) return null;
+    if (this.now() - entry.at > this.ttlMs) {
+      this.entries.delete(key);
+      return null;
+    }
+    return entry.opp;
+  }
+  size() {
+    this.prune();
+    return this.entries.size;
+  }
+  prune() {
+    const cutoff = this.now() - this.ttlMs;
+    for (const [key, entry] of this.entries) {
+      if (entry.at < cutoff) this.entries.delete(key);
+    }
+  }
+  /**
+   * Merges a fresh verified entry onto a scanner row. Identity fields (id and so on) stay the scanner's;
+   * prices, economics and the verification stamps come from the verified entry. blockAge is the current
+   * head minus the block the route was verified at. Returns the row unchanged when there is no fresh entry.
+   */
+  applyTo(row, currentBlock) {
+    const v = this.get(row);
+    if (!v) return row;
+    const head = Math.max(currentBlock, v.blockNumber);
+    const verifiedAt = v.verifiedAtBlock ?? v.blockNumber;
+    return {
+      ...row,
+      buyPriceUsd: v.buyPriceUsd,
+      sellPriceUsd: v.sellPriceUsd,
+      grossSpreadBps: v.grossSpreadBps,
+      optimalBorrowUsd: v.optimalBorrowUsd,
+      flashLoanFeeBps: v.flashLoanFeeBps,
+      flashLoanFeeUsd: v.flashLoanFeeUsd,
+      dexFeesUsd: v.dexFeesUsd,
+      slippageImpactUsd: v.slippageImpactUsd,
+      netProfitUsd: v.netProfitUsd,
+      netRoiBps: v.netRoiBps,
+      status: v.status,
+      validationStage: v.validationStage,
+      safetyNotes: v.safetyNotes,
+      blockNumber: head,
+      blockAge: Math.max(0, head - verifiedAt),
+      wsConnected: true,
+      verifiedBy: v.verifiedBy ?? "event_requote",
+      verifiedAtBlock: verifiedAt,
+      detectedAt: v.detectedAt
+    };
+  }
+};
+
+// src/lib/triangularRoute.ts
+function normAddr(raw) {
+  const clean = raw.trim().toLowerCase();
+  if (!ethers_exports.isAddress(clean) || clean === ethers_exports.ZeroAddress) return null;
+  return ethers_exports.getAddress(clean);
+}
+function buildTriangularDirectHops(p) {
+  const asset = normAddr(p.asset);
+  const quoteAsset = normAddr(p.quoteAsset);
+  const midAsset = normAddr(p.midAsset);
+  const hop1Pool = normAddr(p.hop1Pool);
+  const hop2Pool = normAddr(p.hop2Pool);
+  const hop3Pool = normAddr(p.hop3Pool);
+  if (!asset || !quoteAsset || !midAsset || !hop1Pool || !hop2Pool || !hop3Pool) {
+    throw new Error("All 3 tokens and 3 pool addresses must be valid non-zero EVM addresses.");
+  }
+  const [a, q, m2] = [asset.toLowerCase(), quoteAsset.toLowerCase(), midAsset.toLowerCase()];
+  if (a === q || q === m2 || a === m2) {
+    throw new Error("Triangular cycle requires 3 distinct tokens (asset -> quote -> mid -> asset).");
+  }
+  return [
+    {
+      pool: hop1Pool,
+      dexType: p.hop1DexType,
+      zeroForOne: a < q,
+      tokenIn: asset,
+      tokenOut: quoteAsset,
+      ...p.hop1DexType === 2 ? { poolId: p.hop1PoolId ?? ethers_exports.ZeroHash } : {}
+    },
+    {
+      pool: hop2Pool,
+      dexType: p.hop2DexType,
+      zeroForOne: q < m2,
+      tokenIn: quoteAsset,
+      tokenOut: midAsset,
+      ...p.hop2DexType === 2 ? { poolId: p.hop2PoolId ?? ethers_exports.ZeroHash } : {}
+    },
+    {
+      pool: hop3Pool,
+      dexType: p.hop3DexType,
+      zeroForOne: m2 < a,
+      tokenIn: midAsset,
+      tokenOut: asset,
+      ...p.hop3DexType === 2 ? { poolId: p.hop3PoolId ?? ethers_exports.ZeroHash } : {}
+    }
+  ];
+}
+
+// src/lib/autoExecutionGuard.ts
+var DEFAULT_AUTO_EXECUTION_RULES = {
+  enabled: process.env.AUTO_EXEC_ENABLED === "true",
+  allowedChains: ["base", "arbitrum"],
+  allowedPairs: ["WETH/USDC", "CBBTC/WETH", "AERO/USDC", "ARB/USDC"],
+  minNetProfitUsd: 2,
+  maxGasGwei: 0.15,
+  maxConsecutiveReverts: 3,
+  dailyLossCapUsd: 25,
+  requireAutoSweep: true
+};
+
+// src/lib/periodicSweep.ts
+var WATCHED_CHAINS = /* @__PURE__ */ new Set(["base", "arbitrum"]);
+var READABLE_DEX = (dex) => !/v4/i.test(dex) && /uniswap|aerodrome|camelot/i.test(dex);
+function classifyUnverifiedReason(opp) {
+  if (opp.verifiedBy === "event_requote" || opp.verifiedBy === "periodic_requote") return void 0;
+  if (!WATCHED_CHAINS.has(opp.chainId)) return `Chain ${opp.chainName} not watched by on-chain collector`;
+  if (!READABLE_DEX(opp.buyDex) || !READABLE_DEX(opp.sellDex)) {
+    return `Venue (${opp.buyDex} -> ${opp.sellDex}) requires manual Fork Sim verification`;
+  }
+  return "Awaiting periodic on-chain sweep";
+}
+async function sweepCachedRoutesOnChain(params) {
+  const candidates = params.opportunities.filter((o) => WATCHED_CHAINS.has(o.chainId) && READABLE_DEX(o.buyDex) && READABLE_DEX(o.sellDex)).slice(0, params.maxRoutes ?? 8);
+  let verifiedCount = 0;
+  for (const opp of candidates) {
+    try {
+      const readBlock = params.getChainHead(opp.chainId) ?? opp.blockNumber;
+      const [buy, sell] = await Promise.all([
+        params.readLegPrice(opp.chainId, opp, "buy"),
+        params.readLegPrice(opp.chainId, opp, "sell")
+      ]);
+      if (buy === null || sell === null || !(buy > 0) || !(sell > 0)) continue;
+      const econ = params.evaluate({
+        buyPriceUsd: buy,
+        sellPriceUsd: sell,
+        buyDex: opp.buyDex,
+        sellDex: opp.sellDex,
+        buyLiquidityUsd: opp.buyLiquidityUsd,
+        sellLiquidityUsd: opp.sellLiquidityUsd,
+        estGasUsd: opp.estGasUsd,
+        flashProvider: opp.flashLoanProvider,
+        dataSource: opp.dataSource,
+        baseAddress: opp.baseAddress,
+        quoteAddress: opp.quoteAddress
+      });
+      const head = params.getChainHead(opp.chainId) ?? readBlock;
+      params.onVerified({
+        ...opp,
+        buyPriceUsd: buy,
+        sellPriceUsd: sell,
+        grossSpreadBps: econ.grossSpreadBps,
+        optimalBorrowUsd: econ.optimalBorrowUsd,
+        flashLoanFeeBps: econ.flashLoanFeeBps,
+        flashLoanFeeUsd: econ.flashLoanFeeUsd,
+        dexFeesUsd: econ.dexFeesUsd,
+        slippageImpactUsd: econ.slippageImpactUsd,
+        netProfitUsd: econ.netProfitUsd,
+        netRoiBps: econ.netRoiBps,
+        status: opp.status === "observed" ? opp.status : econ.status,
+        validationStage: opp.status === "observed" ? opp.validationStage : econ.validationStage,
+        blockNumber: head,
+        blockAge: Math.max(0, head - readBlock),
+        wsConnected: true,
+        verifiedBy: "periodic_requote",
+        verifiedAtBlock: readBlock,
+        detectedAt: Date.now()
+      });
+      verifiedCount += 1;
+    } catch {
+    }
+  }
+  return verifiedCount;
+}
+
+// src/lib/complexPoolQuoter.ts
+var USD_QUOTES = /* @__PURE__ */ new Set(["USDC", "USDT", "DAI", "USDC.E", "USDBC", "USD\u20AE0", "USDT0"]);
+async function quoteComplexLegSpotUsd(params) {
+  const { opp, side, router, baseDecimals, quoteDecimals } = params;
+  const quoteSym = opp.quoteSymbol.toUpperCase();
+  const isUsd = USD_QUOTES.has(quoteSym);
+  const isWeth = quoteSym === "WETH" && (params.wethUsd ?? 0) > 0;
+  if (!router.verified || !router.kind || !router.routerAddress || !(isUsd || isWeth)) return null;
+  if (!ethers_exports.isAddress(opp.baseAddress.toLowerCase()) || !ethers_exports.isAddress(opp.quoteAddress.toLowerCase())) return null;
+  const isBuy = side === "buy";
+  const dexName = isBuy ? opp.buyDex : opp.sellDex;
+  const pairAddress = isBuy ? opp.buyPairAddress : opp.sellPairAddress;
+  const refPrice = isBuy ? opp.buyPriceUsd : opp.sellPriceUsd;
+  const quoteUnitUsd = isUsd ? 1 : params.wethUsd ?? 0;
+  if (!(refPrice > 0) || !(quoteUnitUsd > 0)) return null;
+  const tokenIn = isBuy ? opp.quoteAddress : opp.baseAddress;
+  const tokenOut = isBuy ? opp.baseAddress : opp.quoteAddress;
+  const inDec = isBuy ? quoteDecimals : baseDecimals;
+  const outDec = isBuy ? baseDecimals : quoteDecimals;
+  const amountInFloat = Math.max(1e-6, 500 / (isBuy ? quoteUnitUsd : refPrice));
+  const amountInRaw = ethers_exports.parseUnits(amountInFloat.toFixed(Math.min(inDec, 8)), inDec);
+  const q = await params.quoteLeg({ chainId: params.chainId, dexName, routerKind: router.kind, routerAddress: router.routerAddress, tokenIn, tokenOut, amountInRaw, poolAddress: pairAddress, rawPairAddress: pairAddress, ethCall: params.ethCall });
+  const outFloat = q && q.amountOutRaw > 0n ? Number(ethers_exports.formatUnits(q.amountOutRaw, outDec)) : 0;
+  if (!(outFloat > 0)) return null;
+  const feeBps = q.feePpm !== null && q.feePpm >= 0 ? q.feePpm / 100 : getDexFeeBps(dexName);
+  const feeFactor = Math.max(0.9, 1 - feeBps / 1e4);
+  const netQuote = isBuy ? amountInFloat / outFloat : outFloat / amountInFloat;
+  return (isBuy ? netQuote * feeFactor : netQuote / feeFactor) * quoteUnitUsd;
+}
+
+// src/lib/dryRunWorker.ts
+var DEFAULT_DRY_RUN_WORKER_CONFIG = {
+  minNetProfitUsd: 10,
+  maxGasGwei: 50,
+  maxDailyLossUsd: 100,
+  intervalMs: 15e3,
+  maxConsecutiveFailures: 3,
+  borrowSizingMode: "auto_optimal",
+  maxBorrowUsd: 25e3,
+  manualBorrowUsd: 5e3
+};
+function safeErrorMessage(error) {
+  const message2 = error instanceof Error ? error.message : String(error);
+  return message2.replace(/https?:\/\/[^\s)]+/gi, (candidate) => {
+    try {
+      return new URL(candidate).origin;
+    } catch {
+      return "[redacted endpoint]";
+    }
+  });
+}
+var DryRunWorker = class {
+  constructor(config = DEFAULT_DRY_RUN_WORKER_CONFIG, onTick) {
+    this.onTick = onTick;
+    this.timer = null;
+    this.inFlight = false;
+    this.dailyLossUsd = 0;
+    this.dailyLossDay = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    this.consecutiveFailures = 0;
+    this.lastScanAt = null;
+    this.state = "stopped";
+    this.pauseReason = null;
+    this.logs = [];
+    this.config = { ...config };
+    this.defaultMaxGasGwei = config.maxGasGwei;
+  }
+  setMaxGasGwei(maxGasGwei) {
+    if (maxGasGwei !== null && (!Number.isFinite(maxGasGwei) || maxGasGwei < 0)) {
+      throw new RangeError("maxGasGwei must be null or a finite non-negative number.");
+    }
+    this.config.maxGasGwei = maxGasGwei ?? this.defaultMaxGasGwei;
+    return this.getStatus();
+  }
+  configure(params) {
+    if (params.maxGasGwei !== void 0 && params.maxGasGwei !== null && (!Number.isFinite(params.maxGasGwei) || params.maxGasGwei < 0)) {
+      throw new RangeError("maxGasGwei must be null or a finite non-negative number.");
+    }
+    if (params.borrowSizingMode !== void 0 && params.borrowSizingMode !== "auto_optimal" && params.borrowSizingMode !== "manual_fixed") {
+      throw new RangeError("borrowSizingMode must be auto_optimal or manual_fixed.");
+    }
+    for (const [label, value] of [
+      ["maxBorrowUsd", params.maxBorrowUsd],
+      ["manualBorrowUsd", params.manualBorrowUsd]
+    ]) {
+      if (value !== void 0 && (!Number.isFinite(value) || value <= 0 || value > 1e8)) {
+        throw new RangeError(`${label} must be greater than $0 and at most $100,000,000.`);
+      }
+    }
+    if (params.maxGasGwei !== void 0) {
+      this.config.maxGasGwei = params.maxGasGwei ?? this.defaultMaxGasGwei;
+    }
+    if (params.borrowSizingMode !== void 0) {
+      this.config.borrowSizingMode = params.borrowSizingMode;
+    }
+    if (params.maxBorrowUsd !== void 0) this.config.maxBorrowUsd = params.maxBorrowUsd;
+    if (params.manualBorrowUsd !== void 0) this.config.manualBorrowUsd = params.manualBorrowUsd;
+    return this.getStatus();
+  }
+  getStatus() {
+    this.resetDailyLossIfNeeded();
+    return {
+      state: this.state,
+      dryRun: true,
+      liveExecutionArmed: false,
+      inFlight: this.inFlight,
+      minNetProfitUsd: this.config.minNetProfitUsd,
+      maxGasGwei: this.config.maxGasGwei,
+      maxDailyLossUsd: this.config.maxDailyLossUsd,
+      borrowSizingMode: this.config.borrowSizingMode,
+      maxBorrowUsd: this.config.maxBorrowUsd,
+      manualBorrowUsd: this.config.manualBorrowUsd,
+      dailyLossUsd: this.dailyLossUsd,
+      consecutiveFailures: this.consecutiveFailures,
+      lastScanAt: this.lastScanAt,
+      pauseReason: this.pauseReason,
+      logs: this.logs.slice(-20)
+    };
+  }
+  start() {
+    if (this.state === "running") return this.getStatus();
+    this.consecutiveFailures = 0;
+    this.state = "running";
+    this.pauseReason = null;
+    this.log("info", "Read-only dry-run monitor started; no transaction signing or submission is enabled.");
+    void this.tick();
+    this.timer = setInterval(() => void this.tick(), this.config.intervalMs);
+    return this.getStatus();
+  }
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    if (this.state !== "paused") this.state = "stopped";
+    this.log("info", "Dry-run monitor stopped.");
+    return this.getStatus();
+  }
+  async tick() {
+    if (this.state !== "running" || this.inFlight) return;
+    this.resetDailyLossIfNeeded();
+    this.inFlight = true;
+    try {
+      const observation = await this.onTick();
+      this.lastScanAt = Date.now();
+      this.consecutiveFailures = observation.failed ? this.consecutiveFailures + 1 : 0;
+      if (observation.lossUsd && observation.lossUsd > 0) {
+        this.dailyLossUsd += observation.lossUsd;
+      }
+      if (this.dailyLossUsd >= this.config.maxDailyLossUsd) {
+        this.pause("Daily paper-loss limit reached.");
+        return;
+      }
+      if (this.consecutiveFailures >= this.config.maxConsecutiveFailures) {
+        this.pause("Consecutive dry-run failures reached the configured limit.");
+        return;
+      }
+      if (observation.failed) {
+        this.log("warning", observation.summary ?? "Dry-run observation failed.");
+      } else if (!Number.isFinite(observation.gasGwei) || observation.gasGwei < 0) {
+        this.log("warning", "Live network gas price is unavailable; observation was not evaluated.", observation);
+      } else if (observation.gasGwei > this.config.maxGasGwei) {
+        this.log("warning", "Observation exceeds the configured gas ceiling.", observation);
+      } else if (observation.bestNetProfitUsd < this.config.minNetProfitUsd) {
+        this.log("info", "No observation meets the minimum net-profit threshold.", observation);
+      } else {
+        this.log("info", observation.summary ?? "Eligible observation found; no transaction was created.", observation);
+      }
+    } catch (error) {
+      this.consecutiveFailures += 1;
+      this.log("error", safeErrorMessage(error));
+      if (this.consecutiveFailures >= this.config.maxConsecutiveFailures) {
+        this.pause("Consecutive dry-run failures reached the configured limit.");
+      }
+    } finally {
+      this.inFlight = false;
+    }
+  }
+  pause(reason) {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.state = "paused";
+    this.pauseReason = reason;
+    this.log("error", reason);
+  }
+  resetDailyLossIfNeeded() {
+    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    if (today !== this.dailyLossDay) {
+      this.dailyLossDay = today;
+      this.dailyLossUsd = 0;
+    }
+  }
+  log(level, message2, observation) {
+    this.logs.push({
+      at: Date.now(),
+      level,
+      message: message2,
+      ...observation ? {
+        bestNetProfitUsd: observation.bestNetProfitUsd,
+        gasGwei: observation.gasGwei,
+        ...observation.evaluatedBorrowUsd !== void 0 ? { borrowUsd: observation.evaluatedBorrowUsd } : {}
+      } : {}
+    });
+    this.logs = this.logs.slice(-100);
+  }
+};
+
 // src/lib/priorityBoost.ts
-var L2_PRIORITY_BOOST_CHAIN_IDS = /* @__PURE__ */ new Set([8453, 42161]);
+var L2_PRIORITY_BOOST_CHAIN_IDS = /* @__PURE__ */ new Set([8453, 84532, 42161]);
 function normalizePriorityBoost(raw) {
   const num = Number(raw);
   if (num >= 1.5) return 1.5;
@@ -93993,6 +95507,142 @@ function calculateBacktestCostAdjustments(params) {
   };
 }
 
+// src/lib/slippage.ts
+var MIN_SLIPPAGE_BPS = 1;
+var DEFAULT_SLIPPAGE_BPS = 50;
+var MAX_SLIPPAGE_BPS = 500;
+var PUBLIC_MEMPOOL_SAFE_SLIPPAGE_CAP_BPS = 50;
+var HIGH_SANDWICH_RISK_BPS = 100;
+var CRITICAL_SANDWICH_RISK_BPS = 200;
+var CONFIRMATION_REQUIRED_SLIPPAGE_BPS = 150;
+function clampSlippageBps(raw, fallback = DEFAULT_SLIPPAGE_BPS) {
+  const fallbackClamped = Math.min(
+    MAX_SLIPPAGE_BPS,
+    Math.max(MIN_SLIPPAGE_BPS, Math.round(Number.isFinite(fallback) ? fallback : DEFAULT_SLIPPAGE_BPS))
+  );
+  if (raw === null || raw === void 0 || raw === "") return fallbackClamped;
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(num)) return fallbackClamped;
+  return Math.min(MAX_SLIPPAGE_BPS, Math.max(MIN_SLIPPAGE_BPS, Math.round(num)));
+}
+function bpsToPercent(bps) {
+  const safeBps = clampSlippageBps(bps);
+  return Number((safeBps / 100).toFixed(2));
+}
+function computeRecommendedSlippageBps(params) {
+  const impact = Math.max(0, Number.isFinite(params.priceImpactBps) ? Number(params.priceImpactBps) : 0);
+  const spread = Math.max(0, Number.isFinite(params.grossSpreadBps) ? Number(params.grossSpreadBps) : 0);
+  const isPublic = params.mevProtection === "public_mempool";
+  const baseBuffer = params.chainId === "ethereum" ? 10 : 8;
+  let recommended = Math.max(15, Math.ceil(impact * 1.25 + baseBuffer));
+  if (spread > 0) {
+    const spreadSafeCeiling = Math.max(10, Math.floor(spread * 0.75));
+    recommended = Math.min(recommended, Math.max(15, spreadSafeCeiling));
+  }
+  const modeCap = isPublic ? PUBLIC_MEMPOOL_SAFE_SLIPPAGE_CAP_BPS : HIGH_SANDWICH_RISK_BPS;
+  return clampSlippageBps(Math.min(recommended, modeCap));
+}
+function evaluateSlippageToleranceRisk(params) {
+  const slippageBps = clampSlippageBps(params.slippageBps);
+  const slippagePct = bpsToPercent(slippageBps);
+  const priceImpactBps = Math.max(
+    0,
+    Number.isFinite(params.priceImpactBps) ? Number(params.priceImpactBps) : 0
+  );
+  const grossSpreadBps = Math.max(
+    0,
+    Number.isFinite(params.grossSpreadBps) ? Number(params.grossSpreadBps) : 0
+  );
+  const borrowUsd = Math.max(0, Number.isFinite(params.borrowUsd) ? Number(params.borrowUsd) : 0);
+  const mevProtection = params.mevProtection ?? "flashbots_fast";
+  const isPublicMempool = mevProtection === "public_mempool";
+  const tier = slippageBps <= 25 ? "tight" : slippageBps <= 100 ? "balanced" : slippageBps <= 200 ? "elevated" : "extreme";
+  let frontRunRisk = "low";
+  if (isPublicMempool) {
+    if (slippageBps > HIGH_SANDWICH_RISK_BPS) frontRunRisk = "critical";
+    else if (slippageBps > PUBLIC_MEMPOOL_SAFE_SLIPPAGE_CAP_BPS) frontRunRisk = "high";
+    else if (slippageBps > 25) frontRunRisk = "medium";
+  } else {
+    if (slippageBps > CRITICAL_SANDWICH_RISK_BPS) frontRunRisk = "high";
+    else if (slippageBps > HIGH_SANDWICH_RISK_BPS) frontRunRisk = "medium";
+  }
+  let volatilityRevertRisk = "low";
+  if (priceImpactBps > 0 && slippageBps < priceImpactBps) {
+    volatilityRevertRisk = "high";
+  } else if (slippageBps < 10 || priceImpactBps > 0 && slippageBps < priceImpactBps * 1.15) {
+    volatilityRevertRisk = "medium";
+  }
+  const exceedsGrossSpread = grossSpreadBps > 0 && slippageBps >= grossSpreadBps;
+  const slippageBufferUsd = Number((borrowUsd * slippageBps / 1e4).toFixed(2));
+  const realizedImpactUsd = Math.max(
+    0,
+    Number.isFinite(params.slippageImpactUsd) ? Number(params.slippageImpactUsd) : 0
+  );
+  const worstCaseNetProfitUsd = typeof params.netProfitUsd === "number" && Number.isFinite(params.netProfitUsd) ? Number((params.netProfitUsd - Math.max(0, slippageBufferUsd - realizedImpactUsd)).toFixed(2)) : null;
+  const recommendedBps = computeRecommendedSlippageBps({
+    priceImpactBps,
+    grossSpreadBps,
+    mevProtection,
+    chainId: params.chainId
+  });
+  const warnings = [];
+  if (frontRunRisk === "critical" || frontRunRisk === "high") {
+    warnings.push({
+      severity: frontRunRisk === "critical" ? "critical" : "warn",
+      kind: "front_run",
+      message: isPublicMempool ? `Public mempool + ${slippagePct.toFixed(2)}% max slippage exposes both swap legs to sandwich front-running. Switch to Flashbots / MEV Blocker or tighten to \u2264 0.50%.` : `${slippagePct.toFixed(2)}% slippage ceiling leaves a wide execution band on volatile orderflow. Tighten tolerance or confirm high-volatility routing.`
+    });
+  } else if (frontRunRisk === "medium") {
+    warnings.push({
+      severity: "warn",
+      kind: "front_run",
+      message: isPublicMempool ? `Public mempool at ${slippagePct.toFixed(2)}% increases front-run surface; private MEV RPC is recommended.` : `Elevated slippage tolerance (${slippagePct.toFixed(2)}%) relies on private orderflow to shield swap floors.`
+    });
+  }
+  if (volatilityRevertRisk === "high") {
+    warnings.push({
+      severity: "critical",
+      kind: "volatility_revert",
+      message: `Tolerance (${slippageBps} bps) is below estimated pool price impact (${priceImpactBps.toFixed(1)} bps) \u2014 route is likely to revert on volatile ticks.`
+    });
+  } else if (volatilityRevertRisk === "medium") {
+    warnings.push({
+      severity: "warn",
+      kind: "volatility_revert",
+      message: slippageBps < 10 ? `Ultra-tight ${slippagePct.toFixed(2)}% floor can revert under normal block latency.` : `Thin volatility headroom (${slippageBps} bps vs ${priceImpactBps.toFixed(1)} bps impact) may revert during fast price swings.`
+    });
+  }
+  if (exceedsGrossSpread) {
+    warnings.push({
+      severity: "warn",
+      kind: "spread_erosion",
+      message: `Max slippage (${slippageBps} bps) exceeds gross spread (${grossSpreadBps.toFixed(1)} bps); worst-case fill would erode arbitrage profit.`
+    });
+  }
+  const requiresExplicitConfirm = slippageBps > CONFIRMATION_REQUIRED_SLIPPAGE_BPS || isPublicMempool && slippageBps > PUBLIC_MEMPOOL_SAFE_SLIPPAGE_CAP_BPS;
+  let badgeLabel = "MEV Balanced";
+  if (frontRunRisk === "critical") badgeLabel = "Critical Sandwich Risk";
+  else if (frontRunRisk === "high") badgeLabel = "Front-Run Risk";
+  else if (volatilityRevertRisk === "high") badgeLabel = "High Revert Risk";
+  else if (exceedsGrossSpread) badgeLabel = "Spread Erosion Risk";
+  else if (frontRunRisk === "medium") badgeLabel = "Elevated Slippage";
+  else if (tier === "tight") badgeLabel = "Tight MEV Guard";
+  return {
+    slippageBps,
+    slippagePct,
+    tier,
+    frontRunRisk,
+    volatilityRevertRisk,
+    exceedsGrossSpread,
+    slippageBufferUsd,
+    worstCaseNetProfitUsd,
+    recommendedBps,
+    requiresExplicitConfirm,
+    badgeLabel,
+    warnings
+  };
+}
+
 // server.ts
 var import_meta = {};
 var execFileAsync = (0, import_util.promisify)(import_child_process.execFile);
@@ -94034,6 +95684,9 @@ async function requireFirebaseAuth(req, res, next) {
       return;
     }
     req.authUid = decoded.uid;
+    if (typeof decoded.email === "string" && decoded.email.trim() && decoded.email_verified !== false) {
+      req.authEmail = decoded.email.trim();
+    }
     next();
   } catch {
     res.status(401).json({ error: "Session expired or invalid authentication token. Please sign in again." });
@@ -94042,6 +95695,66 @@ async function requireFirebaseAuth(req, res, next) {
 var UNI3_FACTORY = "0x1F98431c8aD98523631AE4a59f267346ea31F984";
 var BALANCER_VAULT = "0xBA12222222228d8Ba445958a75a0704d566BF2C8";
 var ZERO_ADDR = "0x0000000000000000000000000000000000000000";
+function directHopDexType(routerKind) {
+  const dexType = getDirectPoolDexType(routerKind);
+  if (dexType === "uniswap_v2") return 0;
+  if (dexType === "uniswap_v3") return 1;
+  if (dexType === "balancer") return 2;
+  if (dexType === "aerodrome") return 3;
+  if (dexType === "curve") return 4;
+  if (dexType === "camelot_v3") return 5;
+  return null;
+}
+function buildDirectPoolHops(asset, quoteAsset, buyPoolAddress, sellPoolAddress, buyRouter, sellRouter, buyRawPairAddress, sellRawPairAddress, metadata = {}) {
+  const hops = [];
+  if (sellPoolAddress && directHopDexType(sellRouter.kind) === null || buyPoolAddress && directHopDexType(buyRouter.kind) === null) {
+    return [];
+  }
+  if (sellPoolAddress) {
+    const dexType = directHopDexType(sellRouter.kind);
+    if (dexType !== null) {
+      const poolId = dexType === 2 ? metadata.sellPoolId ?? extractBalancerPoolId(sellRawPairAddress) ?? ethers_exports.ZeroHash : ethers_exports.ZeroHash;
+      hops.push({
+        pool: sellPoolAddress,
+        dexType,
+        zeroForOne: asset.toLowerCase() < quoteAsset.toLowerCase(),
+        tokenIn: asset,
+        tokenOut: quoteAsset,
+        ...dexType === 2 ? { poolId } : {},
+        ...dexType === 4 ? {
+          curveI: metadata.sellCurveI,
+          curveJ: metadata.sellCurveJ
+        } : {}
+      });
+    }
+  }
+  if (buyPoolAddress) {
+    const dexType = directHopDexType(buyRouter.kind);
+    if (dexType !== null) {
+      const poolId = dexType === 2 ? metadata.buyPoolId ?? extractBalancerPoolId(buyRawPairAddress) ?? ethers_exports.ZeroHash : ethers_exports.ZeroHash;
+      hops.push({
+        pool: buyPoolAddress,
+        dexType,
+        zeroForOne: quoteAsset.toLowerCase() < asset.toLowerCase(),
+        tokenIn: quoteAsset,
+        tokenOut: asset,
+        ...dexType === 2 ? { poolId } : {},
+        ...dexType === 4 ? {
+          curveI: metadata.buyCurveI,
+          curveJ: metadata.buyCurveJ
+        } : {}
+      });
+    }
+  }
+  return hops;
+}
+function getExecutorBorrowAmount(asset, assetAmount, expectedQuoteOut, quoteDecimals, hops) {
+  const firstHop = hops[0];
+  if (firstHop && firstHop.tokenIn && (firstHop.dexType === 0 || firstHop.dexType === 1) && firstHop.tokenIn.toLowerCase() === asset.toLowerCase()) {
+    return ethers_exports.parseUnits(expectedQuoteOut, quoteDecimals);
+  }
+  return assetAmount;
+}
 var CHAIN_CONFIGS = {
   ethereum: {
     id: "ethereum",
@@ -94065,6 +95778,29 @@ var CHAIN_CONFIGS = {
     llamaNativeId: "coingecko:ethereum",
     dexScreenerSlug: "ethereum",
     defaultAsset: { symbol: "WETH", address: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", decimals: 18 }
+  },
+  ethereum_sepolia: {
+    id: "ethereum_sepolia",
+    chainIdNum: 11155111,
+    name: "Ethereum Sepolia",
+    shortName: "SEP",
+    nativeSymbol: "ETH",
+    blockTimeSec: 12,
+    explorerUrl: "https://sepolia.etherscan.io",
+    isL2: false,
+    usdcAddress: "0x94a9D9AC8a22534E3FaCa9F4e7F2E2cf85d5E4C8",
+    usdcDecimals: 6,
+    uniswapV3Factory: "0x0227628f3F023bb0B980b67D528571c95c6DaC1c",
+    aavePoolAddress: "0x6Ae43d3271ff6888e7Fc43Fd7321a503ff738951",
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: [
+      "https://ethereum-sepolia-rpc.publicnode.com",
+      "https://sepolia.gateway.tenderly.co",
+      "https://rpc.sepolia.ethpandaops.io"
+    ],
+    llamaNativeId: "coingecko:ethereum",
+    dexScreenerSlug: "sepolia",
+    defaultAsset: { symbol: "WETH", address: "0xC558DBdd856501FCd9aaF1E62eae57A9F0629a3c", decimals: 18 }
   },
   arbitrum: {
     id: "arbitrum",
@@ -94112,6 +95848,25 @@ var CHAIN_CONFIGS = {
     ],
     llamaNativeId: "coingecko:ethereum",
     dexScreenerSlug: "base",
+    defaultAsset: { symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18 }
+  },
+  base_sepolia: {
+    id: "base_sepolia",
+    chainIdNum: 84532,
+    name: "Base Sepolia",
+    shortName: "BASE-SEP",
+    nativeSymbol: "ETH",
+    blockTimeSec: 2,
+    explorerUrl: "https://sepolia.basescan.org",
+    isL2: true,
+    usdcAddress: "0x036CBD53842c5426634e7929541EC2318f3dCF7c",
+    usdcDecimals: 6,
+    uniswapV3Factory: ZERO_ADDR,
+    aavePoolAddress: ZERO_ADDR,
+    balancerVaultAddress: ZERO_ADDR,
+    rpcUrls: ["https://sepolia.base.org", "https://base-sepolia-rpc.publicnode.com"],
+    llamaNativeId: "coingecko:ethereum",
+    dexScreenerSlug: "base-sepolia",
     defaultAsset: { symbol: "WETH", address: "0x4200000000000000000000000000000000000006", decimals: 18 }
   },
   optimism: {
@@ -94575,6 +96330,50 @@ async function getVerifiedBalancerVaultLiquidityUsd(params) {
   balancerVaultLiquidityCache.set(cacheKey, { liquidityUsd: resolvedLiquidity, fetchedAt: now });
   return resolvedLiquidity;
 }
+var aaveReserveStatusCache = /* @__PURE__ */ new Map();
+async function getVerifiedAaveFlashLoanStatus(params) {
+  const cfg = CHAIN_CONFIGS[params.chainId];
+  if (cfg.aavePoolAddress === ZERO_ADDR || !ethers_exports.isAddress(params.assetAddress) || params.assetAddress === ZERO_ADDR) {
+    return { flashLoanEnabled: false, liquidityUsd: 0 };
+  }
+  const cacheKey = `${params.chainId}:${cfg.chainIdNum}:${params.assetAddress.toLowerCase()}`;
+  const now = Date.now();
+  const cached = aaveReserveStatusCache.get(cacheKey);
+  if (cached && now - cached.fetchedAt < 6e4) {
+    return { flashLoanEnabled: cached.flashLoanEnabled, liquidityUsd: cached.liquidityUsd };
+  }
+  const paddedAsset = params.assetAddress.toLowerCase().replace("0x", "").padStart(64, "0");
+  const reserveCallData = `0x35ea6a75${paddedAsset}`;
+  for (const rpcUrl of cfg.rpcUrls.slice(0, 2)) {
+    try {
+      const reserveHex = await Promise.race([
+        jsonRpcCall(rpcUrl, "eth_call", [{ to: cfg.aavePoolAddress, data: reserveCallData }, "latest"]),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Aave reserve timeout")), 1500))
+      ]);
+      if (!reserveHex || reserveHex === "0x") continue;
+      const decoded = decodeAaveReserveData(reserveHex);
+      const clean = reserveHex.startsWith("0x") ? reserveHex.slice(2) : reserveHex;
+      const configMap = BigInt("0x" + clean.slice(0, 64));
+      const explicitFlashBit = (configMap >> 63n & 1n) === 1n;
+      const enabled = decoded.aTokenAddress !== ZERO_ADDR && decoded.isActive && !decoded.isPaused && explicitFlashBit;
+      if (!enabled) {
+        aaveReserveStatusCache.set(cacheKey, { flashLoanEnabled: false, liquidityUsd: 0, fetchedAt: now });
+        return { flashLoanEnabled: false, liquidityUsd: 0 };
+      }
+      const paddedAToken = decoded.aTokenAddress.toLowerCase().replace("0x", "").padStart(64, "0");
+      const balHex = await Promise.race([
+        jsonRpcCall(rpcUrl, "eth_call", [{ to: params.assetAddress, data: `0x70a08231${paddedAToken}` }, "latest"]),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Aave balance timeout")), 1500))
+      ]);
+      const tokens = balHex && balHex !== "0x" ? Number(ethers_exports.formatUnits(BigInt(balHex), params.assetDecimals)) : 0;
+      const liquidityUsd = Number.isFinite(tokens) && tokens >= 0 ? Number((tokens * params.assetPriceUsd).toFixed(2)) : null;
+      aaveReserveStatusCache.set(cacheKey, { flashLoanEnabled: true, liquidityUsd, fetchedAt: now });
+      return { flashLoanEnabled: true, liquidityUsd };
+    } catch {
+    }
+  }
+  return { flashLoanEnabled: true, liquidityUsd: null };
+}
 async function fetchWithTimeout(url, init2, timeoutMs = 3500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -94630,9 +96429,11 @@ async function probeChainTelemetry(chainKey, nativePrices) {
   const nativePriceUsd = nativePrices[cfg.llamaNativeId] ?? 1;
   const fallbackGasGwei = {
     ethereum: 14.2,
+    ethereum_sepolia: 0.1,
     arbitrum: 0.015,
     optimism: 8e-3,
     base: 0.012,
+    base_sepolia: 0.01,
     polygon: 34,
     bsc: 1.1,
     avalanche: 26.5,
@@ -94648,16 +96449,23 @@ async function probeChainTelemetry(chainKey, nativePrices) {
   const start = performance.now();
   try {
     const provider = CHAIN_PROVIDERS[chainKey];
-    const [latestBlock, feeData] = await Promise.all([
-      provider.getBlock("latest"),
-      provider.getFeeData()
+    const [latestBlock, feeData] = await Promise.race([
+      Promise.all([
+        provider.getBlock("latest"),
+        provider.getFeeData()
+      ]),
+      new Promise(
+        (_, reject) => setTimeout(() => reject(new Error(`Telemetry timeout for ${chainKey}`)), 2500)
+      )
     ]);
     const blockNumber = latestBlock?.number ?? 0;
     const rpcLatencyMs = Math.max(4, Math.round(performance.now() - start));
-    const totalGasWei = Number(feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n);
-    const priorityWei = Number(feeData.maxPriorityFeePerGas ?? 0n);
-    const totalGasGwei = Number((totalGasWei / 1e9).toFixed(4));
-    const priorityFeeGwei = Number(Math.min(totalGasGwei, priorityWei / 1e9).toFixed(4));
+    const totalGasWei = feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n;
+    const priorityWei = feeData.maxPriorityFeePerGas ?? 0n;
+    const totalGasGwei = Number(ethers_exports.formatUnits(totalGasWei, "gwei"));
+    const priorityFeeGwei = Number(
+      ethers_exports.formatUnits(priorityWei < totalGasWei ? priorityWei : totalGasWei, "gwei")
+    );
     const baseFeeGwei = Number(Math.max(0, totalGasGwei - priorityFeeGwei).toFixed(4));
     const gasUnits = 34e4;
     const execGasEth = totalGasGwei * 1e-9 * gasUnits;
@@ -94843,24 +96651,35 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
       quoteMeta: lookupCanonicalToken(chainKey, quoteAddr)
     });
   }
-  const balancerDepthEntries = await Promise.all(
+  const lenderDepthEntries = await Promise.all(
     candidatePairs.map(async (cand) => {
-      const liq = await getVerifiedBalancerVaultLiquidityUsd({
-        chainId: cand.chainKey,
-        assetAddress: cand.baseAddr,
-        assetDecimals: cand.baseMeta?.decimals ?? 18,
-        assetPriceUsd: cand.buyPriceUsd
-      });
-      return [`${cand.chainKey}:${cand.baseAddr.toLowerCase()}`, liq];
+      const [balLiq, aaveStatus] = await Promise.all([
+        getVerifiedBalancerVaultLiquidityUsd({
+          chainId: cand.chainKey,
+          assetAddress: cand.baseAddr,
+          assetDecimals: cand.baseMeta?.decimals ?? 18,
+          assetPriceUsd: cand.buyPriceUsd
+        }),
+        getVerifiedAaveFlashLoanStatus({
+          chainId: cand.chainKey,
+          assetAddress: cand.baseAddr,
+          assetDecimals: cand.baseMeta?.decimals ?? 18,
+          assetPriceUsd: cand.buyPriceUsd
+        })
+      ]);
+      return [`${cand.chainKey}:${cand.baseAddr.toLowerCase()}`, { balLiq, aaveStatus }];
     })
   );
-  const balancerDepthByAsset = new Map(balancerDepthEntries);
+  const lenderDepthByAsset = new Map(lenderDepthEntries);
   for (const cand of candidatePairs) {
     const { chainKey, pairLabel, buyDex, sellDex, buyPool, sellPool, buyPriceUsd, sellPriceUsd, spreadBps, baseAddr, quoteAddr, baseMeta, quoteMeta } = cand;
     const chainCfg = CHAIN_CONFIGS[chainKey];
     const chainTele = telemetryMap.get(chainKey);
     const estGasUsd = chainTele?.estFlashSwapGasUsd ?? 2.5;
-    const balancerLiquidityUsd = balancerDepthByAsset.get(`${chainKey}:${baseAddr.toLowerCase()}`) ?? null;
+    const assetDepth = lenderDepthByAsset.get(`${chainKey}:${baseAddr.toLowerCase()}`);
+    const balancerLiquidityUsd = assetDepth?.balLiq ?? null;
+    const aaveEnabledForAsset = chainCfg.aavePoolAddress !== ZERO_ADDR && (assetDepth?.aaveStatus.flashLoanEnabled ?? true);
+    const aaveLiquidityUsd = assetDepth?.aaveStatus.liquidityUsd ?? null;
     const lenderRouting = selectOptimalFlashLoanProvider({
       spreadBps,
       dexFeeBps: getDexFeeBps(buyDex) + getDexFeeBps(sellDex),
@@ -94869,7 +96688,8 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
       gasCostUsd: estGasUsd,
       balancerConfigured: chainCfg.balancerVaultAddress !== ZERO_ADDR,
       balancerLiquidityUsd,
-      aaveConfigured: chainCfg.aavePoolAddress !== ZERO_ADDR,
+      aaveConfigured: aaveEnabledForAsset,
+      aaveLiquidityUsd,
       uniswapV3Configured: chainCfg.uniswapV3Factory !== ZERO_ADDR
     });
     const safeFlashProvider = lenderRouting.provider;
@@ -94948,6 +96768,26 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
     const ethPx = ethTele?.nativePriceUsd ?? 3180;
     const benchmarkSeeds = isEthereumSepolia ? [
       {
+        chainId: "arbitrum",
+        pair: "WETH/USDC",
+        buyDex: "Camelot V3",
+        sellDex: "Uniswap V3",
+        buyPx: ethPx * 0.9984,
+        sellPx: ethPx * 1.0005,
+        buyLiq: 42e5,
+        sellLiq: 185e5
+      },
+      {
+        chainId: "base",
+        pair: "WETH/USDC",
+        buyDex: "Aerodrome",
+        sellDex: "Uniswap V3",
+        buyPx: ethPx * 0.9988,
+        sellPx: ethPx * 1.0004,
+        buyLiq: 68e5,
+        sellLiq: 121e5
+      },
+      {
         chainId: "ethereum",
         pair: "WETH/USDC",
         buyDex: "Uniswap V3 Sepolia",
@@ -94999,6 +96839,16 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
         sellLiq: 26e5
       }
     ];
+    const CANONICAL_FALLBACK_POOLS = {
+      base: {
+        buyPairAddress: "0xcDAC0d6c6C59727a65F871236188350531885C43",
+        sellPairAddress: "0xd0b53D9277642d899DF5C87A3966A349A798F224"
+      },
+      arbitrum: {
+        buyPairAddress: "0x84652bb2539513BAf36e225c930Fdd8eaa63CE27",
+        sellPairAddress: "0xC6962004f452bE9203591991D15f6b388e09E8D0"
+      }
+    };
     const seedBalancerDepths = await Promise.all(
       benchmarkSeeds.map(async (seed) => {
         const seedCfg = CHAIN_CONFIGS[seed.chainId];
@@ -95063,8 +96913,8 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
           quoteDecimals: seedQuoteDecimals,
           buyDex: seed.buyDex,
           sellDex: seed.sellDex,
-          buyPairAddress: "",
-          sellPairAddress: "",
+          buyPairAddress: CANONICAL_FALLBACK_POOLS[seed.chainId]?.buyPairAddress ?? "",
+          sellPairAddress: CANONICAL_FALLBACK_POOLS[seed.chainId]?.sellPairAddress ?? "",
           buyPriceUsd: Number(seed.buyPx.toFixed(4)),
           sellPriceUsd: Number(seed.sellPx.toFixed(4)),
           grossSpreadBps: econ.grossSpreadBps,
@@ -95087,7 +96937,7 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
           blockAge: 0,
           wsConnected: Boolean(chainTele?.wsConnected),
           detectedAt: now,
-          dataSource: "reference_feed",
+          dataSource: CANONICAL_FALLBACK_POOLS[seed.chainId] ? "live_dex" : "reference_feed",
           balancerVerifiedLiquidityUsd: seedRouting.balancerLiquidityUsd,
           lenderRoutingReason: seedRouting.reason,
           safetyNotes: [...econ.safetyNotes, seedRouting.reason]
@@ -95101,6 +96951,131 @@ async function scanLiveOpportunities(telemetry, forceRefresh = false) {
 }
 var app = (0, import_express.default)();
 app.use(import_express.default.json({ limit: "768kb" }));
+var mevShareStream = new MevShareStreamClient({
+  onHint: () => void 0
+});
+function positiveConfigValue(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+async function quoteWorkerOpportunityAtBorrow(opportunity, borrowUsd, gasCostUsd) {
+  const cfg = resolveChainConfigForRequest(opportunity.chainId, opportunity.chainIdNum);
+  const sellRouter = resolveVerifiedDexRouter(opportunity.chainId, opportunity.sellDex);
+  const buyRouter = resolveVerifiedDexRouter(opportunity.chainId, opportunity.buyDex);
+  if (!sellRouter.verified || !sellRouter.kind || !sellRouter.routerAddress || !buyRouter.verified || !buyRouter.kind || !buyRouter.routerAddress) {
+    throw new Error(`Verified quote handlers are unavailable for ${opportunity.pair}.`);
+  }
+  const blockNumber = await CHAIN_PROVIDERS[opportunity.chainId].getBlockNumber();
+  const blockTag = ethers_exports.toQuantity(blockNumber);
+  const ethCall = async (to, data4) => (await runPinnedEthCall(cfg.rpcUrls, to, data4, blockTag)).result;
+  const baseDecimals = await resolveTokenDecimals({
+    chainId: opportunity.chainId,
+    address: opportunity.baseAddress,
+    tokenLabel: `${opportunity.baseSymbol} base`,
+    providedDecimals: opportunity.baseDecimals,
+    fetchOnChainDecimals: async (tokenAddress) => {
+      try {
+        const result = await ethCall(tokenAddress, "0x313ce567");
+        const decimals = Number(BigInt(result));
+        return Number.isInteger(decimals) ? decimals : null;
+      } catch {
+        return null;
+      }
+    }
+  });
+  const assetPriceUsd = (opportunity.buyPriceUsd + opportunity.sellPriceUsd) / 2;
+  const borrowAmount = parseUsdToTokenUnits({
+    usdAmount: borrowUsd,
+    tokenPriceUsd: assetPriceUsd,
+    decimals: baseDecimals.decimals
+  });
+  const sellQuote = await quoteDexLegOnChain({
+    chainId: opportunity.chainId,
+    dexName: opportunity.sellDex,
+    routerKind: sellRouter.kind,
+    routerAddress: sellRouter.routerAddress,
+    tokenIn: opportunity.baseAddress,
+    tokenOut: opportunity.quoteAddress,
+    amountInRaw: borrowAmount.rawUnits,
+    poolAddress: opportunity.sellPairAddress,
+    ethCall
+  });
+  if (!sellQuote) throw new Error(`Sell-leg eth_call quote failed for ${opportunity.pair}.`);
+  const buyQuote = await quoteDexLegOnChain({
+    chainId: opportunity.chainId,
+    dexName: opportunity.buyDex,
+    routerKind: buyRouter.kind,
+    routerAddress: buyRouter.routerAddress,
+    tokenIn: opportunity.quoteAddress,
+    tokenOut: opportunity.baseAddress,
+    amountInRaw: sellQuote.amountOutRaw,
+    poolAddress: opportunity.buyPairAddress,
+    ethCall
+  });
+  if (!buyQuote) throw new Error(`Buy-leg eth_call quote failed for ${opportunity.pair}.`);
+  const outputBaseAmount = Number(
+    ethers_exports.formatUnits(buyQuote.amountOutRaw, baseDecimals.decimals)
+  );
+  return outputBaseAmount * assetPriceUsd - borrowUsd - borrowUsd * opportunity.flashLoanFeeBps / 1e4 - gasCostUsd;
+}
+var dryRunWorker = new DryRunWorker(
+  {
+    ...DEFAULT_DRY_RUN_WORKER_CONFIG,
+    minNetProfitUsd: positiveConfigValue(
+      process.env.WORKER_MIN_NET_PROFIT_USD,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.minNetProfitUsd
+    ),
+    maxGasGwei: positiveConfigValue(
+      process.env.WORKER_MAX_GAS_GWEI,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.maxGasGwei
+    ),
+    maxDailyLossUsd: positiveConfigValue(
+      process.env.WORKER_MAX_DAILY_LOSS_USD,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.maxDailyLossUsd
+    ),
+    maxBorrowUsd: positiveConfigValue(
+      process.env.WORKER_MAX_BORROW_USD,
+      DEFAULT_DRY_RUN_WORKER_CONFIG.maxBorrowUsd
+    )
+  },
+  async () => {
+    const telemetry = await getAllChainTelemetry(true);
+    const opportunities = await scanLiveOpportunities(telemetry, true);
+    const telemetryByChain = new Map(telemetry.map((chain) => [chain.chainId, chain]));
+    const bestOpportunity = opportunities.reduce(
+      (best, opportunity) => !best || opportunity.netProfitUsd > best.netProfitUsd ? opportunity : best,
+      null
+    );
+    const relevantTelemetry = bestOpportunity ? telemetryByChain.get(bestOpportunity.chainId) : void 0;
+    const liveGasGwei = relevantTelemetry?.totalGasGwei;
+    const gasQuoteAvailable = !bestOpportunity || relevantTelemetry?.rpcStatus !== "offline" && Number.isFinite(liveGasGwei) && (liveGasGwei ?? 0) > 0;
+    const gasGwei = gasQuoteAvailable ? liveGasGwei ?? 0 : 0;
+    const workerConfig = dryRunWorker.getStatus();
+    const evaluatedBorrowUsd = bestOpportunity ? Math.min(
+      workerConfig.maxBorrowUsd,
+      workerConfig.borrowSizingMode === "auto_optimal" ? bestOpportunity.optimalBorrowUsd : workerConfig.manualBorrowUsd
+    ) : void 0;
+    const bestNetProfitUsd = bestOpportunity && evaluatedBorrowUsd !== void 0 && gasQuoteAvailable ? await quoteWorkerOpportunityAtBorrow(
+      bestOpportunity,
+      evaluatedBorrowUsd,
+      relevantTelemetry?.estFlashSwapGasUsd ?? bestOpportunity.estGasUsd
+    ) : 0;
+    mevShareStream.setTrackedPools(
+      opportunities.flatMap((opportunity) => [
+        opportunity.buyPairAddress,
+        opportunity.sellPairAddress
+      ])
+    );
+    return {
+      bestNetProfitUsd,
+      gasGwei,
+      failed: !gasQuoteAvailable,
+      ...bestNetProfitUsd < 0 ? { lossUsd: Math.abs(bestNetProfitUsd) } : {},
+      ...evaluatedBorrowUsd !== void 0 ? { evaluatedBorrowUsd } : {},
+      summary: gasQuoteAvailable ? bestOpportunity ? `${workerConfig.borrowSizingMode === "auto_optimal" ? "Auto-optimal" : "Manual fixed"} $${evaluatedBorrowUsd?.toFixed(2)} eth_call quote on ${bestOpportunity.pair}; selected route gas is ${gasGwei.toFixed(4)} Gwei.` : `Fresh scan observed ${opportunities.length} candidate(s); no route qualified for borrow-size simulation.` : "Live gas quote unavailable for the selected route; worker will not evaluate it."
+    };
+  }
+);
 app.use(
   (err, _req, res, next) => {
     if (err instanceof SyntaxError && "body" in err) {
@@ -95148,11 +97123,21 @@ async function jsonRpcWithFallback(rpcUrls, method, params = []) {
   try {
     return await Promise.any(primaryBatch.map((url) => jsonRpcCall(url, method, params)));
   } catch (err) {
-    let lastErr = err;
+    const primaryErrors = err instanceof AggregateError ? err.errors : [err];
+    const primaryRpcRevert = primaryErrors.find(
+      (e2) => e2 instanceof JsonRpcCallError && e2.kind === "json_rpc"
+    );
+    if (primaryRpcRevert) {
+      throw primaryRpcRevert;
+    }
+    let lastErr = primaryErrors[0] ?? err;
     for (const url of rpcUrls.slice(2)) {
       try {
         return await jsonRpcCall(url, method, params);
       } catch (fallbackErr) {
+        if (fallbackErr instanceof JsonRpcCallError && fallbackErr.kind === "json_rpc") {
+          throw fallbackErr;
+        }
         lastErr = fallbackErr;
       }
     }
@@ -95315,6 +97300,22 @@ async function quoteAndEncodeArbitrageLegs(params) {
     priceRatio: spotLeg2Ratio
   });
   const minBaseBackRaw = applySlippageFloor(expectedBaseBackRaw, params.slippageBps);
+  const sellCurveRouteParams = onChainLeg1Quote?.curveRouteParams ?? (params.sellPoolAddress && params.sellCurveI !== void 0 && params.sellCurveJ !== void 0 ? {
+    poolAddress: params.sellPoolAddress,
+    i: params.sellCurveI,
+    j: params.sellCurveJ,
+    swapType: 1,
+    poolType: 2,
+    nCoins: Math.max(params.sellCurveI, params.sellCurveJ) + 1
+  } : null);
+  const buyCurveRouteParams = onChainLeg2Quote?.curveRouteParams ?? (params.buyPoolAddress && params.buyCurveI !== void 0 && params.buyCurveJ !== void 0 ? {
+    poolAddress: params.buyPoolAddress,
+    i: params.buyCurveI,
+    j: params.buyCurveJ,
+    swapType: 1,
+    poolType: 2,
+    nCoins: Math.max(params.buyCurveI, params.buyCurveJ) + 1
+  } : null);
   let buyCalldata = cleanManualBuy;
   let sellCalldata = cleanManualSell;
   const encodeNotes = [];
@@ -95331,8 +97332,8 @@ async function quoteAndEncodeArbitrageLegs(params) {
       feePpm: onChainLeg1Quote?.feePpm ?? params.sellPoolFeePpm ?? 500,
       stable: onChainLeg1Quote?.stable ?? false,
       factoryAddress: onChainLeg1Quote?.factoryAddress ?? null,
-      balancerPoolId: onChainLeg1Quote?.balancerPoolId ?? null,
-      curveRouteParams: onChainLeg1Quote?.curveRouteParams ?? null
+      balancerPoolId: onChainLeg1Quote?.balancerPoolId ?? params.sellPoolId ?? null,
+      curveRouteParams: sellCurveRouteParams
     });
     if (encLeg1.ok) {
       buyCalldata = encLeg1.calldata;
@@ -95352,8 +97353,8 @@ async function quoteAndEncodeArbitrageLegs(params) {
       feePpm: onChainLeg2Quote?.feePpm ?? params.buyPoolFeePpm ?? 500,
       stable: onChainLeg2Quote?.stable ?? false,
       factoryAddress: onChainLeg2Quote?.factoryAddress ?? null,
-      balancerPoolId: onChainLeg2Quote?.balancerPoolId ?? null,
-      curveRouteParams: onChainLeg2Quote?.curveRouteParams ?? null
+      balancerPoolId: onChainLeg2Quote?.balancerPoolId ?? params.buyPoolId ?? null,
+      curveRouteParams: buyCurveRouteParams
     });
     if (encLeg2.ok) {
       sellCalldata = encLeg2.calldata;
@@ -95385,6 +97386,12 @@ async function quoteAndEncodeArbitrageLegs(params) {
       onChainQuoteVerified,
       buyPoolAddress: params.buyPoolAddress,
       sellPoolAddress: params.sellPoolAddress,
+      buyPoolId: onChainLeg2Quote?.balancerPoolId ?? params.buyPoolId ?? extractBalancerPoolId(params.buyRawPairAddress),
+      sellPoolId: onChainLeg1Quote?.balancerPoolId ?? params.sellPoolId ?? extractBalancerPoolId(params.sellRawPairAddress),
+      buyCurveI: buyCurveRouteParams?.i ?? null,
+      buyCurveJ: buyCurveRouteParams?.j ?? null,
+      sellCurveI: sellCurveRouteParams?.i ?? null,
+      sellCurveJ: sellCurveRouteParams?.j ?? null,
       buyFeePpm: onChainLeg2Quote?.feePpm ?? null,
       sellFeePpm: onChainLeg1Quote?.feePpm ?? null,
       expectedQuoteOut: ethers_exports.formatUnits(expectedQuoteOutRaw, params.quoteDecimals),
@@ -95409,19 +97416,23 @@ app.get("/api/opportunities", async (req, res) => {
     const force = req.query.force === "1";
     const telemetry = await getAllChainTelemetry(force);
     const opportunities = await scanLiveOpportunities(telemetry, force);
+    mevShareStream.setTrackedPools(
+      opportunities.flatMap((opportunity) => [
+        opportunity.buyPairAddress,
+        opportunity.sellPairAddress
+      ])
+    );
     const teleMap = new Map(telemetry.map((t2) => [t2.chainId, t2]));
     const enriched = opportunities.map((opp) => {
       const t2 = teleMap.get(opp.chainId);
       const currentBlock = Math.max(opp.blockNumber || 0, t2?.blockNumber || 0);
       const liqBlock = opp.liquidityBlockHeight > 0 ? opp.liquidityBlockHeight : currentBlock;
       const blockAge = currentBlock > 0 && liqBlock > 0 ? Math.max(0, currentBlock - liqBlock) : 0;
-      return {
-        ...opp,
-        blockNumber: currentBlock,
-        liquidityBlockHeight: liqBlock,
-        blockAge,
-        wsConnected: false
-      };
+      const merged = verifiedOverlay.applyTo(
+        { ...opp, blockNumber: currentBlock, liquidityBlockHeight: liqBlock, blockAge, wsConnected: false },
+        currentBlock
+      );
+      return { ...merged, unverifiedReason: classifyUnverifiedReason(merged) };
     });
     res.json({
       opportunities: enriched,
@@ -95432,6 +97443,331 @@ app.get("/api/opportunities", async (req, res) => {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to scan opportunities" });
   }
 });
+app.get("/api/cex-dex/opportunities", async (_req, res) => {
+  try {
+    const telemetry = await getAllChainTelemetry(false);
+    const opportunities = await scanLiveOpportunities(telemetry, false);
+    const { quotes, errors } = await fetchCexTopOfBookQuotes();
+    const cexDexOpportunities = calculateCexDexNetSpreads(
+      opportunities.map((opportunity) => ({
+        pair: opportunity.pair,
+        baseSymbol: opportunity.baseSymbol,
+        quoteSymbol: opportunity.quoteSymbol,
+        buyPriceUsd: opportunity.buyPriceUsd,
+        sellPriceUsd: opportunity.sellPriceUsd,
+        buyDex: opportunity.buyDex,
+        sellDex: opportunity.sellDex,
+        notionalUsd: opportunity.optimalBorrowUsd,
+        estimatedGasUsd: opportunity.estGasUsd
+      })),
+      quotes,
+      getDexFeeBps
+    );
+    res.json({
+      opportunities: cexDexOpportunities,
+      quoteErrors: errors,
+      quoteCount: quotes.length,
+      timestamp: Date.now()
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : "Failed to scan CEX-DEX spreads."
+    });
+  }
+});
+var POOL_CACHE_MS = 1e4;
+var USD_QUOTES2 = /* @__PURE__ */ new Set(["USDC", "USDT", "DAI", "USDC.E", "USDBC", "USD\u20AE0", "USDT0"]);
+var poolPriceCache = /* @__PURE__ */ new Map();
+var tokenDecimalsCache = /* @__PURE__ */ new Map();
+async function readOnChainUsdPrice(chainId, leg, wethUsd = null, maxAgeMs = POOL_CACHE_MS) {
+  const usdQuote = USD_QUOTES2.has(leg.quoteSymbol);
+  const wethQuote = leg.quoteSymbol === "WETH" && wethUsd !== null && wethUsd > 0;
+  if (!leg.pairAddress || !leg.baseAddress || !(usdQuote || wethQuote)) return null;
+  const key = `${chainId}:${leg.pairAddress}`;
+  const hit = poolPriceCache.get(key);
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.value;
+  const rpcUrls = CHAIN_CONFIGS[chainId].rpcUrls;
+  const call = (to, data4) => jsonRpcWithFallback(rpcUrls, "eth_call", [{ to, data: data4 }, "latest"]);
+  const decimalsOf = async (token) => {
+    const known = tokenDecimalsCache.get(token);
+    if (known !== void 0) return known;
+    const d = Number(readWord(await call(token, POOL_SELECTORS.decimals), 0));
+    tokenDecimalsCache.set(token, d);
+    return d;
+  };
+  let value = null;
+  try {
+    const [t0Hex, t1Hex] = await Promise.all([
+      call(leg.pairAddress, POOL_SELECTORS.token0),
+      call(leg.pairAddress, POOL_SELECTORS.token1)
+    ]);
+    const token0 = readAddress(t0Hex, 0);
+    const token1 = readAddress(t1Hex, 0);
+    const base = leg.baseAddress.toLowerCase();
+    if (base !== token0.toLowerCase() && base !== token1.toLowerCase()) throw new Error("base mismatch");
+    const [d0, d1] = await Promise.all([decimalsOf(token0), decimalsOf(token1)]);
+    let price1Per0 = null;
+    const v3Selectors = /camelot/i.test(leg.dex) ? [POOL_SELECTORS.globalState, POOL_SELECTORS.slot0] : [POOL_SELECTORS.slot0, POOL_SELECTORS.globalState];
+    for (const selector of v3Selectors) {
+      try {
+        price1Per0 = v3Price1Per0(readWord(await call(leg.pairAddress, selector), 0), d0, d1);
+        break;
+      } catch {
+      }
+    }
+    if (price1Per0 === null) {
+      const res = await call(leg.pairAddress, POOL_SELECTORS.getReserves);
+      price1Per0 = v2Price1Per0(readWord(res, 0), readWord(res, 1), d0, d1);
+    }
+    value = quotePerBase(price1Per0, token0, leg.baseAddress) * (usdQuote ? 1 : wethUsd ?? 0);
+  } catch {
+    value = null;
+  }
+  poolPriceCache.set(key, { at: Date.now(), value });
+  return value;
+}
+async function collectDexLegs(minLiqUsd) {
+  const slugs = { base: "base", arbitrum: "arbitrum" };
+  const USD_STABLES = /* @__PURE__ */ new Set(["USDC", "USDT", "DAI", "USDC.E", "USDBC", "USD\u20AE0", "USDT0"]);
+  const results = await Promise.allSettled(
+    TOKEN_WATCHLIST.map(async (item) => {
+      const r2 = await fetchWithTimeout(
+        `https://api.dexscreener.com/latest/dex/tokens/${item.address}`,
+        { method: "GET" },
+        4e3
+      );
+      if (!r2.ok) return [];
+      return (await r2.json()).pairs ?? [];
+    })
+  );
+  const groups = /* @__PURE__ */ new Map();
+  for (const result of results) {
+    if (result.status !== "fulfilled") continue;
+    for (const p of result.value) {
+      const chainId = slugs[p.chainId ?? ""];
+      const base = p.baseToken?.symbol?.toUpperCase();
+      const priceUsd = Number.parseFloat(p.priceUsd ?? "");
+      const liquidityUsd = p.liquidity?.usd ?? 0;
+      if (!chainId || !base || !p.dexId || !p.pairAddress) continue;
+      if (USD_STABLES.has(base) || !(priceUsd > 0) || liquidityUsd < minLiqUsd) continue;
+      const key = `${chainId}:${base}`;
+      const g = groups.get(key) ?? { chainId, base, dex: /* @__PURE__ */ new Map() };
+      const label = formatDexName(p.dexId, p.labels);
+      const prev = g.dex.get(label);
+      if (!prev || liquidityUsd > prev.liquidityUsd) {
+        g.dex.set(label, {
+          dex: label,
+          priceUsd,
+          liquidityUsd,
+          pairAddress: p.pairAddress,
+          baseAddress: p.baseToken?.address ?? "",
+          quoteAddress: p.quoteToken?.address ?? "",
+          quoteSymbol: p.quoteToken?.symbol?.toUpperCase() ?? ""
+        });
+      }
+      groups.set(key, g);
+    }
+  }
+  return groups;
+}
+app.get("/api/price-board", async (req, res) => {
+  try {
+    const chain = typeof req.query.chain === "string" ? req.query.chain : null;
+    const groups = await collectDexLegs(1e4);
+    const { quotes, errors } = await fetchCexTopOfBookQuotes();
+    const isExec = (n2) => !/v4/i.test(n2) && /uniswap|balancer|aerodrome|curve|camelot/i.test(n2);
+    const wethUsdByChain = /* @__PURE__ */ new Map();
+    for (const g of groups.values()) {
+      if (g.base !== "WETH" || chain && g.chainId !== chain) continue;
+      const best = [...g.dex.values()].filter((l) => isExec(l.dex) && USD_QUOTES2.has(l.quoteSymbol)).sort((a, b2) => b2.liquidityUsd - a.liquidityUsd)[0];
+      wethUsdByChain.set(g.chainId, best ? await readOnChainUsdPrice(g.chainId, best) : null);
+    }
+    const rows = await Promise.all([...groups.values()].filter((g) => !chain || g.chainId === chain).map(async (g) => {
+      const legs = [...g.dex.values()];
+      const reference = legs.reduce((best, l) => l.liquidityUsd > best.liquidityUsd ? l : best, legs[0]).priceUsd;
+      const flagged = legs.map((l) => ({
+        ...l,
+        executable: isExec(l.dex),
+        suspect: Math.abs(l.priceUsd - reference) / reference > 0.015
+      }));
+      const dex = (await Promise.all(
+        flagged.map(async (l) => {
+          const onChainPriceUsd = l.executable && !l.suspect && l.liquidityUsd >= 1e5 ? await readOnChainUsdPrice(g.chainId, l, wethUsdByChain.get(g.chainId) ?? null) : null;
+          return {
+            ...l,
+            onChainPriceUsd,
+            driftBps: onChainPriceUsd !== null ? driftBps(onChainPriceUsd, l.priceUsd) : null
+          };
+        })
+      )).sort((a, b2) => a.priceUsd - b2.priceUsd);
+      const clean = dex.filter((d) => !d.suspect);
+      const eff = clean.map((d) => d.onChainPriceUsd ?? d.priceUsd).sort((a, b2) => a - b2);
+      const lo = eff.length ? eff[0] : reference;
+      const hi = eff.length ? eff[eff.length - 1] : reference;
+      const cex = quotes.filter((q) => q.pair.split("/")[0] === (g.base === "CBBTC" ? "WBTC" : g.base)).map((q) => ({ venue: q.venue, bid: q.bid, ask: q.ask, mid: (q.bid + q.ask) / 2 }));
+      const cexAvg = cex.length ? cex.reduce((a, c) => a + c.mid, 0) / cex.length : 0;
+      return {
+        chainId: g.chainId,
+        token: g.base,
+        dex,
+        cex,
+        dexSpreadUsd: hi - lo,
+        dexSpreadBps: lo > 0 ? (hi - lo) / lo * 1e4 : 0,
+        dexVsCexBps: cexAvg > 0 ? (reference - cexAvg) / cexAvg * 1e4 : null
+      };
+    }));
+    res.json({ rows, quoteErrors: errors, timestamp: Date.now() });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : "Failed to build price board." });
+  }
+});
+app.get("/api/collector/status", (_req, res) => {
+  res.json({
+    enabled: process.env.SWAP_COLLECTOR_ENABLED === "true",
+    requote: requoteState.strategy?.getStats() ?? null,
+    overlayEntries: verifiedOverlay.size(),
+    collectors: [...swapCollectors.values()].map((c) => {
+      const status = c.getStatus();
+      return { ...status, trackedPools: trackedPoolsByChain.get(status.chainId)?.length ?? 0 };
+    }),
+    timestamp: Date.now()
+  });
+});
+app.get("/api/streams/status", (_req, res) => {
+  res.json({ mevShare: mevShareStream.getStatus(), timestamp: Date.now() });
+});
+var autoExecRules = { ...DEFAULT_AUTO_EXECUTION_RULES };
+function getConfiguredOperatorAddress() {
+  const pub = (process.env.OPERATOR_ADDRESS || "").trim();
+  if (ethers_exports.isAddress(pub)) return ethers_exports.getAddress(pub);
+  const raw = (process.env.OPERATOR_PRIVATE_KEY || "").trim();
+  if (!raw) return null;
+  try {
+    return ethers_exports.computeAddress(raw.startsWith("0x") ? raw : `0x${raw}`);
+  } catch {
+    return null;
+  }
+}
+app.get("/api/operator/guard", (_req, res) => {
+  res.json({
+    rules: autoExecRules,
+    operatorAddress: getConfiguredOperatorAddress(),
+    operatorKeyConfigured: Boolean(getConfiguredOperatorAddress()),
+    autoSweepFlagHex: "0x01",
+    timestamp: Date.now()
+  });
+});
+app.post("/api/operator/guard", requireFirebaseAuth, (req, res) => {
+  const b2 = req.body ?? {};
+  autoExecRules = {
+    ...autoExecRules,
+    ...typeof b2.enabled === "boolean" ? { enabled: b2.enabled } : {},
+    ...typeof b2.minNetProfitUsd === "number" && b2.minNetProfitUsd >= 0 ? { minNetProfitUsd: b2.minNetProfitUsd } : {},
+    ...typeof b2.maxGasGwei === "number" && b2.maxGasGwei > 0 ? { maxGasGwei: b2.maxGasGwei } : {},
+    ...typeof b2.maxConsecutiveReverts === "number" && b2.maxConsecutiveReverts >= 1 ? { maxConsecutiveReverts: Math.round(b2.maxConsecutiveReverts) } : {},
+    ...typeof b2.dailyLossCapUsd === "number" && b2.dailyLossCapUsd > 0 ? { dailyLossCapUsd: b2.dailyLossCapUsd } : {},
+    requireAutoSweep: true
+  };
+  res.json({ rules: autoExecRules, operatorAddress: getConfiguredOperatorAddress(), timestamp: Date.now() });
+});
+app.get("/api/worker/status", (_req, res) => {
+  res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
+});
+function configureWorker(req, res) {
+  const body = req.body;
+  if (!body || typeof body !== "object") {
+    res.status(400).json({ error: "Provide worker configuration values." });
+    return false;
+  }
+  const config = {};
+  if (Object.prototype.hasOwnProperty.call(body, "maxGasGwei")) {
+    const maxGasGwei = body.maxGasGwei;
+    if (maxGasGwei === null) {
+      config.maxGasGwei = null;
+    } else if (typeof maxGasGwei !== "number" || !Number.isFinite(maxGasGwei) || maxGasGwei < 0) {
+      res.status(400).json({ error: "maxGasGwei must be null or a finite non-negative number." });
+      return false;
+    } else {
+      config.maxGasGwei = maxGasGwei;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(body, "borrowSizingMode")) {
+    if (body.borrowSizingMode !== "auto_optimal" && body.borrowSizingMode !== "manual_fixed") {
+      res.status(400).json({ error: "borrowSizingMode must be auto_optimal or manual_fixed." });
+      return false;
+    }
+    config.borrowSizingMode = body.borrowSizingMode;
+  }
+  for (const key of ["maxBorrowUsd", "manualBorrowUsd"]) {
+    if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+    const value = body[key];
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1e8) {
+      res.status(400).json({ error: `${key} must be greater than $0 and at most $100,000,000.` });
+      return false;
+    }
+    config[key] = value;
+  }
+  if (Object.keys(config).length === 0) {
+    res.status(400).json({ error: "Provide at least one worker configuration value." });
+    return false;
+  }
+  try {
+    dryRunWorker.configure(config);
+    return true;
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : "Invalid worker configuration."
+    });
+    return false;
+  }
+}
+app.put("/api/worker/config", (req, res) => {
+  if (!configureWorker(req, res)) return;
+  res.json({ worker: dryRunWorker.getStatus(), timestamp: Date.now() });
+});
+app.post("/api/worker/start", (req, res) => {
+  if (req.body && Object.keys(req.body).length > 0) {
+    if (!configureWorker(req, res)) return;
+  }
+  res.json({ worker: dryRunWorker.start(), timestamp: Date.now() });
+});
+app.post("/api/worker/stop", (_req, res) => {
+  res.json({ worker: dryRunWorker.stop(), timestamp: Date.now() });
+});
+function extractRevertDataFromError(error) {
+  const pending = [{ value: error, depth: 0 }];
+  const visited = /* @__PURE__ */ new Set();
+  const nestedErrorKeys = ["data", "error", "info", "originalError", "cause", "result", "return"];
+  while (pending.length > 0) {
+    const current = pending.shift();
+    if (typeof current.value === "string") {
+      const text = current.value.trim();
+      if (/^0x(?:[a-fA-F0-9]{2})*$/.test(text)) return text;
+      const embeddedHex = text.match(/0x(?:[a-fA-F0-9]{2}){4,}/);
+      if (embeddedHex) return embeddedHex[0];
+      continue;
+    }
+    if (current.depth >= 5 || typeof current.value !== "object" || current.value === null || visited.has(current.value)) {
+      continue;
+    }
+    visited.add(current.value);
+    const record = current.value;
+    for (const key of nestedErrorKeys) {
+      if (key in record) {
+        pending.push({ value: record[key], depth: current.depth + 1 });
+      }
+    }
+  }
+  return null;
+}
+function getRpcRevertReason(error, fallbackMessage) {
+  const revertData = extractRevertDataFromError(error);
+  if (revertData === "0x") return "Missing callback / fallback revert";
+  const message2 = error instanceof Error ? error.message : fallbackMessage;
+  const rawHex = revertData ?? extractRevertDataFromError(message2);
+  const decoded = rawHex ? decodeEvmRevertData(rawHex) : decodeEvmRevertData(encodeErrorString(message2 || fallbackMessage));
+  return `${decoded.name}: ${decoded.reason}`;
+}
 app.get("/api/scanner/stream", (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache, no-transform");
@@ -95452,11 +97788,13 @@ app.get("/api/scanner/stream", (req, res) => {
     latestBlocks: {},
     timestamp: Date.now()
   });
+  scannerStreamClients.add(sendEvent);
   const heartbeat = setInterval(() => {
     sendEvent({ type: "heartbeat", timestamp: Date.now() });
   }, 15e3);
   req.on("close", () => {
     clearInterval(heartbeat);
+    scannerStreamClients.delete(sendEvent);
   });
 });
 app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
@@ -95580,22 +97918,28 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
         }
       } catch (err) {
         ethCallPassed = false;
-        const msg = err instanceof Error ? err.message : "Execution reverted";
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-        const decoded = hexMatch ? decodeEvmRevertData(hexMatch[0]) : decodeEvmRevertData(encodeErrorString(msg));
-        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+        ethCallRevertReason = getRpcRevertReason(err, "Execution reverted");
       }
     }
     const maxGasGwei = typeof body.maxGasGwei === "number" && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0 ? body.maxGasGwei : null;
     const minProfitUsd = typeof body.minProfitUsd === "number" && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0 ? body.minProfitUsd : 0;
     const l1DataFeeUsd = chainTele?.l1DataFeeUsd ?? 0;
+    const rawPreflightSlippage = body.slippageBps === void 0 ? 25 : Number(body.slippageBps);
+    if (!Number.isFinite(rawPreflightSlippage) || rawPreflightSlippage < MIN_SLIPPAGE_BPS || rawPreflightSlippage > MAX_SLIPPAGE_BPS) {
+      res.status(400).json({
+        error: `Invalid slippageBps (${String(body.slippageBps)}): must be between ${MIN_SLIPPAGE_BPS} and ${MAX_SLIPPAGE_BPS} bps (0.01% - 5.00%).`
+      });
+      return;
+    }
+    const safeSlippageBps = clampSlippageBps(rawPreflightSlippage, 25);
+    const preflightMevMode = body.mevProtection === "flashbots_fast" || body.mevProtection === "flashbots" || body.mevProtection === "mev_blocker" || body.mevProtection === "public_mempool" ? body.mevProtection : body.chainId === "ethereum" ? "flashbots_fast" : "mev_blocker";
     const baselineRpcGasGwei = Number(
       ethers_exports.formatUnits(
         gasPriceWei > 0n ? gasPriceWei : ethers_exports.parseUnits(Math.max(0.02, chainTele?.totalGasGwei ?? 1).toFixed(6), "gwei"),
         "gwei"
       )
     );
-    const preGasProfitEstimateUsd = Number(body.grossSpreadUsd ?? 0) - Number(body.dexFeeUsd ?? 0) - Number(body.flashLoanFeeUsd ?? 0) - Number(body.mevBribeUsd ?? 0) - Number(body.borrowUsd ?? 0) * Number(body.slippageBps ?? 25) / 1e4;
+    const preGasProfitEstimateUsd = Number(body.grossSpreadUsd ?? 0) - Number(body.dexFeeUsd ?? 0) - Number(body.flashLoanFeeUsd ?? 0) - Number(body.mevBribeUsd ?? 0) - Number(body.borrowUsd ?? 0) * safeSlippageBps / 1e4;
     const l2GasPlan = buildL2ExecutionGasPlan({
       chainIdNum: cfg.chainIdNum,
       baseFeeGwei: Math.max(1e-3, chainTele?.baseFeeGwei ?? baselineRpcGasGwei),
@@ -95625,7 +97969,14 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
       mevBribeUsd: Number(body.mevBribeUsd ?? 0),
       estimatedGasCostUsd,
       borrowUsd: Number(body.borrowUsd ?? 0),
-      slippageBps: Number(body.slippageBps ?? 25)
+      slippageBps: safeSlippageBps
+    });
+    const slippageRisk = evaluateSlippageToleranceRisk({
+      slippageBps: safeSlippageBps,
+      borrowUsd: Number(body.borrowUsd ?? 0),
+      netProfitUsd: profitGate.expectedNetProfitUsd,
+      mevProtection: preflightMevMode,
+      chainId: cfg.id
     });
     const currentGasGwei = l2GasPlan.isL2PriorityChain ? l2GasPlan.totalEffectiveGasGwei : Number(ethers_exports.formatUnits(gasPriceWei > 0n ? gasPriceWei : maxFeePerGasWei, "gwei"));
     const gasCeilingOk = (maxGasGwei === null || currentGasGwei <= maxGasGwei) && l2GasPlan.allowed;
@@ -95686,6 +98037,12 @@ app.post("/api/live-preflight", requireFirebaseAuth, async (req, res) => {
         label: "Net-Profit Gate (> Gas + Slippage)",
         passed: profitGate.passed && l2GasPlan.withinProfitFloor,
         detail: !l2GasPlan.withinProfitFloor ? `Blocked: net profit after L2 priority boost ($${l2GasPlan.netProfitAfterBoostUsd.toFixed(2)}) is below min floor ($${minProfitUsd.toFixed(2)}).` : profitGate.reason
+      },
+      {
+        id: "slippage_protection",
+        label: "Slippage & Front-Run Guard",
+        passed: slippageRisk.frontRunRisk !== "critical",
+        detail: slippageRisk.frontRunRisk === "critical" ? `Blocked: ${safeSlippageBps} bps (${slippageRisk.slippagePct.toFixed(2)}%) on public mempool exposes swaps to sandwich attacks.` : `${safeSlippageBps} bps (${slippageRisk.slippagePct.toFixed(2)}%) \xB7 $${slippageRisk.slippageBufferUsd.toFixed(2)} buffer \xB7 ${slippageRisk.badgeLabel}.`
       }
     ];
     const firstFailed = checks.find((c) => !c.passed) ?? null;
@@ -96487,11 +98844,12 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     }
     const buyLiquidityUsd = Math.max(1e4, rawBuyLiq);
     const sellLiquidityUsd = Math.max(1e4, rawSellLiq);
-    const slippageBps = Math.min(500, Math.max(0, rawSlippageBps));
+    const slippageBps = clampSlippageBps(rawSlippageBps, 50);
     const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
     const requestedFlashLoanProviderRaw = body.flashLoanProvider;
     const explicitProviderSelected = typeof requestedFlashLoanProviderRaw === "string" && requestedFlashLoanProviderRaw in FLASH_LOAN_FEES_BPS;
     const mevProtection = body.mevProtection === "flashbots_fast" || body.mevProtection === "flashbots" || body.mevProtection === "mev_blocker" || body.mevProtection === "public_mempool" ? body.mevProtection : "flashbots_fast";
+    const mevRoute = resolveMevRoute(cfg.chainIdNum, {}, mevProtection);
     const fetchDecimalsFromRpc = async (tokenAddr) => {
       try {
         const resHex = await runPinnedEthCall(cfg.rpcUrls, tokenAddr, "0x313ce567", "latest");
@@ -96533,6 +98891,9 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     const grossReturnUsd = borrowUsd + grossSpreadUsd;
     const buyDexName = body.buyDex || "Uniswap V3";
     const sellDexName = body.sellDex || "SushiSwap";
+    const nonFlashSwapFirstHop = Boolean(extractPoolAddress(body.sellPairAddress)) && ![0, 1].includes(
+      directHopDexType(resolveConfiguredDexRouter(body.chainId, sellDexName).kind) ?? -1
+    );
     const buyFeeBps = getDexFeeBps(buyDexName);
     const sellFeeBps = getDexFeeBps(sellDexName);
     const dexFeeUsd = borrowUsd * (buyFeeBps + sellFeeBps) / 1e4;
@@ -96555,14 +98916,16 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       balancerConfigured: cfg.balancerVaultAddress !== ZERO_ADDR,
       balancerLiquidityUsd: verifiedBalancerDepthUsd !== null && borrowUsd > verifiedBalancerDepthUsd ? verifiedBalancerDepthUsd : verifiedBalancerDepthUsd,
       aaveConfigured: cfg.aavePoolAddress !== ZERO_ADDR,
-      uniswapV3Configured: cfg.uniswapV3Factory !== ZERO_ADDR
+      uniswapV3Configured: !nonFlashSwapFirstHop && cfg.uniswapV3Factory !== ZERO_ADDR
     });
-    const flashLoanProvider = explicitProviderSelected ? requestedFlashLoanProviderRaw : balancerRouting.provider;
+    const requestedFlashLoanProvider = explicitProviderSelected ? requestedFlashLoanProviderRaw : balancerRouting.provider;
+    const flashLoanProvider = nonFlashSwapFirstHop && requestedFlashLoanProvider === "uniswap_v3" ? balancerRouting.provider : requestedFlashLoanProvider;
     const flashLoanFeeUsd = borrowUsd * FLASH_LOAN_FEES_BPS[flashLoanProvider] / 1e4;
     const requestedPriorityBoost = normalizePriorityBoost(body.priorityBoost);
     const maxGasGwei = typeof body.maxGasGwei === "number" && Number.isFinite(body.maxGasGwei) && body.maxGasGwei > 0 ? body.maxGasGwei : null;
     const minProfitUsd = typeof body.minProfitUsd === "number" && Number.isFinite(body.minProfitUsd) && body.minProfitUsd >= 0 ? body.minProfitUsd : 0;
-    const mevRate = mevProtection === "flashbots_fast" ? 0.06 : mevProtection === "flashbots" ? 0.08 : mevProtection === "mev_blocker" ? 0.04 : 0;
+    const builderTipBps = getBuilderTipBps(cfg.chainIdNum, safeAsset, mevProtection);
+    const mevRate = builderTipBps / 1e4;
     const estPreGasNetForMev = Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd);
     const baselineMevBribeUsd = Number((estPreGasNetForMev * mevRate).toFixed(2));
     const preGasProfitUsd = grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - baselineMevBribeUsd;
@@ -96584,10 +98947,15 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     const gasCostUsd = l2GasPlan.isL2PriorityChain ? l2GasPlan.gasCostUsd : Number(
       ((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd + l1DataFeeUsd).toFixed(4)
     );
-    const mevBribeUsd = mevRate > 0 ? Number((Math.max(0, grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - gasCostUsd) * mevRate).toFixed(2)) : 0;
-    const netProfitUsd = Number(
-      (grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - gasCostUsd - mevBribeUsd).toFixed(2)
+    const preTipNetProfitUsd = grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd - gasCostUsd;
+    const minProfitUsdTarget = Math.max(
+      minProfitUsd,
+      Math.max(0, preTipNetProfitUsd) * 0.7
     );
+    const mevBribeUsd = Number(
+      (Math.max(0, preTipNetProfitUsd - minProfitUsdTarget) * mevRate).toFixed(2)
+    );
+    const netProfitUsd = Number((preTipNetProfitUsd - mevBribeUsd).toFixed(2));
     const netRoiBps = Number((netProfitUsd / borrowUsd * 1e4).toFixed(2));
     const unitNetEdge = (grossSpreadBps - buyFeeBps - sellFeeBps - FLASH_LOAN_FEES_BPS[flashLoanProvider]) / 1e4;
     const breakEvenBorrowUsd = unitNetEdge > 0 ? Math.round(gasCostUsd / unitNetEdge * 1.05) : 0;
@@ -96596,9 +98964,8 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       tokenPriceUsd: buyPriceUsd,
       decimals: baseDecimals
     });
-    const minProfitUsdTarget = Math.max(0, netProfitUsd * 0.7);
     const minProfitParsed = parseUsdToTokenUnits({
-      usdAmount: minProfitUsdTarget,
+      usdAmount: minProfitUsdTarget + gasCostUsd,
       tokenPriceUsd: buyPriceUsd,
       decimals: baseDecimals,
       allowZero: true
@@ -96606,7 +98973,7 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     const lenderSupportedByContract = isSupportedExecutorLender(flashLoanProvider);
     const lenderAddressOnChain = flashLoanProvider === "aave_v3" ? cfg.aavePoolAddress : flashLoanProvider === "balancer_v2" ? cfg.balancerVaultAddress : flashLoanProvider === "uniswap_v3" ? cfg.uniswapV3Factory : ZERO_ADDR;
     const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
-    const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
+    const lenderConfiguredValid = lenderSupportedByContract && lenderConfiguredOnChain;
     const buyRouter = resolveConfiguredDexRouter(body.chainId, buyDexName);
     const sellRouter = resolveConfiguredDexRouter(body.chainId, sellDexName);
     const routersValid = buyRouter.verified && sellRouter.verified;
@@ -96638,6 +99005,12 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       sellRawPairAddress: body.sellPairAddress,
       buyPoolFeePpm: body.buyPoolFeePpm,
       sellPoolFeePpm: body.sellPoolFeePpm,
+      buyPoolId: body.buyPoolId,
+      sellPoolId: body.sellPoolId,
+      buyCurveI: body.buyCurveI,
+      buyCurveJ: body.buyCurveJ,
+      sellCurveI: body.sellCurveI,
+      sellCurveJ: body.sellCurveJ,
       manualBuyCalldata: body.buyCalldata,
       manualSellCalldata: body.sellCalldata,
       nativePrices
@@ -96647,21 +99020,39 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
     const hasQuotePairAddresses = Boolean(buyPoolAddress && sellPoolAddress);
     const quoteValid = sellPriceUsd > buyPriceUsd && Number.isFinite(grossSpreadBps);
     const expectedPool = flashLoanProvider === "uniswap_v3" ? buyPoolAddress ?? sellPoolAddress ?? ZERO_ADDR : lenderAddressOnChain;
+    const directPoolHops = buildDirectPoolHops(
+      safeAsset,
+      safeQuote,
+      buyPoolAddress,
+      sellPoolAddress,
+      buyRouter,
+      sellRouter,
+      body.buyPairAddress,
+      body.sellPairAddress,
+      body
+    );
+    const firstHop = directPoolHops[0];
+    const hasDirectFlashSwap = Boolean(
+      firstHop && firstHop.tokenIn && firstHop.tokenIn.toLowerCase() === safeAsset.toLowerCase() && (firstHop.dexType === 0 || firstHop.dexType === 1)
+    );
+    const lenderValid = lenderConfiguredValid || hasDirectFlashSwap;
     let calldataHex = "0x";
     let calldataEncoded = false;
-    if (lenderValid && routersValid && (flashLoanProvider !== "uniswap_v3" || expectedPool !== ZERO_ADDR)) {
+    if (directPoolHops.length >= 2 && lenderValid && routersValid && (hasDirectFlashSwap || flashLoanProvider !== "uniswap_v3" || expectedPool !== ZERO_ADDR)) {
       try {
         calldataHex = encodeExecuteFlashArbitrage({
           lender: flashLoanProvider,
           asset: safeAsset,
-          quoteAsset: safeQuote,
-          amount: borrowParsed.rawUnits,
-          buyRouter: sellRouter.routerAddress,
-          sellRouter: buyRouter.routerAddress,
-          buyCalldata,
-          sellCalldata,
+          amount: getExecutorBorrowAmount(
+            safeAsset,
+            borrowParsed.rawUnits,
+            quoteData.expectedQuoteOut,
+            quoteDecimals,
+            directPoolHops
+          ),
           minProfit: minProfitParsed.rawUnits,
-          expectedPool
+          builderTipBps,
+          hops: directPoolHops
         });
         calldataEncoded = true;
       } catch {
@@ -96691,14 +99082,21 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
         ethCallPassed = true;
       } catch (err) {
         ethCallPassed = false;
-        const msg = err instanceof Error ? err.message : "Execution reverted";
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-        const decoded = hexMatch ? decodeEvmRevertData(hexMatch[0]) : decodeEvmRevertData(encodeErrorString(msg));
-        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+        ethCallRevertReason = getRpcRevertReason(err, "Execution reverted");
       }
     }
     const slippageWithinCap = priceImpactBps <= slippageBps;
     const poolDepthSafe = borrowUsd <= Math.min(buyLiquidityUsd, sellLiquidityUsd) * 0.12;
+    const slippageRisk = evaluateSlippageToleranceRisk({
+      slippageBps,
+      priceImpactBps,
+      grossSpreadBps,
+      borrowUsd,
+      netProfitUsd,
+      slippageImpactUsd,
+      mevProtection,
+      chainId: body.chainId
+    });
     const validationSummary = buildValidationStageSummary({
       quoteDataSource,
       quoteValid,
@@ -96723,7 +99121,12 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       {
         label: "Price Impact vs Slippage Cap",
         status: priceImpactBps <= slippageBps ? "pass" : priceImpactBps <= slippageBps * 1.35 ? "warn" : "fail",
-        detail: `${priceImpactBps.toFixed(1)} bps impact vs ${slippageBps} bps max tolerance`
+        detail: `${priceImpactBps.toFixed(1)} bps impact vs ${slippageBps} bps (${slippageRisk.slippagePct.toFixed(2)}%) max tolerance`
+      },
+      {
+        label: "Front-Run & Volatility Guard",
+        status: slippageRisk.frontRunRisk === "critical" ? "fail" : slippageRisk.warnings.length > 0 ? "warn" : "pass",
+        detail: slippageRisk.warnings.length > 0 ? slippageRisk.warnings[0].message : `${slippageRisk.badgeLabel}: $${slippageRisk.slippageBufferUsd.toFixed(2)} max buffer \xB7 minOut protected on both swap legs.`
       },
       {
         label: "Pool Depth Ratio",
@@ -96738,7 +99141,7 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       {
         label: "Flash-Loan Lender Support",
         status: !lenderValid ? "fail" : flashLoanProvider === "balancer_v2" && verifiedBalancerDepthUsd !== null && verifiedBalancerDepthUsd < borrowUsd ? "warn" : "pass",
-        detail: !lenderSupportedByContract ? `${flashLoanProvider} is not supported by FlashArbitrageExecutor.sol` : !lenderConfiguredOnChain ? `${flashLoanProvider} is not deployed on ${cfg.name}` : flashLoanProvider === "balancer_v2" && verifiedBalancerDepthUsd !== null ? verifiedBalancerDepthUsd >= borrowUsd ? `balancer_v2 (0 bps) verified: $${Math.round(verifiedBalancerDepthUsd).toLocaleString()} vault depth >= $${Math.round(borrowUsd).toLocaleString()}` : `Balancer V2 vault depth ($${Math.round(verifiedBalancerDepthUsd).toLocaleString()}) < $${Math.round(borrowUsd).toLocaleString()}; switch to Aave V3 (5 bps) or reduce borrow size` : `${flashLoanProvider} configured at ${lenderAddressOnChain.slice(0, 10)}...`
+        detail: hasDirectFlashSwap ? "First route pool provides Uniswap V2/V3 flash-swap borrowing; selected lender is fallback only" : !lenderSupportedByContract ? `${flashLoanProvider} is not supported by FlashArbitrageExecutor.sol` : !lenderConfiguredOnChain ? `${flashLoanProvider} is not deployed on ${cfg.name}` : flashLoanProvider === "balancer_v2" && verifiedBalancerDepthUsd !== null ? verifiedBalancerDepthUsd >= borrowUsd ? `balancer_v2 (0 bps) verified: $${Math.round(verifiedBalancerDepthUsd).toLocaleString()} vault depth >= $${Math.round(borrowUsd).toLocaleString()}` : `Balancer V2 vault depth ($${Math.round(verifiedBalancerDepthUsd).toLocaleString()}) < $${Math.round(borrowUsd).toLocaleString()}; switch to Aave V3 (5 bps) or reduce borrow size` : `${flashLoanProvider} configured at ${lenderAddressOnChain.slice(0, 10)}...`
       },
       {
         label: "DEX Router Verification",
@@ -96757,8 +99160,8 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       },
       {
         label: "MEV Protection Routing",
-        status: mevProtection === "public_mempool" ? "warn" : "pass",
-        detail: mevProtection === "public_mempool" ? "Public mempool exposes tx to sandwich frontrunning" : `Private orderflow via ${formatMevProtectionLabel(mevProtection)}`
+        status: mevRoute.status === "private_relay" ? "pass" : "warn",
+        detail: mevRoute.status === "sequencer_direct" ? "Sequencer-direct ordering; priority gas and latency matter, but this is not private builder orderflow." : mevRoute.status === "private_relay" ? `Private orderflow via ${formatMevProtectionLabel(mevProtection)}` : "Public mempool exposes tx to sandwich frontrunning."
       },
       {
         label: "RPC Node Health",
@@ -96782,6 +99185,7 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       chainIdNum: cfg.chainIdNum,
       baseDecimals,
       quoteDecimals,
+      assetPriceUsd: buyPriceUsd,
       borrowAmountTokens: borrowParsed.tokenAmount,
       minProfitTokens: minProfitParsed.tokenAmount,
       borrowUsd,
@@ -96794,10 +99198,13 @@ app.post("/api/simulate", requireFirebaseAuth, async (req, res) => {
       gasCostUsd,
       l1DataFeeUsd,
       mevBribeUsd,
+      builderTipBps,
       netProfitUsd,
       netRoiBps,
       breakEvenBorrowUsd,
       priceImpactBps,
+      slippageBps,
+      slippageBufferUsd: slippageRisk.slippageBufferUsd,
       estimatedGasUnits,
       maxFeePerGasGwei,
       maxPriorityFeeGwei: Number(priorityGasGwei.toFixed(6)),
@@ -96857,11 +99264,17 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       DEAD_BURN_ADDRESS
     );
     const explicitCaller = typeof body.callerAddress === "string" && body.callerAddress.trim() !== "" ? validateRequiredAddress(body.callerAddress, "callerAddress") : null;
-    const rawSlippageBps = parseOptionalFiniteNumber(body.slippageBps, 25);
+    const rawSlippageBps = parseOptionalFiniteNumber(body.slippageBps, 30);
     const rawGasMult = parseOptionalFiniteNumber(body.gasMultiplier, 1.15);
-    const slippageBps = Math.min(500, Math.max(0, rawSlippageBps));
+    const slippageBps = clampSlippageBps(rawSlippageBps, 30);
     const gasMultiplier = Math.min(3, Math.max(0.8, rawGasMult));
-    const flashLoanProvider = body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS ? body.flashLoanProvider : "balancer_v2";
+    const requestedBatchFlashLoanProvider = body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS ? body.flashLoanProvider : "balancer_v2";
+    const batchHasNonFlashSwapFirstHop = body.items.some(
+      (item) => Boolean(extractPoolAddress(item.sellPairAddress)) && ![0, 1].includes(directHopDexType(
+        resolveConfiguredDexRouter(chainId, item.sellDex || "SushiSwap").kind
+      ) ?? -1)
+    );
+    const flashLoanProvider = batchHasNonFlashSwapFirstHop && requestedBatchFlashLoanProvider === "uniswap_v3" ? cfg.balancerVaultAddress !== ZERO_ADDR ? "balancer_v2" : cfg.aavePoolAddress !== ZERO_ADDR ? "aave_v3" : requestedBatchFlashLoanProvider : requestedBatchFlashLoanProvider;
     const mevProtection = body.mevProtection === "flashbots_fast" || body.mevProtection === "flashbots" || body.mevProtection === "mev_blocker" || body.mevProtection === "public_mempool" ? body.mevProtection : "flashbots_fast";
     const serverPolicy = getServerExecutionPolicy();
     const requestedMode = body.executionMode === "live" ? "live" : "simulation";
@@ -96871,6 +99284,10 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       fetchNativeUsdPrices()
     ]);
     const chainTele = telemetry.find((t2) => t2.chainId === chainId);
+    const estimatedBatchGasUnits = 115e3 + body.items.length * 248e3;
+    const estimatedBatchGasCostUsd = Number(
+      ((chainTele?.totalGasGwei ?? 10) * 1e-9 * estimatedBatchGasUnits * (chainTele?.nativePriceUsd ?? 2500) + (chainTele?.l1DataFeeUsd ?? 0)).toFixed(4)
+    );
     const currentHeadBlock = chainTele?.blockNumber ?? 0;
     const conflictValidationItems = body.items.map((item, idx) => ({
       id: String(item.opportunityId || `batch-item-${idx}`),
@@ -96930,8 +99347,9 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
     const lenderSupportedByContract = isSupportedExecutorLender(flashLoanProvider);
     const lenderAddressOnChain = flashLoanProvider === "aave_v3" ? cfg.aavePoolAddress : flashLoanProvider === "balancer_v2" ? cfg.balancerVaultAddress : flashLoanProvider === "uniswap_v3" ? cfg.uniswapV3Factory : ZERO_ADDR;
     const lenderConfiguredOnChain = lenderAddressOnChain !== ZERO_ADDR;
-    const lenderValid = lenderSupportedByContract && lenderConfiguredOnChain;
+    const lenderConfiguredValid = lenderSupportedByContract && lenderConfiguredOnChain;
     const batchCalls = [];
+    const batchProfitAssets = [];
     const itemSummaries = [];
     let totalBorrowUsd = 0;
     let totalGrossSpreadUsd = 0;
@@ -96943,6 +99361,7 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
     for (const rawItem of body.items) {
       const safeAsset = validateRequiredAddress(rawItem.baseAddress, "baseAddress");
       const safeQuote = validateRequiredAddress(rawItem.quoteAddress, "quoteAddress");
+      const builderTipBps = getBuilderTipBps(cfg.chainIdNum, safeAsset, mevProtection);
       const borrowUsd = Number(rawItem.borrowUsd);
       const buyPriceUsd = Number(rawItem.buyPriceUsd);
       const sellPriceUsd = Number(rawItem.sellPriceUsd);
@@ -96977,13 +99396,18 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       const priceImpactFraction = borrowUsd / (2 * buyLiquidityUsd) + borrowUsd / (2 * sellLiquidityUsd);
       const slippageImpactUsd = borrowUsd * priceImpactFraction;
       const itemNetBeforeGasUsd = grossSpreadUsd - dexFeeUsd - flashLoanFeeUsd - slippageImpactUsd;
-      const mevBribeUsd = mevProtection === "flashbots_fast" ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.06).toFixed(2)) : mevProtection === "flashbots" ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.08).toFixed(2)) : mevProtection === "mev_blocker" ? Number((Math.max(0, itemNetBeforeGasUsd) * 0.04).toFixed(2)) : 0;
+      const itemGasCostUsd = estimatedBatchGasCostUsd / body.items.length;
+      const itemNetAfterGasUsd = itemNetBeforeGasUsd - itemGasCostUsd;
+      const itemMinProfitUsd = Math.max(0, itemNetAfterGasUsd * 0.65);
+      const mevBribeUsd = Number(
+        (Math.max(0, itemNetAfterGasUsd - itemMinProfitUsd) * builderTipBps / 1e4).toFixed(2)
+      );
       const borrowParsed = parseUsdToTokenUnits({
         usdAmount: borrowUsd,
         tokenPriceUsd: buyPriceUsd,
         decimals: baseDecResult.decimals
       });
-      const minProfitUsdTarget = Math.max(0, (itemNetBeforeGasUsd - mevBribeUsd) * 0.65);
+      const minProfitUsdTarget = itemMinProfitUsd + itemGasCostUsd;
       const minProfitParsed = parseUsdToTokenUnits({
         usdAmount: minProfitUsdTarget,
         tokenPriceUsd: buyPriceUsd,
@@ -97018,27 +99442,56 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
         sellRawPairAddress: rawItem.sellPairAddress,
         buyPoolFeePpm: rawItem.buyPoolFeePpm,
         sellPoolFeePpm: rawItem.sellPoolFeePpm,
+        buyPoolId: rawItem.buyPoolId,
+        sellPoolId: rawItem.sellPoolId,
+        buyCurveI: rawItem.buyCurveI,
+        buyCurveJ: rawItem.buyCurveJ,
+        sellCurveI: rawItem.sellCurveI,
+        sellCurveJ: rawItem.sellCurveJ,
         nativePrices
       });
       const expectedPool = flashLoanProvider === "uniswap_v3" ? buyPoolAddress ?? sellPoolAddress ?? ZERO_ADDR : lenderAddressOnChain;
+      const directPoolHops = buildDirectPoolHops(
+        safeAsset,
+        safeQuote,
+        buyPoolAddress,
+        sellPoolAddress,
+        buyRouter,
+        sellRouter,
+        rawItem.buyPairAddress,
+        rawItem.sellPairAddress,
+        rawItem
+      );
+      const firstHop = directPoolHops[0];
+      const hasDirectFlashSwap = Boolean(
+        firstHop && firstHop.tokenIn && firstHop.tokenIn.toLowerCase() === safeAsset.toLowerCase() && (firstHop.dexType === 0 || firstHop.dexType === 1)
+      );
+      const lenderValid = lenderConfiguredValid || hasDirectFlashSwap;
+      const incompatibleFlashSwapLender = flashLoanProvider === "uniswap_v3" && firstHop !== void 0 && firstHop.dexType !== 0 && firstHop.dexType !== 1;
       let itemEncoded = false;
       let itemError = null;
-      if (lenderValid && routersValid && (flashLoanProvider !== "uniswap_v3" || expectedPool !== ZERO_ADDR)) {
+      if (!incompatibleFlashSwapLender && directPoolHops.length >= 2 && lenderValid && routersValid && (hasDirectFlashSwap || flashLoanProvider !== "uniswap_v3" || expectedPool !== ZERO_ADDR)) {
         batchCalls.push({
           lender: flashLoanProvider,
           asset: safeAsset,
-          quoteAsset: safeQuote,
-          amount: borrowParsed.rawUnits,
-          buyRouter: sellRouter.routerAddress,
-          sellRouter: buyRouter.routerAddress,
-          buyCalldata: legQuote.buyCalldata,
-          sellCalldata: legQuote.sellCalldata,
+          amount: getExecutorBorrowAmount(
+            safeAsset,
+            borrowParsed.rawUnits,
+            legQuote.quoteData.expectedQuoteOut,
+            quoteDecResult.decimals,
+            directPoolHops
+          ),
           minProfit: minProfitParsed.rawUnits,
-          expectedPool
+          builderTipBps,
+          hops: directPoolHops
+        });
+        batchProfitAssets.push({
+          priceUsd: buyPriceUsd,
+          decimals: baseDecResult.decimals
         });
         itemEncoded = true;
       } else {
-        itemError = !lenderValid ? `${flashLoanProvider} unavailable on ${cfg.name}` : `${!buyRouter.verified ? buyRouter.reason : ""} ${!sellRouter.verified ? sellRouter.reason : ""}`.trim();
+        itemError = incompatibleFlashSwapLender ? "This first-hop DEX requires an Aave V3 or Balancer V2 fallback lender." : !lenderValid ? `${flashLoanProvider} unavailable on ${cfg.name}` : `${!buyRouter.verified ? buyRouter.reason : ""} ${!sellRouter.verified ? sellRouter.reason : ""}`.trim();
       }
       const itemLiqBlock = typeof rawItem.liquidityBlockHeight === "number" && rawItem.liquidityBlockHeight > 0 ? rawItem.liquidityBlockHeight : typeof rawItem.blockNumber === "number" && rawItem.blockNumber > 0 ? rawItem.blockNumber : null;
       if (itemLiqBlock !== null) {
@@ -97129,10 +99582,7 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
         }
       } catch (err) {
         ethCallPassed = false;
-        const msg = err instanceof Error ? err.message : "Batch execution reverted";
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-        const decoded = hexMatch ? decodeEvmRevertData(hexMatch[0]) : decodeEvmRevertData(encodeErrorString(msg));
-        ethCallRevertReason = `${decoded.name}: ${decoded.reason}`;
+        ethCallRevertReason = getRpcRevertReason(err, "Batch execution reverted");
       }
     }
     const baseGasGwei = chainTele?.baseFeeGwei ?? 10;
@@ -97160,6 +99610,44 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
     const gasCostUsd = l2BatchGasPlan.isL2PriorityChain ? l2BatchGasPlan.gasCostUsd : Number(
       ((baseGasGwei + priorityGasGwei) * 1e-9 * estimatedGasUnits * nativePriceUsd + l1DataFeeUsd).toFixed(4)
     );
+    const additionalBatchGasCostUsd = Math.max(0, gasCostUsd - estimatedBatchGasCostUsd);
+    if (additionalBatchGasCostUsd > 0 && batchCalls.length === batchProfitAssets.length) {
+      const additionalGasPerCallUsd = additionalBatchGasCostUsd / batchCalls.length;
+      for (let i2 = 0; i2 < batchCalls.length; i2++) {
+        const profitAsset = batchProfitAssets[i2];
+        const additionalProfit = parseUsdToTokenUnits({
+          usdAmount: additionalGasPerCallUsd,
+          tokenPriceUsd: profitAsset.priceUsd,
+          decimals: profitAsset.decimals,
+          allowZero: true
+        });
+        batchCalls[i2].minProfit += additionalProfit.rawUnits;
+      }
+      try {
+        batchCalldataHex = encodeExecuteBatchFlashArbitrage(batchCalls);
+        batchCalldataEncoded = true;
+      } catch {
+        batchCalldataHex = "0x";
+        batchCalldataEncoded = false;
+        ethCallPassed = false;
+        ethCallRevertReason = "Could not encode gas-adjusted batch executor calldata.";
+      }
+      if (ethCallPassed && executorDetails.hasCode && executorDetails.supportsBatchMethod && batchCalldataEncoded) {
+        const simCaller = explicitCaller ?? executorDetails.ownerAddress ?? targetContract;
+        try {
+          await jsonRpcWithFallback(cfg.rpcUrls, "eth_call", [
+            { from: simCaller, to: targetContract, data: batchCalldataHex },
+            "latest"
+          ]);
+        } catch (err) {
+          ethCallPassed = false;
+          ethCallRevertReason = getRpcRevertReason(
+            err,
+            "Gas-adjusted batch execution reverted"
+          );
+        }
+      }
+    }
     const baselineGasCostUsd = Number(
       ((baseGasGwei + priorityGasGwei) * 1e-9 * individualGasUnitsBaseline * nativePriceUsd + l1DataFeeUsd * body.items.length).toFixed(4)
     );
@@ -97177,6 +99665,14 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
       borrowUsd: totalBorrowUsd,
       slippageBps
     });
+    const batchSlippageRisk = evaluateSlippageToleranceRisk({
+      slippageBps,
+      borrowUsd: totalBorrowUsd,
+      netProfitUsd,
+      slippageImpactUsd: totalSlippageImpactUsd,
+      mevProtection,
+      chainId
+    });
     const safetyChecks = [
       {
         label: "Non-Conflicting Pool & Chain Audit",
@@ -97189,12 +99685,17 @@ app.post("/api/batch-simulate", requireFirebaseAuth, async (req, res) => {
         detail: !l2BatchGasPlan.allowed ? `Gas ceiling / profit floor blocked (${l2BatchGasPlan.capReason}): ${l2BatchGasPlan.totalEffectiveGasGwei.toFixed(4)} Gwei` : profitGate.passed ? `+$${netProfitUsd.toFixed(2)} net batch profit (saves ${gasSavingsPct}% gas vs ${body.items.length} txs)` : profitGate.reason
       },
       {
+        label: "Slippage & Front-Run Guard",
+        status: batchSlippageRisk.frontRunRisk === "critical" ? "fail" : batchSlippageRisk.warnings.length > 0 ? "warn" : "pass",
+        detail: batchSlippageRisk.warnings.length > 0 ? batchSlippageRisk.warnings[0].message : `${slippageBps} bps (${batchSlippageRisk.slippagePct.toFixed(2)}%) cap across ${body.items.length} calls \xB7 $${profitGate.slippageBufferUsd.toFixed(2)} buffer`
+      },
+      {
         label: "Multi-Call Executor Support",
         status: executorDetails.hasCode ? executorDetails.supportsBatchMethod ? ethCallPassed ? "pass" : "warn" : "fail" : effectiveMode === "simulation" && executorAddressValid ? "pass" : "fail",
         detail: executorDetails.hasCode ? executorDetails.supportsBatchMethod ? ethCallPassed ? `Deployed executor supports executeBatchFlashArbitrage() and eth_call passed` : ethCallRevertReason ?? "Deployed executor supports executeBatchFlashArbitrage()" : `Executor at ${targetContract} lacks executeBatchFlashArbitrage() selector \u2014 redeploy updated FlashArbitrageExecutor.sol` : effectiveMode === "simulation" ? `Simulation executor ${targetContract} ready for paper multi-call dry-run` : `No deployed bytecode at ${targetContract} on ${cfg.name}`
       }
     ];
-    const executable = batchCalldataEncoded && itemSummaries.every((i2) => i2.calldataEncoded && i2.hasSwapCalldata) && executorDetails.hasCode && executorDetails.supportsBatchMethod && ethCallPassed && profitGate.passed && l2BatchGasPlan.allowed;
+    const executable = batchCalldataEncoded && itemSummaries.every((i2) => i2.calldataEncoded && i2.hasSwapCalldata) && executorDetails.hasCode && executorDetails.supportsBatchMethod && ethCallPassed && profitGate.passed && l2BatchGasPlan.allowed && batchSlippageRisk.frontRunRisk !== "critical";
     const result = {
       chainId,
       chainIdNum: cfg.chainIdNum,
@@ -97278,7 +99779,7 @@ app.post("/api/backtest", requireFirebaseAuth, async (req, res) => {
     const gasCeilingGwei = Math.max(0.01, rawGasCeiling);
     const executionLatencyMs = Math.min(3e3, Math.max(15, rawLatency));
     const flashLoanProvider = body.flashLoanProvider && body.flashLoanProvider in FLASH_LOAN_FEES_BPS ? body.flashLoanProvider : "balancer_v2";
-    const llamaCoin = pair.startsWith("WBTC") ? "coingecko:bitcoin" : pair.startsWith("ARB") ? "coingecko:arbitrum" : pair.startsWith("OP") ? "coingecko:optimism" : pair.startsWith("POL") || pair.startsWith("MATIC") ? "coingecko:matic-network" : "coingecko:ethereum";
+    const llamaCoin = pair.startsWith("WBTC") ? "coingecko:bitcoin" : pair.startsWith("CBBTC") ? "coingecko:coinbase-wrapped-btc" : pair.startsWith("AERO") ? "coingecko:aerodrome-finance" : pair.startsWith("WSTETH") ? "coingecko:wrapped-steth" : pair.startsWith("ARB") ? "coingecko:arbitrum" : pair.startsWith("OP") ? "coingecko:optimism" : pair.startsWith("POL") || pair.startsWith("MATIC") ? "coingecko:matic-network" : "coingecko:ethereum";
     let priceSeries = [];
     let dataSource = "historical_market";
     try {
@@ -97535,13 +100036,11 @@ app.post("/api/notifications/tx-receipt", requireFirebaseAuth, async (req, res) 
     res.status(400).json({ error: "Invalid transaction receipt field: asset." });
     return;
   }
-  if (body.recipientEmail !== void 0 && body.recipientEmail !== null && typeof body.recipientEmail !== "string") {
-    res.status(400).json({ error: "Invalid transaction receipt field: recipientEmail." });
-    return;
-  }
-  const recipientEmail = (typeof body.recipientEmail === "string" ? body.recipientEmail.trim() : "") || process.env.ALERT_EMAIL?.trim() || "";
+  const recipientEmail = req.authEmail ?? "";
   if (!recipientEmail || recipientEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
-    res.status(400).json({ error: "Invalid transaction receipt field: recipientEmail." });
+    res.status(403).json({
+      error: "A verified Firebase account email is required to send transaction receipts."
+    });
     return;
   }
   const transactionDate = new Date(timestamp);
@@ -97795,6 +100294,395 @@ async function runPinnedEthCall(rpcUrls, to, data4, blockTag) {
     throw lastErr instanceof Error ? lastErr : new Error("RPC eth_call failed");
   }
 }
+var dexScreenerPoolCache = /* @__PURE__ */ new Map();
+var dexPoolTokenIface = new ethers_exports.Interface([
+  "function token0() view returns (address)",
+  "function token1() view returns (address)"
+]);
+var dexPoolMethodIface = new ethers_exports.Interface([
+  "function getReserves() view returns (uint112,uint112,uint32)",
+  "function fee() view returns (uint24)",
+  "function globalState() view returns (uint160,int24,uint16,uint16,uint16,uint8,bool)",
+  "function getPoolId() view returns (bytes32)",
+  "function stable() view returns (bool)"
+]);
+var balancerPoolTokensIface = new ethers_exports.Interface([
+  "function getPoolTokens(bytes32 poolId) view returns (address[] tokens,uint256[] balances,uint256 lastChangeBlock)"
+]);
+var aerodromeGetAmountOutIface = new ethers_exports.Interface([
+  "function getAmountOut(uint256 amountIn,address tokenIn) view returns (uint256)"
+]);
+async function getDexScreenerPools(tokenAddress, chainId) {
+  const cacheKey = `${chainId}:${tokenAddress.toLowerCase()}`;
+  const cached = dexScreenerPoolCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.pools;
+  const response = await fetch(
+    `https://api.dexscreener.com/latest/dex/tokens/${encodeURIComponent(tokenAddress)}`,
+    { signal: AbortSignal.timeout(7e3) }
+  );
+  if (!response.ok) throw new Error(`DEX pool index returned HTTP ${response.status}.`);
+  const payload = await response.json();
+  const pools = Array.isArray(payload.pairs) ? payload.pairs.filter((pool) => {
+    if (!pool || typeof pool !== "object") return false;
+    const entry = pool;
+    return typeof entry.chainId === "string" && typeof entry.dexId === "string" && typeof entry.pairAddress === "string" && !!entry.baseToken && !!entry.quoteToken;
+  }) : [];
+  dexScreenerPoolCache.set(cacheKey, { expiresAt: Date.now() + 3e4, pools });
+  return pools;
+}
+async function getDexScreenerPoolsForPair(tokenA, tokenB, chainId) {
+  const results = await Promise.allSettled([
+    getDexScreenerPools(tokenA, chainId),
+    getDexScreenerPools(tokenB, chainId)
+  ]);
+  return mergeIndexedDexPools(
+    ...results.map((result) => result.status === "fulfilled" ? result.value : [])
+  );
+}
+async function resolveForkPool(params) {
+  const router = resolveVerifiedDexRouter(params.chainId, params.dexName);
+  const dexType = directHopDexType(router.kind);
+  if (!router.verified || dexType === null) {
+    throw new Error(`${params.dexName} has no verified direct-pool executor handler on ${params.chainId}.`);
+  }
+  const ethCall = async (to, data4) => (await runPinnedEthCall(params.rpcUrls, to, data4, "latest")).result;
+  const manualPool = params.manualPoolAddress?.trim() ?? "";
+  if (manualPool && !ethers_exports.isAddress(manualPool)) {
+    throw new Error(`Invalid manual pool address for ${params.dexName}.`);
+  }
+  const indexedPools = params.indexedPools ?? (manualPool ? [] : await getDexScreenerPools(params.tokenIn, params.chainId));
+  const candidates = manualPool ? [
+    indexedPools.find(
+      (pool) => pool.pairAddress.toLowerCase() === manualPool.toLowerCase()
+    ) ?? { pairAddress: ethers_exports.getAddress(manualPool) }
+  ] : findIndexedDexPoolCandidates(
+    indexedPools,
+    params.chainId,
+    params.dexName,
+    params.tokenIn,
+    params.tokenOut
+  );
+  let lastError = null;
+  for (const candidate of candidates) {
+    const poolAddress = ethers_exports.getAddress(candidate.pairAddress);
+    const indexedLiquidityUsd = "liquidity" in candidate ? candidate.liquidity?.usd : void 0;
+    const resolvedPool = {
+      poolAddress,
+      poolId: null,
+      curveI: null,
+      curveJ: null,
+      liquidityUsd: typeof indexedLiquidityUsd === "number" && Number.isFinite(indexedLiquidityUsd) && indexedLiquidityUsd > 0 ? indexedLiquidityUsd : null,
+      feePpm: Math.round(getDexFeeBps(params.dexName) * 100)
+    };
+    try {
+      if (dexType === 2) {
+        const suppliedPoolId = params.manualPoolId?.trim();
+        let poolId = suppliedPoolId;
+        if (!poolId) {
+          const result = await ethCall(
+            poolAddress,
+            dexPoolMethodIface.encodeFunctionData("getPoolId")
+          );
+          const decodedPoolId = dexPoolMethodIface.decodeFunctionResult("getPoolId", result);
+          poolId = String(decodedPoolId[0]);
+        }
+        if (!/^0x[0-9a-fA-F]{64}$/.test(poolId ?? "") || ethers_exports.getAddress(`0x${poolId.slice(2, 42)}`) !== poolAddress) {
+          throw new Error("Balancer poolId does not match the pool address.");
+        }
+        const tokenResult = await ethCall(
+          BALANCER_VAULT,
+          balancerPoolTokensIface.encodeFunctionData("getPoolTokens", [poolId])
+        );
+        const decodedPoolTokens = balancerPoolTokensIface.decodeFunctionResult(
+          "getPoolTokens",
+          tokenResult
+        );
+        if (!Array.isArray(decodedPoolTokens[0])) {
+          throw new Error("Balancer Vault returned malformed pool tokens.");
+        }
+        const addresses = decodedPoolTokens[0].map((token) => String(token).toLowerCase());
+        if (!addresses.includes(params.tokenIn.toLowerCase()) || !addresses.includes(params.tokenOut.toLowerCase())) {
+          throw new Error("Balancer pool does not contain both requested pair tokens.");
+        }
+        return { ...resolvedPool, poolId };
+      }
+      if (dexType === 4) {
+        const curveRoute = await resolveCurveRouteParams(
+          poolAddress,
+          params.tokenIn,
+          params.tokenOut,
+          ethCall
+        );
+        if (!curveRoute) throw new Error("Curve pool does not contain the requested token pair.");
+        return {
+          ...resolvedPool,
+          curveI: curveRoute.i,
+          curveJ: curveRoute.j
+        };
+      }
+      const tokenData = await ethCall(
+        poolAddress,
+        dexPoolTokenIface.encodeFunctionData("token0")
+      );
+      const [token0] = dexPoolTokenIface.decodeFunctionResult("token0", tokenData);
+      const token1Data = await ethCall(
+        poolAddress,
+        dexPoolTokenIface.encodeFunctionData("token1")
+      );
+      const [token1] = dexPoolTokenIface.decodeFunctionResult("token1", token1Data);
+      const containsPair = [String(token0).toLowerCase(), String(token1).toLowerCase()].includes(params.tokenIn.toLowerCase()) && [String(token0).toLowerCase(), String(token1).toLowerCase()].includes(params.tokenOut.toLowerCase());
+      if (!containsPair) throw new Error("Pool token0/token1 do not match the requested pair.");
+      if (dexType === 0) {
+        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData("getReserves"));
+        resolvedPool.feePpm = 3e3;
+      } else if (dexType === 1) {
+        const feeResult = await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData("fee"));
+        const [feePpm] = dexPoolMethodIface.decodeFunctionResult("fee", feeResult);
+        if (![100, 500, 2500, 3e3, 1e4].includes(Number(feePpm))) {
+          throw new Error(`Pool fee tier ${String(feePpm)} is not supported.`);
+        }
+        resolvedPool.feePpm = Number(feePpm);
+      } else if (dexType === 3) {
+        await ethCall(
+          poolAddress,
+          aerodromeGetAmountOutIface.encodeFunctionData("getAmountOut", [1n, params.tokenIn])
+        );
+        const stableResult = await ethCall(
+          poolAddress,
+          dexPoolMethodIface.encodeFunctionData("stable")
+        ).catch(() => null);
+        if (stableResult) {
+          const [stable] = dexPoolMethodIface.decodeFunctionResult("stable", stableResult);
+          resolvedPool.feePpm = stable ? 400 : 3e3;
+        }
+      } else if (dexType === 5) {
+        await ethCall(poolAddress, dexPoolMethodIface.encodeFunctionData("globalState"));
+      }
+      return resolvedPool;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (manualPool) {
+    throw lastError instanceof Error ? lastError : new Error(`Manual ${params.dexName} pool could not be verified.`);
+  }
+  throw new Error(
+    `No verified ${params.dexName} pool was found for ${params.tokenIn}/${params.tokenOut} on ${params.chainId}.` + (lastError instanceof Error ? ` ${lastError.message}` : "")
+  );
+}
+app.post("/api/fork-resolve-pools", requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = req.body;
+    if (!body?.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: "Invalid or unsupported chainId." });
+      return;
+    }
+    const cfg = resolveChainConfigForRequest(body.chainId, body.chainIdNum);
+    const asset = validateRequiredAddress(body.assetAddress, "assetAddress");
+    const quote = validateRequiredAddress(body.quoteAddress, "quoteAddress");
+    if (asset.toLowerCase() === quote.toLowerCase()) {
+      res.status(400).json({ error: "Pair tokens must be different." });
+      return;
+    }
+    const buyDex = (body.buyDex ?? "").trim();
+    const sellDex = (body.sellDex ?? "").trim();
+    if (!buyDex || !sellDex) {
+      res.status(400).json({ error: "Both Buy and Sell DEX selections are required." });
+      return;
+    }
+    const indexedPools = await getDexScreenerPoolsForPair(asset, quote, body.chainId);
+    let buyPool;
+    let sellPool;
+    try {
+      [buyPool, sellPool] = await Promise.all([
+        resolveForkPool({
+          chainId: body.chainId,
+          dexName: buyDex,
+          tokenIn: quote,
+          tokenOut: asset,
+          rpcUrls: cfg.rpcUrls,
+          indexedPools,
+          manualPoolAddress: body.buyPairAddress,
+          manualPoolId: body.buyPoolId
+        }),
+        resolveForkPool({
+          chainId: body.chainId,
+          dexName: sellDex,
+          tokenIn: asset,
+          tokenOut: quote,
+          rpcUrls: cfg.rpcUrls,
+          indexedPools,
+          manualPoolAddress: body.sellPairAddress,
+          manualPoolId: body.sellPoolId
+        })
+      ]);
+    } catch (error) {
+      if (error instanceof Error && (error.message.startsWith("No verified ") || error.message.endsWith("pool could not be verified.") || error.message.includes("Pool fee tier"))) {
+        res.status(200).json({ found: false, pools: [], fallbackSpot: true });
+        return;
+      }
+      throw error;
+    }
+    res.json({ buyPool, sellPool });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : "Pool resolution failed."
+    });
+  }
+});
+app.post("/api/fork-optimize-borrow", requireFirebaseAuth, async (req, res) => {
+  try {
+    const body = req.body;
+    if (!body?.chainId || !(body.chainId in CHAIN_CONFIGS)) {
+      res.status(400).json({ error: "Invalid or unsupported chainId." });
+      return;
+    }
+    const cfg = resolveChainConfigForRequest(body.chainId, body.chainIdNum);
+    const assetAddress = validateRequiredAddress(body.assetAddress, "assetAddress");
+    const quoteAddress = validateRequiredAddress(body.quoteAddress, "quoteAddress");
+    if (assetAddress.toLowerCase() === quoteAddress.toLowerCase()) {
+      res.status(400).json({ error: "Pair tokens must be different." });
+      return;
+    }
+    const assetDecimals = body.assetDecimals;
+    const quoteDecimals = body.quoteDecimals;
+    if (!Number.isInteger(assetDecimals) || assetDecimals < 0 || assetDecimals > 36 || !Number.isInteger(quoteDecimals) || quoteDecimals < 0 || quoteDecimals > 36) {
+      res.status(400).json({ error: "Token decimals must be integers between 0 and 36." });
+      return;
+    }
+    const assetPriceUsd = body.assetPriceUsd;
+    if (!Number.isFinite(assetPriceUsd) || assetPriceUsd <= 0) {
+      res.status(400).json({ error: "A valid positive assetPriceUsd is required." });
+      return;
+    }
+    const lender = resolveForkSimulationLender(body.lender);
+    if (!lender) {
+      res.status(400).json({ error: "A supported flash-loan lender is required." });
+      return;
+    }
+    const buyDex = (body.buyDex ?? "").trim();
+    const sellDex = (body.sellDex ?? "").trim();
+    if (!buyDex || !sellDex) {
+      res.status(400).json({ error: "Both Buy and Sell DEX selections are required." });
+      return;
+    }
+    const requestedMaxBorrowUsd = body.maxBorrowUsd;
+    if (!Number.isFinite(requestedMaxBorrowUsd) || requestedMaxBorrowUsd <= 0 || requestedMaxBorrowUsd > 1e8) {
+      res.status(400).json({ error: "maxBorrowUsd must be between $0 and $100,000,000." });
+      return;
+    }
+    const buyRouter = resolveVerifiedDexRouter(body.chainId, buyDex);
+    const sellRouter = resolveVerifiedDexRouter(body.chainId, sellDex);
+    if (!buyRouter.verified || !buyRouter.kind || !buyRouter.routerAddress || !sellRouter.verified || !sellRouter.kind || !sellRouter.routerAddress) {
+      res.status(400).json({ error: "Both selected DEX routes must have verified quote handlers." });
+      return;
+    }
+    const indexedPools = await getDexScreenerPoolsForPair(
+      assetAddress,
+      quoteAddress,
+      body.chainId
+    );
+    const [buyPool, sellPool] = await Promise.all([
+      resolveForkPool({
+        chainId: body.chainId,
+        dexName: buyDex,
+        tokenIn: quoteAddress,
+        tokenOut: assetAddress,
+        rpcUrls: cfg.rpcUrls,
+        indexedPools,
+        manualPoolAddress: body.buyPairAddress,
+        manualPoolId: body.buyPoolId
+      }),
+      resolveForkPool({
+        chainId: body.chainId,
+        dexName: sellDex,
+        tokenIn: assetAddress,
+        tokenOut: quoteAddress,
+        rpcUrls: cfg.rpcUrls,
+        indexedPools,
+        manualPoolAddress: body.sellPairAddress,
+        manualPoolId: body.sellPoolId
+      })
+    ]);
+    const liquidityCaps = [buyPool.liquidityUsd, sellPool.liquidityUsd].filter((value) => typeof value === "number" && value > 0).map((value) => value * 0.1);
+    const maxBorrowAmountUsd = Math.min(
+      requestedMaxBorrowUsd,
+      ...liquidityCaps.length > 0 ? liquidityCaps : [requestedMaxBorrowUsd]
+    );
+    const requestedMinBorrowUsd = typeof body.minBorrowAmountUsd === "number" && Number.isFinite(body.minBorrowAmountUsd) && body.minBorrowAmountUsd > 0 ? body.minBorrowAmountUsd : Math.min(100, maxBorrowAmountUsd);
+    const minBorrowAmountUsd = Math.min(requestedMinBorrowUsd, maxBorrowAmountUsd);
+    const blockNumber = await CHAIN_PROVIDERS[body.chainId].getBlockNumber();
+    const blockTag = ethers_exports.toQuantity(blockNumber);
+    const ethCall = async (to, data4) => (await runPinnedEthCall(cfg.rpcUrls, to, data4, blockTag)).result;
+    const telemetry = await getAllChainTelemetry(false);
+    const chainTelemetry = telemetry.find((entry) => entry.chainId === body.chainId);
+    const estimatedGasCostUsd = chainTelemetry?.estFlashSwapGasUsd ?? 2.5;
+    const flashLoanFeeBps = FLASH_LOAN_FEES_BPS[lender];
+    const quoteGrossOutputUsd = async (borrowAmountUsd) => {
+      const tokenAmount = borrowAmountUsd / assetPriceUsd;
+      const amountText = tokenAmount.toFixed(Math.min(assetDecimals, 12));
+      const amountInRaw = ethers_exports.parseUnits(amountText, assetDecimals);
+      if (amountInRaw <= 0n) return 0;
+      const firstLegQuote = await quoteDexLegOnChain({
+        chainId: body.chainId,
+        dexName: sellDex,
+        routerKind: sellRouter.kind,
+        routerAddress: sellRouter.routerAddress,
+        tokenIn: assetAddress,
+        tokenOut: quoteAddress,
+        amountInRaw,
+        poolAddress: sellPool.poolAddress,
+        rawPairAddress: sellPool.poolId ?? sellPool.poolAddress,
+        explicitFeePpm: sellPool.feePpm,
+        ethCall
+      });
+      if (!firstLegQuote) {
+        throw new Error(`Could not quote the ${sellDex} sell leg at $${borrowAmountUsd.toFixed(2)}.`);
+      }
+      const secondLegQuote = await quoteDexLegOnChain({
+        chainId: body.chainId,
+        dexName: buyDex,
+        routerKind: buyRouter.kind,
+        routerAddress: buyRouter.routerAddress,
+        tokenIn: quoteAddress,
+        tokenOut: assetAddress,
+        amountInRaw: firstLegQuote.amountOutRaw,
+        poolAddress: buyPool.poolAddress,
+        rawPairAddress: buyPool.poolId ?? buyPool.poolAddress,
+        explicitFeePpm: buyPool.feePpm,
+        ethCall
+      });
+      if (!secondLegQuote) {
+        throw new Error(`Could not quote the ${buyDex} buy leg at $${borrowAmountUsd.toFixed(2)}.`);
+      }
+      const outputTokenAmount = Number(
+        ethers_exports.formatUnits(secondLegQuote.amountOutRaw, assetDecimals)
+      );
+      return outputTokenAmount * assetPriceUsd;
+    };
+    const result = await findOptimalBorrowAmount({
+      minBorrowAmountUsd,
+      maxBorrowAmountUsd,
+      flashLoanFeeBps,
+      estimatedGasCostUsd,
+      quoteGrossOutputUsd,
+      curvePointCount: 12,
+      iterations: 36
+    });
+    res.json({
+      ...result,
+      minBorrowAmountUsd,
+      maxBorrowAmountUsd,
+      estimatedGasCostUsd,
+      flashLoanFeeBps,
+      quoteBlockNumber: blockNumber
+    });
+  } catch (error) {
+    res.status(400).json({
+      error: error instanceof Error ? error.message : "Borrow-size optimization failed."
+    });
+  }
+});
 async function verifyLiveLenders(params) {
   const cfg = resolveChainConfigForRequest(params.chainId, params.chainIdNum);
   const rpcUrls = params.customRpcUrl ? [params.customRpcUrl, ...cfg.rpcUrls] : cfg.rpcUrls;
@@ -98218,7 +101106,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const sellPriceUsd = Math.max(1e-4, rawSellPrice);
     const buyLiquidityUsd = Math.max(1e4, rawBuyLiq);
     const sellLiquidityUsd = Math.max(1e4, rawSellLiq);
-    const slippageBps = Math.min(500, Math.max(0, rawSlippage));
+    const slippageBps = clampSlippageBps(rawSlippage, 25);
     const minProfitUsd = Math.max(0, rawMinProfit);
     const faultInjection = body.faultInjection || "none";
     const assetAddress = validateOptionalAddress(
@@ -98238,7 +101126,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     );
     const explicitCallerAddress = typeof body.callerAddress === "string" && body.callerAddress.trim() !== "" ? validateRequiredAddress(body.callerAddress, "callerAddress") : null;
     const startT = performance.now();
-    const [lenderReport, nativePrices] = await Promise.all([
+    const [lenderReport, nativePrices, telemetry] = await Promise.all([
       verifyLiveLenders({
         chainId: body.chainId,
         chainIdNum: cfg.chainIdNum,
@@ -98248,8 +101136,14 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
         quoteAddress,
         customRpcUrl: customForkRpcUrl
       }),
-      fetchNativeUsdPrices()
+      fetchNativeUsdPrices(),
+      getAllChainTelemetry(false)
     ]);
+    const chainTele = telemetry.find((item) => item.chainId === body.chainId);
+    const estimatedForkGasUnits = 345e3;
+    const estimatedForkGasCostUsd = Number(
+      ((chainTele?.totalGasGwei ?? 10) * 1e-9 * estimatedForkGasUnits * (chainTele?.nativePriceUsd ?? nativePrices[cfg.llamaNativeId] ?? 2500) + (chainTele?.l1DataFeeUsd ?? (cfg.isL2 ? 0.04 : 0))).toFixed(4)
+    );
     let lender;
     if (explicitLender) {
       lender = explicitLender;
@@ -98274,7 +101168,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       });
       lender = autoRouting.provider;
     }
-    const lenderItem = lenderReport.lenders.find((l) => l.provider === lender);
+    let lenderItem = lenderReport.lenders.find((l) => l.provider === lender);
     const blockTag = lenderReport.blockNumber > 0 ? `0x${lenderReport.blockNumber.toString(16)}` : "latest";
     const executorAddressValid = !isZeroOrBurnAddress(executorAddress);
     const executorDetails = executorAddressValid ? await readExecutorOnChainDetails(activeRpcUrls, executorAddress, blockTag) : {
@@ -98309,7 +101203,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       decimals: assetDecimals
     });
     const minProfitParsed = parseUsdToTokenUnits({
-      usdAmount: minProfitUsd,
+      usdAmount: minProfitUsd + estimatedForkGasCostUsd,
       tokenPriceUsd: lenderReport.assetPriceUsd,
       decimals: assetDecimals,
       allowZero: true
@@ -98327,6 +101221,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const serverPolicy = getServerExecutionPolicy();
     const requestedMode = body.executionMode === "live" ? "live" : "simulation";
     const effectiveMode = serverPolicy.liveExecutionEnabled && requestedMode === "live" ? "live" : "simulation";
+    const mevProtection = body.mevProtection === "flashbots_fast" || body.mevProtection === "flashbots" || body.mevProtection === "mev_blocker" || body.mevProtection === "public_mempool" ? body.mevProtection : "flashbots_fast";
     const legQuoteAndCalldata = await quoteAndEncodeArbitrageLegs({
       chainId: body.chainId,
       chainIdNum: cfg.chainIdNum,
@@ -98351,27 +101246,89 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       sellRawPairAddress: body.sellPairAddress,
       buyPoolFeePpm: body.buyPoolFeePpm,
       sellPoolFeePpm: body.sellPoolFeePpm,
+      buyPoolId: body.buyPoolId,
+      sellPoolId: body.sellPoolId,
+      buyCurveI: body.buyCurveI,
+      buyCurveJ: body.buyCurveJ,
+      sellCurveI: body.sellCurveI,
+      sellCurveJ: body.sellCurveJ,
       manualBuyCalldata: body.buyCalldata,
       manualSellCalldata: body.sellCalldata,
       nativePrices
     });
     const { buyCalldata, sellCalldata, hasSwapCalldata, quoteData } = legQuoteAndCalldata;
-    const expectedPool = lender === "uniswap_v3" ? lenderItem?.contractAddress ?? ZERO_ADDR : lenderItem?.contractAddress ?? cfg.aavePoolAddress;
+    const directPoolHops = buildDirectPoolHops(
+      assetAddress,
+      quoteAddress,
+      buyPoolAddress,
+      sellPoolAddress,
+      buyRouter,
+      sellRouter,
+      body.buyPairAddress,
+      body.sellPairAddress,
+      {
+        ...body,
+        buyPoolId: quoteData.buyPoolId ?? body.buyPoolId,
+        sellPoolId: quoteData.sellPoolId ?? body.sellPoolId,
+        buyCurveI: quoteData.buyCurveI ?? body.buyCurveI,
+        buyCurveJ: quoteData.buyCurveJ ?? body.buyCurveJ,
+        sellCurveI: quoteData.sellCurveI ?? body.sellCurveI,
+        sellCurveJ: quoteData.sellCurveJ ?? body.sellCurveJ
+      }
+    );
+    if (body.hop3PairAddress && body.midAssetAddress && sellPoolAddress && buyPoolAddress) {
+      const hop3Router = resolveConfiguredDexRouter(body.chainId, body.hop3Dex || buyDexName, cfg.chainIdNum);
+      const d1 = directHopDexType(sellRouter.kind), d2 = directHopDexType(buyRouter.kind), d3 = directHopDexType(hop3Router.kind);
+      if (d1 !== null && d2 !== null && d3 !== null && ethers_exports.isAddress(body.hop3PairAddress.trim().toLowerCase())) {
+        directPoolHops.splice(0, directPoolHops.length, ...buildTriangularDirectHops({
+          asset: assetAddress,
+          quoteAsset: quoteAddress,
+          midAsset: body.midAssetAddress,
+          hop1Pool: sellPoolAddress,
+          hop1DexType: d1,
+          hop1PoolId: quoteData.sellPoolId ?? body.sellPoolId,
+          hop2Pool: buyPoolAddress,
+          hop2DexType: d2,
+          hop2PoolId: quoteData.buyPoolId ?? body.buyPoolId,
+          hop3Pool: body.hop3PairAddress.trim(),
+          hop3DexType: d3,
+          hop3PoolId: body.hop3PoolId
+        }));
+      }
+    }
+    const firstHop = directPoolHops[0];
+    if (firstHop && firstHop.dexType !== 0 && firstHop.dexType !== 1 && lender === "uniswap_v3") {
+      const fallbackLender = ["balancer_v2", "aave_v3"].map((provider) => lenderReport.lenders.find((item) => item.provider === provider)).find(
+        (item) => item?.status === "verified" && (item.availableLiquidityUsd === null || item.availableLiquidityUsd >= borrowUsd)
+      );
+      if (fallbackLender) {
+        lender = fallbackLender.provider;
+        lenderItem = fallbackLender;
+      }
+    }
+    const expectedPool = lenderItem?.contractAddress ?? ZERO_ADDR;
     let calldataHex = "0x";
     let calldataEncoded = false;
-    if (routersValid && (lender !== "uniswap_v3" || expectedPool !== ZERO_ADDR)) {
+    let builderTipBps = 0;
+    const hasDirectFlashSwap = Boolean(
+      firstHop && firstHop.tokenIn && firstHop.tokenIn.toLowerCase() === assetAddress.toLowerCase() && (firstHop.dexType === 0 || firstHop.dexType === 1)
+    );
+    if (directPoolHops.length >= 2 && routersValid && (hasDirectFlashSwap || lender !== "uniswap_v3" || expectedPool !== ZERO_ADDR)) {
       try {
+        builderTipBps = getBuilderTipBps(cfg.chainIdNum, assetAddress, mevProtection);
         calldataHex = encodeExecuteFlashArbitrage({
           lender,
           asset: assetAddress,
-          quoteAsset: quoteAddress,
-          amount: amountWei,
-          buyRouter: sellRouter.routerAddress,
-          sellRouter: buyRouter.routerAddress,
-          buyCalldata,
-          sellCalldata,
+          amount: getExecutorBorrowAmount(
+            assetAddress,
+            amountWei,
+            quoteData.expectedQuoteOut,
+            quoteDecimals,
+            directPoolHops
+          ),
           minProfit: minProfitWei,
-          expectedPool
+          builderTipBps,
+          hops: directPoolHops
         });
         calldataEncoded = true;
       } catch {
@@ -98379,6 +101336,36 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
         calldataEncoded = false;
       }
     }
+    const packedRouteByteLength = calldataEncoded ? ethers_exports.getBytes(
+      String(flashExecutorInterface.decodeFunctionData("executeFlashArbitrage", calldataHex)[3])
+    ).length : 0;
+    const directFlashSwap = calldataEncoded && hasDirectFlashSwap;
+    const routeHopsToTrace = calldataEncoded ? directPoolHops.map((hop, index) => ({ hop, routeHop: index + 1 })).slice(directFlashSwap ? 1 : 0) : [];
+    const traceSwapSteps = routeHopsToTrace.length ? routeHopsToTrace.map(({ hop, routeHop }, index) => {
+      const dexLabel = routeHop === 1 ? sellRouter.matchedDex ?? sellDexName : buyRouter.matchedDex ?? buyDexName;
+      const tokenLabel = (token) => token?.toLowerCase() === assetAddress.toLowerCase() ? lenderReport.assetSymbol : token?.toLowerCase() === quoteAddress.toLowerCase() ? "quote asset" : token ?? "unknown token";
+      return {
+        op: `${3 + index}. Packed Hop #${routeHop} (${dexLabel})`,
+        contract: hop.pool,
+        gas: hop.dexType === 0 ? 72e3 : hop.dexType === 1 ? 96e3 : hop.dexType === 2 ? 11e4 : hop.dexType === 4 ? 145e3 : hop.dexType === 5 ? 125e3 : 92e3,
+        okDetail: `Executed packed route hop ${routeHop}/${directPoolHops.length}: ${tokenLabel(hop.tokenIn)} -> ${tokenLabel(hop.tokenOut)} via ${dexLabel} pool ${hop.pool}${hop.dexType === 2 ? ` (poolId ${hop.poolId})` : ""}${hop.dexType === 4 ? ` (coins ${hop.curveI}->${hop.curveJ})` : ""}; packed route ${packedRouteByteLength} bytes with builder tip ${builderTipBps} bps.`
+      };
+    }) : [
+      {
+        op: `3. Leg 1 SellBase (${sellDexName})`,
+        contract: sellRouter.routerAddress ?? ZERO_ADDR,
+        gas: 112800,
+        okDetail: `Swapped ${lenderReport.assetSymbol} -> quote via ${sellRouter.matchedDex ?? sellDexName} (${buyCalldata.length > 2 ? `${(buyCalldata.length - 2) / 2}B router calldata` : "no router calldata generated; no packed route encoded"}).`
+      },
+      {
+        op: `4. Leg 2 BuyBase (${buyDexName})`,
+        contract: buyRouter.routerAddress ?? ZERO_ADDR,
+        gas: 108500,
+        okDetail: `Swapped quote -> ${lenderReport.assetSymbol} via ${buyRouter.matchedDex ?? buyDexName} (${sellCalldata.length > 2 ? `${(sellCalldata.length - 2) / 2}B router calldata` : "no router calldata generated; no packed route encoded"}).`
+      }
+    ];
+    const repayStepNum = 3 + traceSwapSteps.length;
+    const profitStepNum = repayStepNum + 1;
     let ethCallResult = "no_deployed_executor";
     let onChainRevertHex = null;
     if (executorHasCode && calldataEncoded && faultInjection === "none") {
@@ -98394,9 +101381,9 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
         ethCallResult = "passed";
       } catch (err) {
         ethCallResult = "reverted";
+        const revertData = extractRevertDataFromError(err);
         const msg = err instanceof Error ? err.message : "";
-        const hexMatch = msg.match(/0x[a-fA-F0-9]{8,}/);
-        onChainRevertHex = hexMatch ? hexMatch[0] : encodeErrorString(msg || "Execution reverted");
+        onChainRevertHex = revertData ?? (extractRevertDataFromError(msg) ?? encodeErrorString(msg || "Execution reverted"));
       }
     }
     const lenderFeeBps = lenderItem?.feeBps ?? (lender === "balancer_v2" ? 0 : 5);
@@ -98409,8 +101396,6 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const priceImpactFrac = borrowUsd / (2 * buyLiquidityUsd) + borrowUsd / (2 * sellLiquidityUsd);
     const priceImpactBps = priceImpactFrac * 1e4;
     const slippageUsd = borrowUsd * priceImpactFrac;
-    const telemetry = await getAllChainTelemetry(false);
-    const chainTele = telemetry.find((t2) => t2.chainId === body.chainId);
     const gasUsd = chainTele?.estFlashSwapGasUsd ?? 0.5;
     const netProfitUsd = Number((grossSpreadUsd - dexFeesUsd - flashFeeUsd - slippageUsd - gasUsd).toFixed(2));
     const balanceDeltaTokens = Number((netProfitUsd / Math.max(lenderReport.assetPriceUsd, 0.01)).toFixed(6));
@@ -98429,10 +101414,10 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
         lenderItem?.contractAddress || cfg.aavePoolAddress
       ]);
     } else if (faultInjection === "slippage_exceeded") {
-      failedAtStep = 4;
+      failedAtStep = directFlashSwap ? 3 : 4;
       rawRevertHex = encodeErrorString("Too little received (Uniswap V3 ST)");
     } else if (faultInjection === "insufficient_profit") {
-      failedAtStep = 6;
+      failedAtStep = profitStepNum;
       const ratio = 1 + Math.max(-0.05, netProfitUsd / borrowUsd);
       const finalRaw = scaleBigIntByRatio(amountWei, ratio) || 1n;
       const requiredRaw = amountWei + amountWei * BigInt(Math.round(lenderFeeBps)) / 10000n + minProfitWei;
@@ -98452,10 +101437,10 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
         !buyRouter.verified ? buyRouter.reason : sellRouter.reason
       );
     } else if (priceImpactBps > slippageBps) {
-      failedAtStep = 4;
+      failedAtStep = directFlashSwap ? 3 : 4;
       rawRevertHex = encodeErrorString("Too little received (Uniswap V3 ST)");
     } else if (netProfitUsd < minProfitUsd) {
-      failedAtStep = 6;
+      failedAtStep = profitStepNum;
       const ratio = 1 + Math.max(-0.05, netProfitUsd / borrowUsd);
       const finalRaw = scaleBigIntByRatio(amountWei, ratio) || 1n;
       const requiredRaw = amountWei + amountWei * BigInt(Math.round(lenderFeeBps)) / 10000n + minProfitWei;
@@ -98466,12 +101451,17 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     } else if (onChainRevertHex) {
       failedAtStep = 2;
     }
-    const revertInfo = rawRevertHex ? decodeEvmRevertData(rawRevertHex) : null;
+    const decodedRevertInfo = rawRevertHex ? decodeEvmRevertData(rawRevertHex) : null;
+    const revertInfo = rawRevertHex === "0x" && decodedRevertInfo ? {
+      ...decodedRevertInfo,
+      name: "MissingCallbackOrFallbackRevert",
+      reason: "Missing callback / fallback revert"
+    } : decodedRevertInfo;
     const validationSummary = buildValidationStageSummary({
       quoteDataSource: "live_dex",
       quoteValid: sellPriceUsd > buyPriceUsd,
       tokensValid: true,
-      lenderValid: lenderVerified,
+      lenderValid: lenderVerified || directFlashSwap,
       routersValid,
       economicProfitable: netProfitUsd >= minProfitUsd && netProfitUsd > 0,
       slippageWithinCap: priceImpactBps <= slippageBps,
@@ -98485,37 +101475,26 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
     const success = !revertInfo && validationSummary.verifiedContractAndDeployment;
     const baseSteps = [
       {
-        op: "1. FlashBorrow",
-        contract: lenderItem?.contractAddress || cfg.balancerVaultAddress,
-        gas: 64200,
-        okDetail: `Borrowed $${borrowUsd.toLocaleString()} (${borrowTokens.toFixed(4)} ${lenderReport.assetSymbol}, ${assetDecimals} dec) at ${lenderFeeBps} bps fee.`
+        op: directFlashSwap ? `1. ${firstHop?.dexType === 0 ? "Uniswap V2" : "Uniswap V3"} Flash Swap` : "1. FlashBorrow",
+        contract: directFlashSwap ? firstHop?.pool ?? ZERO_ADDR : lenderItem?.contractAddress || cfg.balancerVaultAddress,
+        gas: directFlashSwap ? 92e3 : 64200,
+        okDetail: directFlashSwap ? `Borrowed directly from pool ${firstHop?.pool} through packed route hop 1; callback executes the remaining ${directPoolHops.length - 1} hop(s) and repays hop 1. Packed route: ${directPoolHops.length} hops, ${packedRouteByteLength} bytes, builder tip ${builderTipBps} bps.` : `Borrowed $${borrowUsd.toLocaleString()} (${borrowTokens.toFixed(4)} ${lenderReport.assetSymbol}, ${assetDecimals} dec) from ${lender.toUpperCase()} at ${lenderFeeBps} bps fee.`
       },
       {
         op: "2. CallbackAuth",
         contract: executorAddress,
         gas: 18400,
-        okDetail: `Verified msg.sender == ${lender.toUpperCase()} lender contract & nonReentrant lock.`
+        okDetail: directFlashSwap ? `Verified callback sender is first-hop pool ${firstHop?.pool} and the transient execution hash matches the packed route.` : `Verified msg.sender == ${lender.toUpperCase()} lender contract & nonReentrant lock.`
       },
+      ...traceSwapSteps,
       {
-        op: `3. Leg 1 SellBase (${sellDexName})`,
-        contract: sellRouter.routerAddress ?? ZERO_ADDR,
-        gas: 112800,
-        okDetail: `Swapped ${lenderReport.assetSymbol} -> quote via ${sellRouter.matchedDex ?? sellDexName} (out ${quoteData.expectedQuoteOut}, min ${quoteData.minQuoteOut}; ${buyCalldata.length > 2 ? `${(buyCalldata.length - 2) / 2}B calldata` : "unencoded"}).`
-      },
-      {
-        op: `4. Leg 2 BuyBase (${buyDexName})`,
-        contract: buyRouter.routerAddress ?? ZERO_ADDR,
-        gas: 108500,
-        okDetail: `Swapped quote -> ${lenderReport.assetSymbol} via ${buyRouter.matchedDex ?? buyDexName} (out ${quoteData.expectedBaseBack}, min ${quoteData.minBaseBack}; ${sellCalldata.length > 2 ? `${(sellCalldata.length - 2) / 2}B calldata` : "unencoded"}).`
-      },
-      {
-        op: "5. RepayLender",
-        contract: lenderItem?.contractAddress || cfg.balancerVaultAddress,
+        op: `${repayStepNum}. Repay${directFlashSwap ? "FirstHopPool" : "Lender"}`,
+        contract: directFlashSwap ? firstHop?.pool ?? ZERO_ADDR : lenderItem?.contractAddress || cfg.balancerVaultAddress,
         gas: 28100,
-        okDetail: `Repaid principal + $${flashFeeUsd.toFixed(2)} flash-loan fee.`
+        okDetail: directFlashSwap ? `Repaid first-hop pool ${firstHop?.pool} using the calculated flash-swap amount.` : `Repaid principal + $${flashFeeUsd.toFixed(2)} flash-loan fee.`
       },
       {
-        op: "6. MinProfitInvariant",
+        op: `${profitStepNum}. MinProfitInvariant`,
         contract: executorAddress,
         gas: 13400,
         okDetail: `Post-repay net profit +$${netProfitUsd.toFixed(2)} >= $${minProfitUsd.toFixed(2)} threshold.`
@@ -98564,6 +101543,7 @@ app.post("/api/fork-simulate", requireFirebaseAuth, async (req, res) => {
       pinnedBlock: lenderReport.blockNumber,
       rpcEndpoint: lenderReport.rpcEndpoint,
       rpcLatencyMs: Math.max(8, Math.round(performance.now() - startT)),
+      executorAddress,
       executorHasCode,
       isSimulatedExecutor: executorAddressValid && !executorHasCode,
       ethCallResult,
@@ -99141,8 +102121,156 @@ app.delete("/api/executions/:id", requireFirebaseAuth, (req, res) => {
   saveUserExecutionRecordsMap(executionRecordsByUser);
   res.json({ deleted: true, id: id2 });
 });
+var COLLECTOR_CHAINS = ["base", "arbitrum"];
+var trackedPoolsByChain = /* @__PURE__ */ new Map();
+async function jsonRpcResultWithFallback(rpcUrls, method, params = []) {
+  let lastErr = new Error(`No RPC endpoints configured for ${method}`);
+  for (const url of rpcUrls) {
+    try {
+      return await jsonRpcCallResult(url, method, params);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(`RPC ${method} failed on all endpoints`);
+}
+async function refreshTrackedPools() {
+  const groups = await collectDexLegs(1e5);
+  const next = /* @__PURE__ */ new Map();
+  for (const g of groups.values()) {
+    if (g.base === "WETH" && COLLECTOR_CHAINS.includes(g.chainId)) {
+      const best = [...g.dex.values()].filter((l) => !/v4/i.test(l.dex) && /uniswap|aerodrome|camelot/i.test(l.dex) && USD_QUOTES2.has(l.quoteSymbol)).sort((a, b2) => b2.liquidityUsd - a.liquidityUsd)[0];
+      if (best) wethLegByChain.set(g.chainId, best);
+    }
+    for (const leg of g.dex.values()) {
+      if (/v4/i.test(leg.dex) || !/uniswap|aerodrome|camelot/i.test(leg.dex)) continue;
+      if (!/^0x[0-9a-fA-F]{40}$/.test(leg.pairAddress)) continue;
+      const set = next.get(g.chainId) ?? /* @__PURE__ */ new Set();
+      set.add(leg.pairAddress.toLowerCase());
+      next.set(g.chainId, set);
+    }
+  }
+  for (const opp of cachedOpportunities?.data ?? []) {
+    if (!COLLECTOR_CHAINS.includes(opp.chainId)) continue;
+    const set = next.get(opp.chainId) ?? /* @__PURE__ */ new Set();
+    for (const [dex, pool] of [[opp.buyDex, opp.buyPairAddress], [opp.sellDex, opp.sellPairAddress]]) {
+      if (!/v4/i.test(dex) && /uniswap|aerodrome|camelot/i.test(dex) && /^0x[0-9a-fA-F]{40}$/.test(pool)) {
+        set.add(pool.toLowerCase());
+      }
+    }
+    next.set(opp.chainId, set);
+  }
+  for (const chainId of COLLECTOR_CHAINS) {
+    trackedPoolsByChain.set(chainId, [...next.get(chainId) ?? []]);
+  }
+}
+var swapCollectors = /* @__PURE__ */ new Map();
+var COLLECTOR_POOL_REFRESH_MS = 6e4;
+function startSwapCollectors() {
+  if (process.env.SWAP_COLLECTOR_ENABLED !== "true") return;
+  const pollMs = Math.max(1e3, Number(process.env.SWAP_COLLECTOR_POLL_MS) || 2e3);
+  const maxSpan = Math.min(200, Math.max(1, Number(process.env.SWAP_COLLECTOR_MAX_SPAN) || 50));
+  requoteState.strategy = new ReserveRequoteStrategy({
+    getOpportunities: () => cachedOpportunities?.data ?? [],
+    getChainHead: (chain) => swapCollectors.get(chain)?.getStatus().latestBlock ?? null,
+    readLegPrice: readRouteLegPrice,
+    evaluate: evaluateOpportunityEconomics,
+    onVerified: (updated) => {
+      verifiedOverlay.set(updated);
+      broadcastScannerEvent({ type: "opportunity_update", opportunity: updated, timestamp: Date.now() });
+    },
+    onError: (err) => console.warn("[requote]", err instanceof Error ? err.message : err),
+    maxStaleBlocks: Math.max(1, Number(process.env.SWAP_REQUOTE_MAX_STALE_BLOCKS) || 40),
+    minIntervalMs: Math.max(50, Number(process.env.SWAP_REQUOTE_MIN_INTERVAL_MS) || 200)
+  });
+  for (const chainId of COLLECTOR_CHAINS) {
+    const collector = new BlockSwapCollector({
+      chainId,
+      rpc: (method, params) => jsonRpcResultWithFallback(CHAIN_CONFIGS[chainId].rpcUrls, method, params),
+      getTrackedPools: () => trackedPoolsByChain.get(chainId) ?? [],
+      onSwap: (swap) => requoteState.strategy?.handleSwap(swap),
+      onError: (err) => console.warn(`[collector:${chainId}]`, err instanceof Error ? err.message : err),
+      pollIntervalMs: pollMs,
+      maxSpan
+    });
+    swapCollectors.set(chainId, collector);
+    collector.start();
+  }
+  const refresh = () => void refreshTrackedPools().catch(
+    (err) => console.warn("[collector] pool refresh failed:", err instanceof Error ? err.message : err)
+  );
+  refresh();
+  setInterval(refresh, COLLECTOR_POOL_REFRESH_MS).unref();
+  setInterval(() => {
+    void sweepCachedRoutesOnChain({
+      opportunities: cachedOpportunities?.data ?? [],
+      getChainHead: (chain) => swapCollectors.get(chain)?.getStatus().latestBlock ?? null,
+      readLegPrice: readRouteLegPrice,
+      evaluate: evaluateOpportunityEconomics,
+      onVerified: (updated) => {
+        verifiedOverlay.set(updated);
+        broadcastScannerEvent({ type: "opportunity_update", opportunity: updated, timestamp: Date.now() });
+      },
+      maxRoutes: Math.max(2, Number(process.env.SWAP_PERIODIC_SWEEP_MAX) || 8)
+    });
+  }, Math.max(5e3, Number(process.env.SWAP_PERIODIC_SWEEP_MS) || 15e3)).unref();
+}
+var verifiedOverlay = new VerifiedOverlay({
+  ttlMs: Math.max(1e3, Number(process.env.SWAP_OVERLAY_TTL_MS) || 5e3)
+});
+var requoteState = { strategy: null };
+var scannerStreamClients = /* @__PURE__ */ new Set();
+var wethLegByChain = /* @__PURE__ */ new Map();
+function broadcastScannerEvent(payload) {
+  for (const send of scannerStreamClients) send(payload);
+}
+async function readWethUsd(chainId) {
+  const leg = wethLegByChain.get(chainId);
+  return leg ? readOnChainUsdPrice(chainId, leg, null, 2e3) : null;
+}
+async function readRouteLegPrice(chainId, opp, side) {
+  const key = chainId;
+  const buy = side === "buy";
+  const leg = {
+    dex: buy ? opp.buyDex : opp.sellDex,
+    priceUsd: buy ? opp.buyPriceUsd : opp.sellPriceUsd,
+    liquidityUsd: buy ? opp.buyLiquidityUsd : opp.sellLiquidityUsd,
+    pairAddress: buy ? opp.buyPairAddress : opp.sellPairAddress,
+    baseAddress: opp.baseAddress,
+    quoteAddress: opp.quoteAddress,
+    quoteSymbol: opp.quoteSymbol.toUpperCase()
+  };
+  const wethUsd = leg.quoteSymbol === "WETH" ? await readWethUsd(key) : null;
+  const direct = await readOnChainUsdPrice(key, leg, wethUsd, 0);
+  if (direct !== null) return direct;
+  const router = resolveVerifiedDexRouter(key, leg.dex);
+  if (!router.verified || !router.kind) return null;
+  const rpcUrls = CHAIN_CONFIGS[key].rpcUrls;
+  const ethCall = (to, data4) => jsonRpcWithFallback(rpcUrls, "eth_call", [{ to, data: data4 }, "latest"]);
+  return quoteComplexLegSpotUsd({
+    chainId: key,
+    opp,
+    side,
+    router,
+    baseDecimals: opp.baseDecimals ?? 18,
+    quoteDecimals: opp.quoteDecimals ?? (leg.quoteSymbol === "WETH" ? 18 : 6),
+    wethUsd,
+    ethCall,
+    quoteLeg: quoteDexLegOnChain
+  });
+}
 async function startServer() {
   const httpServer = import_http2.default.createServer(app);
+  mevShareStream.start();
+  startSwapCollectors();
+  if ((process.env.OPERATOR_PRIVATE_KEY || "").trim()) {
+    const child = (0, import_child_process.execFile)("npx", ["tsx", "scripts/operatorRunner.ts"], {
+      cwd: serverDir,
+      env: { ...process.env, VEKTOR_APP_URL: `http://127.0.0.1:${PORT}` }
+    });
+    child.stdout?.on("data", (d) => process.stdout.write(String(d)));
+    child.stderr?.on("data", (d) => process.stderr.write(String(d)));
+  }
   if (process.env.NODE_ENV === "production") {
     const distPath = import_path.default.resolve(serverDir, "dist");
     app.use(import_express.default.static(distPath));
@@ -99175,6 +102303,18 @@ if (!process.env.VERCEL) {
   startServer();
 }
 var server_default = app;
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  broadcastScannerEvent,
+  collectDexLegs,
+  jsonRpcResultWithFallback,
+  readOnChainUsdPrice,
+  readRouteLegPrice,
+  refreshTrackedPools,
+  requoteState,
+  scannerStreamClients,
+  verifiedOverlay
+});
 /*! Bundled license information:
 
 depd/index.js:
