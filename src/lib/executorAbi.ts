@@ -366,3 +366,22 @@ export function encodeSetOperator(operatorAddress: string, allowed: boolean): st
     allowed,
   ]);
 }
+
+export function enforceAutoSweepOnCalldata(calldata: string): string {
+  const parsed = flashExecutorInterface.parseTransaction({ data: calldata });
+  if (!parsed || parsed.name !== 'executeFlashArbitrage') {
+    throw new Error('Only executeFlashArbitrage calldata can enforce FLAG_AUTO_SWEEP.');
+  }
+  const route = decodePackedRoute(String(parsed.args[3]));
+  const updatedRoute = encodePackedRoute({
+    flags: route.flags | FLAG_AUTO_SWEEP,
+    deadline: route.deadline,
+    maxBaseFee: route.maxBaseFee,
+    minProfit: route.minProfit,
+    builderTipBps: route.builderTipBps,
+    hops: route.hops,
+  });
+  return flashExecutorInterface.encodeFunctionData('executeFlashArbitrage', [
+    parsed.args[0], parsed.args[1], parsed.args[2], updatedRoute,
+  ]);
+}

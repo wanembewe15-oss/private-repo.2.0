@@ -1,0 +1,62 @@
+import dotenv from 'dotenv';
+import { ethers } from 'ethers';
+import { evaluateAutoExecutionGuard, type AutoExecutionRules } from '../src/lib/autoExecutionGuard.ts';
+import { enforceAutoSweepOnCalldata } from '../src/lib/executorAbi.ts';
+import type { ArbitrageOpportunity, ChainKey } from '../src/types/arbitrage.ts';
+
+dotenv.config();
+
+const APP_URL = (process.env.VEKTOR_APP_URL || 'https://onrender.com').replace(/\/$/, '');
+const OP_KEY = (process.env.OPERATOR_PRIVATE_KEY || '').trim();
+const OWNER_ADDR = (process.env.OWNER_ADDRESS || '0x34bcBB17BA0A2F7F4723b7a3eFBE801068a0b091').trim();
+const EXECUTORS: Record<'base' | 'arbitrum', string> = {
+  base: process.env.EXECUTOR_ADDRESS_BASE || '0x99Cd221088E91E6144A7A66a62AC6Da168303931',
+  arbitrum: process.env.EXECUTOR_ADDRESS_ARBITRUM || '0xd812286701322445a67a278321d2b22C2007EaD8',
+};
+const RPCS: Record<'base' | 'arbitrum', string> = {
+  base: process.env.RPC_URL_BASE || 'https://base.org',
+  arbitrum: process.env.RPC_URL_ARBITRUM || 'https://arbitrum.io',
+};
+
+let consecutiveReverts = 0;
+let todayLossUsd = 0;
+
+async function tick(): Promise<void> {
+  if (!OP_KEY) { console.error('[operator] Set OPERATOR_PRIVATE_KEY in environment to run.'); return; }
+  const opWallet = new ethers.Wallet(OP_KEY.startsWith('0x') ? OP_KEY : `0x${OP_KEY}`);
+  const [gRes, oRes] = await Promise.all([fetch(`${APP_URL}/api/operator/guard`), fetch(`${APP_URL}/api/opportunities`)]);
+  const guard = (await gRes.json()) as { rules: AutoExecutionRules };
+  const { opportunities = [] } = (await oRes.json()) as { opportunities: ArbitrageOpportunity[] };
+
+  for (const opp of opportunities) {
+    if (opp.chainId !== 'base' && opp.chainId !== 'arbitrum') continue;
+    const provider = new ethers.JsonRpcProvider(RPCS[opp.chainId]);
+    const feeData = await provider.getFeeData();
+    const gasGwei = Number(ethers.formatUnits(feeData.gasPrice ?? 0n, 'gwei'));
+    const check = evaluateAutoExecutionGuard({
+      rules: guard.rules, chainId: opp.chainId as ChainKey, pair: opp.pair,
+      netProfitUsd: opp.netProfitUsd, gasGwei, consecutiveReverts, todayLiveLossUsd: todayLossUsd,
+      operatorAddress: opWallet.address, ownerAddress: OWNER_ADDR,
+    });
+    if (!check.allowed) { console.log(`[skip] ${opp.chainId} ${opp.pair}: ${check.reason}`); continue; }
+    const rawCalldata = (opp as unknown as { calldata?: string }).calldata;
+    if (!rawCalldata || rawCalldata === '0x') continue;
+    const calldata = enforceAutoSweepOnCalldata(rawCalldata);
+    const executor = EXECUTORS[opp.chainId];
+    try {
+      await provider.call({ from: opWallet.address, to: executor, data: calldata });
+      const tx = await opWallet.connect(provider).sendTransaction({ to: executor, data: calldata });
+      console.log(`[exec] Broadcast ${opp.chainId} ${opp.pair} tx=${tx.hash}`);
+      const receipt = await tx.wait();
+      if (receipt?.status === 1) { consecutiveReverts = 0; console.log(`[confirmed] +$${opp.netProfitUsd.toFixed(2)} swept to ${OWNER_ADDR}`); }
+      else { consecutiveReverts += 1; todayLossUsd += opp.estGasUsd; }
+    } catch (err) {
+      consecutiveReverts += 1;
+      console.warn(`[revert-guard] ${opp.chainId} ${opp.pair} blocked before send:`, err instanceof Error ? err.message : err);
+    }
+  }
+}
+
+console.log(`[operator] Starting 24/7 loop against ${APP_URL} (poll every 8s)...`);
+setInterval(() => { void tick().catch((e) => console.error('[operator-err]', e)); }, 8_000);
+void tick();
