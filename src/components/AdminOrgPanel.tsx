@@ -52,6 +52,18 @@ export function AdminOrgPanel() {
 
   useEffect(() => { void refreshAll(); }, [refreshAll]);
 
+  const [meetTopic, setMeetTopic] = useState('');
+  const [meetRoles, setMeetRoles] = useState<string[]>(['trading_strategy', 'risk']);
+  const [meetRounds, setMeetRounds] = useState<1 | 2>(1);
+  const hostMeeting = async () => {
+    setBusy(true); setError(null);
+    try {
+      await readApiJson(await authFetch('/api/admin/ai/meeting', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: meetTopic, roles: meetRoles, rounds: meetRounds }) }), '/api/admin/ai/meeting');
+      setMeetTopic('');
+      await refreshAll();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Meeting failed.'); }
+    finally { setBusy(false); }
+  };
   const askAdvisor = async () => {
     if (!prompt.trim()) return;
     setBusy(true); setError(null);
@@ -152,6 +164,26 @@ export function AdminOrgPanel() {
         <textarea rows={3} placeholder="Ask any of the 12 departments for a read-only review, risk assessment, or error diagnosis..." value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs text-slate-100" />
         {error && <div className="rounded border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">{error}</div>}
         <button type="button" disabled={busy || !prompt.trim()} onClick={() => void askAdvisor()} className="rounded-lg bg-amber-400 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50 cursor-pointer">{busy ? 'Consulting…' : 'Consult Department Advisor'}</button>
+      </div>
+
+      <div className="rounded-xl border border-slate-800 bg-[#0D131F] p-4 space-y-3">
+        <div className="text-xs font-semibold text-slate-200">Host Meeting (pick 2-5 departments; the Chief Coordinator chairs)</div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+          {DEPARTMENTS.filter(([id]) => id !== 'chief_coordinator').map(([id, title]) => (
+            <label key={id} className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+              <input type="checkbox" checked={meetRoles.includes(id)} onChange={(e) => setMeetRoles((cur) => e.target.checked ? [...cur, id].slice(0, 5) : cur.filter((x) => x !== id))} />
+              {title}
+            </label>
+          ))}
+        </div>
+        <textarea rows={2} placeholder="Meeting topic, e.g. Is it safe to enable 24/7 auto-execution on Base?" value={meetTopic} onChange={(e) => setMeetTopic(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100" />
+        <div className="flex flex-wrap items-center gap-3">
+          <select value={meetRounds} onChange={(e) => setMeetRounds(Number(e.target.value) === 2 ? 2 : 1)} className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100">
+            <option value={1}>1 round (views)</option>
+            <option value={2}>2 rounds (views + responses)</option>
+          </select>
+          <button type="button" disabled={busy || !meetTopic.trim() || meetRoles.length < 2} onClick={() => void hostMeeting()} className="rounded-lg bg-sky-400 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300 cursor-pointer disabled:opacity-50">{busy ? 'Meeting in progress…' : 'Host Meeting'}</button>
+        </div>
       </div>
 
       <div className="space-y-2">
