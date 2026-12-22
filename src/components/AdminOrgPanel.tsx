@@ -11,6 +11,17 @@ interface AiAuditEntry { id: string; at: number; role: AiDepartmentRole; model: 
 interface AiStatus { anthropicConfigured: boolean; openaiConfigured: boolean; deepseekConfigured: boolean; freeTierConfigured?: boolean; dailySpendUsd: number; dailyCapUsd: number; logs: AiAuditEntry[]; }
 interface AuditLatest { report: PlatformAuditReport | null; githubDispatchConfigured: boolean; weeklySchedule: string; }
 
+function toggleSpeak(text: string) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  const synth = window.speechSynthesis;
+  if (synth.speaking) { synth.cancel(); return; }
+  const clean = text.replace(/=== TRANSCRIPT ===[\s\S]*$/, '').replace(/[*#`|]/g, ' ').replace(/^\s*-\s+/gm, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  const u = new SpeechSynthesisUtterance(clean.slice(0, 4000));
+  u.rate = 1;
+  synth.speak(u);
+}
+
 const DEPARTMENTS: Array<[AiDepartmentRole, string, string]> = [
   ['chief_coordinator', '1. Chief Coordinator', 'Claude Opus'],
   ['engineering', '2. Engineering', 'ChatGPT'],
@@ -194,6 +205,7 @@ export function AdminOrgPanel() {
               {item.approvedBy ? <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">Approved by {item.approvedBy} ✓</span> : <button type="button" onClick={() => void approveEntry(item.id)} className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:border-emerald-400 cursor-pointer">Log Owner Approval</button>}
             </div>
             <p className="text-[11px] text-slate-400">Q: {item.promptPreview}</p>
+            <button type="button" onClick={() => toggleSpeak(item.reply)} className="mb-1 rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:border-sky-400 cursor-pointer">🔊 Read aloud / stop</button>
             <pre className="whitespace-pre-wrap rounded bg-slate-950 p-2 text-[11px] text-slate-200 font-sans">{item.reply}</pre>
           </div>
         ))}
