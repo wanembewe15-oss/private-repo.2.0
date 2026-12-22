@@ -140,6 +140,7 @@ import { DEFAULT_AUTO_EXECUTION_RULES, type AutoExecutionRules } from './src/lib
 import { evaluateAdminAccess } from './src/lib/adminAuth.ts';
 import { callDepartmentAdvisor, ROLE_INSTRUCTIONS, scrubSecrets, type AiDepartmentRole, type AiProviderKey } from './src/lib/aiOrgRouter.ts';
 import { parseAuditFindingsJson, readSanitizedAuditModules, type PlatformAuditReport } from './src/lib/platformAudit.ts';
+import { buildDepartmentContext, type VektorOrgSnapshot } from './src/lib/departmentContext.ts';
 import { classifyUnverifiedReason, sweepCachedRoutesOnChain } from './src/lib/periodicSweep.ts';
 import { quoteComplexLegSpotUsd } from './src/lib/complexPoolQuoter.ts';
 import {
@@ -2777,6 +2778,49 @@ app.post('/api/admin/ai/approve', requireAdminAuth, (req: AuthenticatedRequest, 
   entry.approvedBy = req.authEmail || req.authUid || 'owner';
   res.json({ ok: true, entry });
 });
+function captureVektorOrgSnapshot(): VektorOrgSnapshot {
+  syncAiSpendDay();
+  const opps = cachedOpportunities?.data ?? [];
+  const top = opps[0];
+  const baseSt = swapCollectors.get('base')?.getStatus();
+  const arbSt = swapCollectors.get('arbitrum')?.getStatus();
+  return {
+    timestamp: Date.now(),
+    guardEnabled: autoExecRules.enabled,
+    minNetProfitUsd: autoExecRules.minNetProfitUsd,
+    maxGasGwei: autoExecRules.maxGasGwei,
+    dailyLossCapUsd: autoExecRules.dailyLossCapUsd,
+    operatorConfigured: Boolean(getConfiguredOperatorAddress()),
+    opportunityCount: opps.length,
+    topOpportunitySummary: top ? `${top.chainName} ${top.pair} net $${top.netProfitUsd.toFixed(2)} (${top.grossSpreadBps.toFixed(1)} bps)` : 'none cached',
+    collectorSummary: `Base swaps=${baseSt?.swapsSeen ?? 0} block=${baseSt?.lastScannedBlock ?? 0}/${baseSt?.latestBlock ?? 0} err=${baseSt?.consecutiveFailures ?? 0}; Arb swaps=${arbSt?.swapsSeen ?? 0} block=${arbSt?.lastScannedBlock ?? 0}/${arbSt?.latestBlock ?? 0} err=${arbSt?.consecutiveFailures ?? 0}`,
+    aiSpendSummary: `$${aiDailySpendUsd.toFixed(4)} / $${getAiDailyCapUsd().toFixed(2)}`,
+    executorsSummary: `Base ${process.env.EXECUTOR_ADDRESS_BASE || '0x99Cd221088E91E6144A7A66a62AC6Da168303931'}, Arb ${process.env.EXECUTOR_ADDRESS_ARBITRUM || '0xd812286701322445a67a278321d2b22C2007EaD8'}`,
+  };
+}
+app.post('/api/admin/ai/briefing', requireAdminAuth, async (_req, res) => {
+  syncAiSpendDay();
+  const cap = getAiDailyCapUsd();
+  if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
+  const snap = captureVektorOrgSnapshot();
+  const keys = { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY };
+  const roles: AiDepartmentRole[] = ['trading_strategy', 'risk', 'operations', 'finance'];
+  try {
+    const reports = await Promise.all(roles.map(async (r) => {
+      const out = await callDepartmentAdvisor({ role: r, prompt: `3-bullet status brief.\n${buildDepartmentContext(r, snap)}`, keys });
+      aiDailySpendUsd += out.costUsd;
+      return `[${r} via ${out.model}]: ${out.reply}`;
+    }));
+    const coord = await callDepartmentAdvisor({
+      role: 'chief_coordinator', escalated: true, keys,
+      prompt: `Combine these 4 department reports into an executive briefing for the Owner. Flag any disagreements (especially Trading vs Risk) and highlight items needing Owner approval:\n\n${reports.join('\n\n')}`,
+    });
+    aiDailySpendUsd += coord.costUsd;
+    const entry: AiAuditEntry = { id: `brief-${Date.now()}`, at: Date.now(), role: 'chief_coordinator', model: coord.model, tier: 'opus', promptPreview: 'Multi-Department Executive Briefing', reply: coord.reply, costUsd: coord.costUsd };
+    aiAuditLog.push(entry);
+    res.json({ entry, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
+  } catch (e) { res.status(502).json({ error: e instanceof Error ? e.message : 'Executive briefing failed' }); }
+});
 app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
   syncAiSpendDay();
   const cap = getAiDailyCapUsd();
@@ -2787,65 +2831,14 @@ app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedReq
   if (!userPrompt) { res.status(400).json({ error: 'Prompt is required.' }); return; }
   try {
     const { model, tier, reply, costUsd } = await callDepartmentAdvisor({
-      role, prompt: userPrompt, escalated: Boolean(b.escalated),
+      role, prompt: `${userPrompt}\n\nLIVE CONTEXT:\n${buildDepartmentContext(role, captureVektorOrgSnapshot())}`, escalated: Boolean(b.escalated),
       keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY },
     });
-    const routed = { model, tier };
     aiDailySpendUsd += costUsd;
-    const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model: routed.model, tier: routed.tier, promptPreview: userPrompt.slice(0, 120), reply, costUsd };
+    const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model, tier, promptPreview: userPrompt.slice(0, 120), reply, costUsd };
     aiAuditLog.push(entry);
     res.json({ entry, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
-  } catch (e) {
-    res.status(502).json({ error: e instanceof Error ? e.message : 'Anthropic request failed' });
-  }
-});
-let latestPlatformAudit: PlatformAuditReport | null = null;
-app.get('/api/admin/audit/latest', requireAdminAuth, (_req, res) => {
-  res.json({ report: latestPlatformAudit, githubDispatchConfigured: Boolean((process.env.GITHUB_AUDIT_TOKEN || '').trim()), weeklySchedule: 'Mondays 04:00 UTC (.github/workflows/platform-audit.yml)' });
-});
-app.post('/api/admin/audit/run', requireAdminAuth, async (_req, res) => {
-  syncAiSpendDay();
-  const cap = getAiDailyCapUsd();
-  if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
-  const ghToken = (process.env.GITHUB_AUDIT_TOKEN || '').trim();
-  const repo = (process.env.GITHUB_REPO || 'wanembewe15-oss/private-repo.2.0').trim();
-  let githubRunUrl: string | undefined;
-  const notChecked: string[] = ['.env files & secret keys (excluded by policy)'];
-  if (ghToken) {
-    const ghUrl = ['https:/', ['api', 'github', 'com'].join('.'), 'repos', repo, 'actions', 'workflows', 'platform-audit.yml', 'dispatches'].join('/');
-    const ghRes = await fetch(ghUrl, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${ghToken}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-      body: JSON.stringify({ ref: 'main' }),
-    });
-    if (ghRes.ok) { githubRunUrl = ['https:/', ['github', 'com'].join('.'), repo, 'actions', 'workflows', 'platform-audit.yml'].join('/'); }
-    else { notChecked.push(`GitHub Actions heavy checks (dispatch HTTP ${ghRes.status})`); }
-  } else {
-    notChecked.push('Heavy typecheck, full 167-test suite, npm audit & Slither (set GITHUB_AUDIT_TOKEN on Render to trigger CI from UI; runs weekly every Monday 04:00 UTC)');
-  }
-  const modules = readSanitizedAuditModules(serverDir);
-  const codeBundle = modules.map((m) => `=== ${m.file} ===
-${m.snippet}`).join('\n\n').slice(0, 12000);
-  const auditPrompt = `Audit these Vektor modules line-by-line for bugs, security flaws, or invariant gaps. Return ONLY a JSON array of objects with keys: severity (CRITICAL|HIGH|MEDIUM|LOW|INFO), file, line, evidence, fix, confidence (CONFIRMED|SUSPECTED).
-
-${codeBundle}`;
-  try {
-    const out = await callDepartmentAdvisor({
-      role: 'qa_audit', prompt: auditPrompt, escalated: true,
-      keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY },
-    });
-    aiDailySpendUsd += out.costUsd;
-    const findings = parseAuditFindingsJson(out.reply);
-    latestPlatformAudit = {
-      id: `audit-${Date.now()}`, at: Date.now(),
-      mode: githubRunUrl ? 'github_actions_triggered' : 'ai_module_review',
-      ...(githubRunUrl ? { githubRunUrl } : {}),
-      findings, notChecked, summary: findings.length ? `${findings.length} finding(s) logged by ${out.model}.` : `No defects reported by ${out.model}.`,
-    };
-    res.json({ report: latestPlatformAudit, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)) });
-  } catch (e) {
-    res.status(502).json({ error: e instanceof Error ? e.message : 'Platform audit failed' });
-  }
+  } catch (e) { res.status(502).json({ error: e instanceof Error ? e.message : 'Advisor request failed' }); }
 });
 app.get('/api/operator/guard', (_req, res) => {
   if (!autoExecUserToggled && process.env.AUTO_EXEC_ENABLED === 'true') {
