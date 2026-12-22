@@ -2902,17 +2902,26 @@ app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedReq
   syncAiSpendDay();
   const cap = getAiDailyCapUsd();
   if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
-  const b = (req.body ?? {}) as { role?: AiDepartmentRole; prompt?: string; escalated?: boolean };
+  const b = (req.body ?? {}) as { role?: AiDepartmentRole; prompt?: string; escalated?: boolean; image?: { mime?: unknown; data?: unknown } };
   const role: AiDepartmentRole = b.role && b.role in ROLE_INSTRUCTIONS ? b.role : 'chief_coordinator';
   const userPrompt = scrubSecrets(String(b.prompt || '').trim()).slice(0, 4000);
   if (!userPrompt) { res.status(400).json({ error: 'Prompt is required.' }); return; }
+  let image: { mime: string; data: string } | undefined;
+  if (b.image) {
+    const mime = String(b.image.mime ?? '');
+    const data = String(b.image.data ?? '');
+    if (!/^image\/(png|jpeg|webp)$/.test(mime) || !/^[A-Za-z0-9+/=]+$/.test(data) || data.length > 600000) {
+      res.status(400).json({ error: 'Invalid picture. Use a PNG, JPEG or WebP under about 450 KB.' }); return;
+    }
+    image = { mime, data };
+  }
   try {
     const { model, tier, reply, costUsd } = await callDepartmentAdvisor({
-      role, prompt: `${userPrompt}\n\nLIVE CONTEXT:\n${buildDepartmentContext(role, captureVektorOrgSnapshot())}`, escalated: Boolean(b.escalated),
+      role, prompt: `${userPrompt}\n\nLIVE CONTEXT:\n${buildDepartmentContext(role, captureVektorOrgSnapshot())}`, escalated: Boolean(b.escalated), ...(image ? { image } : {}),
       keys: getAiKeys(),
     });
     aiDailySpendUsd += costUsd;
-    const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model, tier, promptPreview: userPrompt.slice(0, 120), reply, costUsd };
+    const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model, tier, promptPreview: `${image ? '[picture] ' : ''}${userPrompt.slice(0, 110)}`, reply, costUsd };
     aiAuditLog.push(entry);
     res.json({ entry, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
   } catch (e) { res.status(502).json({ error: e instanceof Error ? e.message : 'Advisor request failed' }); }

@@ -76,7 +76,7 @@ export function estimateProviderCostUsd(provider: AiProviderKey, tier: 'opus' | 
 }
 
 export async function callDepartmentAdvisor(params: {
-  role: AiDepartmentRole; prompt: string; escalated?: boolean;
+  role: AiDepartmentRole; prompt: string; escalated?: boolean; image?: { mime: string; data: string };
   keys: Partial<Record<AiProviderKey, string>>;
 }): Promise<{ model: string; tier: 'opus' | 'routine'; reply: string; costUsd: number }> {
   const configured = {
@@ -88,16 +88,27 @@ export async function callDepartmentAdvisor(params: {
   if (!apiKey) throw new Error('No AI provider key configured. Add free GEMINI_API_KEY or GROQ_API_KEY in Render Environment.');
   const STYLE = 'RESPONSE STYLE: Plain text only. No tables, no headings, no HTML tags, no emojis. Format: first line "Verdict: <one sentence>". Then at most 5 short bullets starting with "- ". Then one line "Next step: <one action>". Keep it under 150 words unless the user asks for detail. Use only facts from the provided context; if something is unknown, say so.';
   const system = `${ROLE_INSTRUCTIONS[params.role]} ${STYLE} STRICT RULES: Read-only advisor. No private keys, signing, trade execution, code edits, or deployments.`;
+  const img = params.image;
+  if (img) {
+    if (!/^image\/(png|jpeg|webp)$/.test(img.mime)) throw new Error('Unsupported image type. Use PNG, JPEG or WebP.');
+    if (img.data.length > 600000) throw new Error('Image is too large. Use a smaller screenshot.');
+    if (routed.provider === 'deepseek' || (routed.provider === 'groq' && routed.model.startsWith('openai/gpt-oss'))) {
+      throw new Error(`The selected advisor model (${routed.model}) cannot read images. Remove the picture or use a vision-capable model.`);
+    }
+  }
+  const openAiUserContent: string | Array<Record<string, unknown>> = img ? [{ type: 'text', text: params.prompt }, { type: 'image_url', image_url: { url: `data:${img.mime};base64,${img.data}` } }] : params.prompt;
+  const anthropicUserContent: string | Array<Record<string, unknown>> = img ? [{ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.data } }, { type: 'text', text: params.prompt }] : params.prompt;
+  const vertexParts: Array<Record<string, unknown>> = img ? [{ text: params.prompt }, { inlineData: { mimeType: img.mime, data: img.data } }] : [{ text: params.prompt }];
   if (routed.provider === 'anthropic') {
     const url = ['https:/', ['api', 'anthropic', 'com'].join('.'), 'v1', 'messages'].join('/');
-    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: routed.model, max_tokens: 900, system, messages: [{ role: 'user', content: params.prompt }] }) });
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: routed.model, max_tokens: 900, system, messages: [{ role: 'user', content: anthropicUserContent }] }) });
     const d = (await r.json()) as { content?: Array<{ text?: string }>; usage?: { input_tokens?: number; output_tokens?: number }; error?: { message?: string } };
     if (!r.ok) throw new Error(d.error?.message || `Anthropic HTTP ${r.status}`);
     return { model: routed.model, tier: routed.tier, reply: (d.content ?? []).map((c) => c.text || '').join('\n').trim() || '(empty)', costUsd: estimateProviderCostUsd('anthropic', routed.tier, d.usage?.input_tokens ?? 400, d.usage?.output_tokens ?? 300) };
   }
   if (routed.provider === 'gemini' && apiKey.startsWith('AQ.')) {
     const vUrl = `${['https:/', ['aiplatform', 'googleapis', 'com'].join('.'), 'v1', 'publishers', 'google', 'models', `${routed.model}:generateContent`].join('/')}?key=${encodeURIComponent(apiKey)}`;
-    const vr = await fetch(vUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: params.prompt }] }], generationConfig: { maxOutputTokens: 900 } }) });
+    const vr = await fetch(vUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: vertexParts }], generationConfig: { maxOutputTokens: 900 } }) });
     const vd = (await vr.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>; error?: { message?: string } };
     if (!vr.ok) throw new Error(vd.error?.message || `Vertex Gemini HTTP ${vr.status}`);
     const reply = (vd.candidates?.[0]?.content?.parts ?? []).map((pt) => pt.text || '').join('\n').trim() || '(empty)';
@@ -108,7 +119,7 @@ export async function callDepartmentAdvisor(params: {
     : routed.provider === 'deepseek' ? ['https:/', ['api', 'deepseek', 'com'].join('.'), 'chat', 'completions'].join('/')
     : routed.provider === 'groq' ? ['https:/', ['api', 'groq', 'com'].join('.'), 'openai', 'v1', 'chat', 'completions'].join('/')
     : ['https:/', ['generativelanguage', 'googleapis', 'com'].join('.'), 'v1beta', 'openai', 'chat', 'completions'].join('/');
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: routed.model, max_tokens: 900, messages: [{ role: 'system', content: system }, { role: 'user', content: params.prompt }] }) });
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: routed.model, max_tokens: 900, messages: [{ role: 'system', content: system }, { role: 'user', content: openAiUserContent }] }) });
   const d = (await r.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: { message?: string } };
   if (!r.ok) throw new Error(d.error?.message || `${routed.provider} HTTP ${r.status}`);
   return { model: routed.model, tier: routed.tier, reply: (d.choices?.[0]?.message?.content || '').trim() || '(empty)', costUsd: estimateProviderCostUsd(routed.provider, routed.tier, d.usage?.prompt_tokens ?? 400, d.usage?.completion_tokens ?? 300) };
