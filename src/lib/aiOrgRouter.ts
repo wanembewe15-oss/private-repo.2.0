@@ -1,12 +1,12 @@
 export type AiDepartmentRole =
   | 'chief_coordinator' | 'engineering' | 'smart_contract' | 'qa_audit'
   | 'security' | 'trading_strategy' | 'risk' | 'operations'
-  | 'technical_support' | 'finance' | 'compliance';
+  | 'technical_support' | 'finance' | 'compliance' | 'system_ui';
 
 export type AiProviderKey = 'anthropic' | 'openai' | 'deepseek';
 
 const OPUS_ROLES = new Set<AiDepartmentRole>(['chief_coordinator', 'smart_contract', 'qa_audit', 'security', 'risk']);
-const CHATGPT_ROLES = new Set<AiDepartmentRole>(['engineering', 'trading_strategy', 'compliance']);
+const CHATGPT_ROLES = new Set<AiDepartmentRole>(['engineering', 'trading_strategy', 'compliance', 'system_ui']);
 
 export const ROLE_INSTRUCTIONS: Record<AiDepartmentRole, string> = {
   chief_coordinator: 'Chief Coordinator: assign work across departments, synthesize reports, and highlight any inter-department disagreements for the Owner.',
@@ -20,6 +20,7 @@ export const ROLE_INSTRUCTIONS: Record<AiDepartmentRole, string> = {
   technical_support: 'Technical Support: explain RPC/revert errors clearly and maintain a concise open-ticket list.',
   finance: 'Finance: track net P&L, L2 gas costs, and daily AI API spend.',
   compliance: 'Compliance: flag regulatory, tax, or legal questions for a qualified human professional.',
+  system_ui: 'System UI & UX: audit UI performance, touch/click button wiring (Execute, Simulate, Arm), responsive charts, and strict Real vs Demo mode separation across all views.',
 };
 
 export function selectAdvisorModel(

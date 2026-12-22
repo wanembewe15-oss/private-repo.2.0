@@ -6,6 +6,7 @@ test('selectAdvisorModel routes Claude Opus, ChatGPT, and DeepSeek by fixed serv
   assert.deepEqual(selectAdvisorModel('smart_contract').provider, 'anthropic');
   assert.equal(selectAdvisorModel('smart_contract').tier, 'opus');
   assert.equal(selectAdvisorModel('trading_strategy').provider, 'openai');
+  assert.equal(selectAdvisorModel('system_ui').provider, 'openai');
   assert.equal(selectAdvisorModel('operations').provider, 'deepseek');
   assert.equal(selectAdvisorModel('operations', true).provider, 'anthropic');
   assert.equal(selectAdvisorModel('operations', true).tier, 'opus');

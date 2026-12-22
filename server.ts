@@ -2804,7 +2804,7 @@ app.post('/api/admin/ai/briefing', requireAdminAuth, async (_req, res) => {
   if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
   const snap = captureVektorOrgSnapshot();
   const keys = { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY };
-  const roles: AiDepartmentRole[] = ['trading_strategy', 'risk', 'operations', 'finance'];
+  const roles: AiDepartmentRole[] = ['trading_strategy', 'risk', 'operations', 'finance', 'system_ui'];
   try {
     const reports = await Promise.all(roles.map(async (r) => {
       const out = await callDepartmentAdvisor({ role: r, prompt: `3-bullet status brief.\n${buildDepartmentContext(r, snap)}`, keys });

@@ -23,6 +23,7 @@ const DEPARTMENTS: Array<[AiDepartmentRole, string, string]> = [
   ['technical_support', '9. Technical Support', 'DeepSeek'],
   ['finance', '10. Finance', 'DeepSeek'],
   ['compliance', '11. Compliance', 'ChatGPT'],
+  ['system_ui', '12. System UI & UX', 'ChatGPT'],
 ];
 
 export function AdminOrgPanel() {

@@ -28,6 +28,7 @@ export function buildDepartmentContext(role: AiDepartmentRole, snap: VektorOrgSn
     technical_support: `${base}\n- Collector & RPC Telemetry: ${snap.collectorSummary}\n- Guard Armed: ${snap.guardEnabled}`,
     finance: `${base}\n- AI Spend & Budget: ${snap.aiSpendSummary}\n- Guard Min Profit: $${snap.minNetProfitUsd}`,
     compliance: `${base}\n- Scope: Non-custodial flash arbitrage on Base & Arbitrum One; Owner-controlled treasury.`,
+    system_ui: `${base}\n- UI Scope: Verify Execute/Simulate/Arm controls respond on touch & click, charts update cleanly, and Real (Live) vs Demo (Paper) modes stay strictly separated.`,
   };
   return scrubSecrets(sections[role]);
 }
