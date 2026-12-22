@@ -151,7 +151,7 @@ export function AdminOrgPanel() {
             Escalate to Claude Opus (disagreement / hard revert / security)
           </label>
         </div>
-        <textarea rows={3} placeholder="Ask any of the 11 departments for a read-only review, risk assessment, or error diagnosis..." value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs text-slate-100" />
+        <textarea rows={3} placeholder="Ask any of the 12 departments for a read-only review, risk assessment, or error diagnosis..." value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs text-slate-100" />
         {error && <div className="rounded border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">{error}</div>}
         <button type="button" disabled={busy || !prompt.trim()} onClick={() => void askAdvisor()} className="rounded-lg bg-amber-400 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50 cursor-pointer">{busy ? 'Consulting…' : 'Consult Department Advisor'}</button>
       </div>
