@@ -86,7 +86,8 @@ export async function callDepartmentAdvisor(params: {
   const routed = selectAdvisorModel(params.role, Boolean(params.escalated), configured);
   const apiKey = (params.keys[routed.provider] || '').trim();
   if (!apiKey) throw new Error('No AI provider key configured. Add free GEMINI_API_KEY or GROQ_API_KEY in Render Environment.');
-  const system = `${ROLE_INSTRUCTIONS[params.role]} STRICT RULES: Read-only advisor. No private keys, signing, trade execution, code edits, or deployments.`;
+  const STYLE = 'RESPONSE STYLE: Plain text only. No tables, no headings, no HTML tags, no emojis. Format: first line "Verdict: <one sentence>". Then at most 5 short bullets starting with "- ". Then one line "Next step: <one action>". Keep it under 150 words unless the user asks for detail. Use only facts from the provided context; if something is unknown, say so.';
+  const system = `${ROLE_INSTRUCTIONS[params.role]} ${STYLE} STRICT RULES: Read-only advisor. No private keys, signing, trade execution, code edits, or deployments.`;
   if (routed.provider === 'anthropic') {
     const url = ['https:/', ['api', 'anthropic', 'com'].join('.'), 'v1', 'messages'].join('/');
     const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: routed.model, max_tokens: 900, system, messages: [{ role: 'user', content: params.prompt }] }) });
