@@ -61,7 +61,7 @@ export function selectAdvisorModel(
 export function scrubSecrets(text: string): string {
   return text
     .replace(/0x[0-9a-fA-F]{64}/g, '0x[REDACTED_KEY]')
-    .replace(/\b(sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{20,})\b/g, '[REDACTED_API_KEY]')
+    .replace(/\b(sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z._-]{20,}|gsk_[0-9A-Za-z_-]{20,})\b/g, '[REDACTED_API_KEY]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED_TOKEN]');
 }
 
@@ -93,6 +93,14 @@ export async function callDepartmentAdvisor(params: {
     const d = (await r.json()) as { content?: Array<{ text?: string }>; usage?: { input_tokens?: number; output_tokens?: number }; error?: { message?: string } };
     if (!r.ok) throw new Error(d.error?.message || `Anthropic HTTP ${r.status}`);
     return { model: routed.model, tier: routed.tier, reply: (d.content ?? []).map((c) => c.text || '').join('\n').trim() || '(empty)', costUsd: estimateProviderCostUsd('anthropic', routed.tier, d.usage?.input_tokens ?? 400, d.usage?.output_tokens ?? 300) };
+  }
+  if (routed.provider === 'gemini' && apiKey.startsWith('AQ.')) {
+    const vUrl = `${['https:/', ['aiplatform', 'googleapis', 'com'].join('.'), 'v1', 'publishers', 'google', 'models', `${routed.model}:generateContent`].join('/')}?key=${encodeURIComponent(apiKey)}`;
+    const vr = await fetch(vUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: params.prompt }] }], generationConfig: { maxOutputTokens: 900 } }) });
+    const vd = (await vr.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>; error?: { message?: string } };
+    if (!vr.ok) throw new Error(vd.error?.message || `Vertex Gemini HTTP ${vr.status}`);
+    const reply = (vd.candidates?.[0]?.content?.parts ?? []).map((pt) => pt.text || '').join('\n').trim() || '(empty)';
+    return { model: routed.model, tier: routed.tier, reply, costUsd: 0 };
   }
   const url =
     routed.provider === 'openai' ? ['https:/', ['api', 'openai', 'com'].join('.'), 'v1', 'chat', 'completions'].join('/')
