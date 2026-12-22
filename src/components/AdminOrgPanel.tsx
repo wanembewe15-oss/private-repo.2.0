@@ -75,12 +75,32 @@ export function AdminOrgPanel() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Meeting failed.'); }
     finally { setBusy(false); }
   };
+  const [image, setImage] = useState<{ mime: string; data: string; preview: string } | null>(null);
+  const attachImage = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) { setError('Use a PNG, JPEG or WebP picture.'); return; }
+    try {
+      const bmp = await createImageBitmap(file);
+      let scale = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+      for (let q = 0.8; q >= 0.4; q -= 0.1) {
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(bmp.width * scale)); c.height = Math.max(1, Math.round(bmp.height * scale));
+        c.getContext('2d')?.drawImage(bmp, 0, 0, c.width, c.height);
+        const url = c.toDataURL('image/jpeg', q);
+        const data = url.split(',')[1] || '';
+        if (data.length <= 450000) { setImage({ mime: 'image/jpeg', data, preview: url }); return; }
+        scale *= 0.8;
+      }
+      setError('Picture is too large even after shrinking. Crop it and try again.');
+    } catch { setError('Could not read that picture.'); }
+  };
   const askAdvisor = async () => {
     if (!prompt.trim()) return;
     setBusy(true); setError(null);
     try {
-      await readApiJson(await authFetch('/api/admin/ai/consult', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, prompt, escalated }) }), '/api/admin/ai/consult');
-      setPrompt(''); await refreshAll();
+      await readApiJson(await authFetch('/api/admin/ai/consult', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, prompt, escalated, ...(image ? { image: { mime: image.mime, data: image.data } } : {}) }) }), '/api/admin/ai/consult');
+      setPrompt(''); setImage(null); await refreshAll();
     } catch (e) { setError(e instanceof Error ? e.message : 'Advisor request failed.'); setBusy(false); }
   };
 
@@ -173,6 +193,19 @@ export function AdminOrgPanel() {
           </label>
         </div>
         <textarea rows={3} placeholder="Ask any of the 12 departments for a read-only review, risk assessment, or error diagnosis..." value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full rounded-lg border border-slate-800 bg-slate-950 p-2.5 text-xs text-slate-100" />
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:border-sky-400 cursor-pointer">
+            📎 Attach screenshot
+            <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => { void attachImage(e.target.files?.[0]); e.target.value = ''; }} />
+          </label>
+          {image && (
+            <span className="flex items-center gap-2">
+              <img src={image.preview} alt="Attached evidence" className="h-10 rounded border border-slate-700" />
+              <button type="button" onClick={() => setImage(null)} className="text-[11px] text-red-300 hover:underline cursor-pointer">Remove</button>
+            </span>
+          )}
+          <span className="text-[11px] text-amber-300/80">Hide wallet addresses, keys and personal details before attaching. Not every advisor model can read pictures.</span>
+        </div>
         {error && <div className="rounded border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">{error}</div>}
         <button type="button" disabled={busy || !prompt.trim()} onClick={() => void askAdvisor()} className="rounded-lg bg-amber-400 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-50 cursor-pointer">{busy ? 'Consulting…' : 'Consult Department Advisor'}</button>
       </div>
