@@ -68,7 +68,6 @@ export function AdminOrgPanel() {
       await refreshAll();
     } catch (e) { setError(e instanceof Error ? e.message : 'Executive briefing failed.'); setBusy(false); }
   };
-  const runBriefing = async () => { setBusy(true); setError(null); try { await readApiJson(await authFetch('/api/admin/ai/briefing', { method: 'POST' }), '/api/admin/ai/briefing'); await refreshAll(); } catch (e) { setError(e instanceof Error ? e.message : 'Briefing failed.'); setBusy(false); } };
   const runPlatformAudit = async () => {
     setBusy(true); setError(null);
     try {
@@ -105,7 +104,6 @@ export function AdminOrgPanel() {
         </div>
         <div className="flex gap-2">
           <button type="button" disabled={busy} onClick={() => void runExecutiveBriefing()} className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 cursor-pointer">{busy ? 'Briefing…' : 'Chief Coordinator Briefing'}</button>
-          <button type="button" disabled={busy} onClick={() => void runBriefing()} className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 cursor-pointer">{busy ? 'Briefing…' : 'Chief Coordinator Briefing'}</button>
           <button type="button" disabled={busy} onClick={() => void runPlatformAudit()} className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-300 cursor-pointer">{busy ? 'Auditing…' : 'Run Audit'}</button>
           <button type="button" onClick={() => void signOutFirebaseUser().then(() => setSession(null))} className="rounded border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-red-400 cursor-pointer">Sign Out</button>
         </div>

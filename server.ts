@@ -2752,14 +2752,21 @@ function syncAiSpendDay(): void {
   const today = new Date().toISOString().slice(0, 10);
   if (today !== aiSpendDay) { aiSpendDay = today; aiDailySpendUsd = 0; }
 }
-function getAiProviderFlags(): Record<AiProviderKey, boolean> {
+function cleanEnvKey(v: string | undefined): string {
+  return (v || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+function getAiKeys(): Partial<Record<AiProviderKey, string>> {
   return {
-    anthropic: Boolean((process.env.ANTHROPIC_API_KEY || '').trim()),
-    openai: Boolean((process.env.OPENAI_API_KEY || '').trim()),
-    deepseek: Boolean((process.env.DEEPSEEK_API_KEY || '').trim()),
-    gemini: Boolean((process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim()),
-    groq: Boolean((process.env.GROQ_API_KEY || '').trim()),
+    anthropic: cleanEnvKey(process.env.ANTHROPIC_API_KEY),
+    openai: cleanEnvKey(process.env.OPENAI_API_KEY),
+    deepseek: cleanEnvKey(process.env.DEEPSEEK_API_KEY),
+    gemini: cleanEnvKey(process.env.GEMINI_API_KEY) || cleanEnvKey(process.env.GOOGLE_API_KEY) || cleanEnvKey(process.env.VITE_GEMINI_API_KEY),
+    groq: cleanEnvKey(process.env.GROQ_API_KEY),
   };
+}
+function getAiProviderFlags(): Record<AiProviderKey, boolean> {
+  const k = getAiKeys();
+  return { anthropic: !!k.anthropic, openai: !!k.openai, deepseek: !!k.deepseek, gemini: !!k.gemini, groq: !!k.groq };
 }
 app.get('/api/admin/ai/status', requireAdminAuth, (_req, res) => {
   syncAiSpendDay();
@@ -2827,7 +2834,7 @@ app.post('/api/admin/audit/run', requireAdminAuth, async (_req, res) => {
   try {
     const out = await callDepartmentAdvisor({
       role: 'qa_audit', prompt: auditPrompt, escalated: true,
-      keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY, gemini: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY, groq: process.env.GROQ_API_KEY },
+      keys: getAiKeys(),
     });
     aiDailySpendUsd += out.costUsd;
     const findings = parseAuditFindingsJson(out.reply);
@@ -2840,7 +2847,7 @@ app.post('/api/admin/ai/briefing', requireAdminAuth, async (_req, res) => {
   const cap = getAiDailyCapUsd();
   if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
   const snap = captureVektorOrgSnapshot();
-  const keys = { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY };
+  const keys = getAiKeys();
   const roles: AiDepartmentRole[] = ['trading_strategy', 'risk', 'operations', 'finance', 'system_ui'];
   try {
     const reports = await Promise.all(roles.map(async (r) => {
@@ -2869,7 +2876,7 @@ app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedReq
   try {
     const { model, tier, reply, costUsd } = await callDepartmentAdvisor({
       role, prompt: `${userPrompt}\n\nLIVE CONTEXT:\n${buildDepartmentContext(role, captureVektorOrgSnapshot())}`, escalated: Boolean(b.escalated),
-      keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY, gemini: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY, groq: process.env.GROQ_API_KEY },
+      keys: getAiKeys(),
     });
     aiDailySpendUsd += costUsd;
     const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model, tier, promptPreview: userPrompt.slice(0, 120), reply, costUsd };
