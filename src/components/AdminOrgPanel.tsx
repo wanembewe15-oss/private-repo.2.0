@@ -8,7 +8,7 @@ import type { PlatformAuditReport } from '../lib/platformAudit.ts';
 
 interface AdminSession { ok: boolean; uid: string | null; email: string | null; allowlistConfigured: boolean; }
 interface AiAuditEntry { id: string; at: number; role: AiDepartmentRole; model: string; tier: string; promptPreview: string; reply: string; costUsd: number; approvedBy?: string; }
-interface AiStatus { anthropicConfigured: boolean; openaiConfigured: boolean; deepseekConfigured: boolean; dailySpendUsd: number; dailyCapUsd: number; logs: AiAuditEntry[]; }
+interface AiStatus { anthropicConfigured: boolean; openaiConfigured: boolean; deepseekConfigured: boolean; freeTierConfigured?: boolean; dailySpendUsd: number; dailyCapUsd: number; logs: AiAuditEntry[]; }
 interface AuditLatest { report: PlatformAuditReport | null; githubDispatchConfigured: boolean; weeklySchedule: string; }
 
 const DEPARTMENTS: Array<[AiDepartmentRole, string, string]> = [
@@ -100,7 +100,7 @@ export function AdminOrgPanel() {
         <div>
           <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300"><ShieldCheck className="h-4 w-4" />Admin Control Plane · Read-Only AI Organization</div>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Admin: <span className="font-mono text-slate-200">{session.email || session.uid}</span> · Providers: Claude {aiStatus?.anthropicConfigured ? '✓' : '—'} | ChatGPT {aiStatus?.openaiConfigured ? '✓' : '—'} | DeepSeek {aiStatus?.deepseekConfigured ? '✓' : '—'} · Spend: <span className="font-mono text-slate-200">${(aiStatus?.dailySpendUsd ?? 0).toFixed(4)}/${(aiStatus?.dailyCapUsd ?? 5).toFixed(2)}</span>
+            Admin: <span className="font-mono text-slate-200">{session.email || session.uid}</span> · Providers: Claude {aiStatus?.anthropicConfigured ? '✓' : '—'} | ChatGPT {aiStatus?.openaiConfigured ? '✓' : '—'} | DeepSeek {aiStatus?.deepseekConfigured ? '✓' : '—'} | Free Tier {aiStatus?.freeTierConfigured ? '✓ ($0)' : '—'} · Spend: <span className="font-mono text-slate-200">${(aiStatus?.dailySpendUsd ?? 0).toFixed(4)}/${(aiStatus?.dailyCapUsd ?? 5).toFixed(2)}</span>
           </p>
         </div>
         <div className="flex gap-2">

@@ -2757,6 +2757,8 @@ function getAiProviderFlags(): Record<AiProviderKey, boolean> {
     anthropic: Boolean((process.env.ANTHROPIC_API_KEY || '').trim()),
     openai: Boolean((process.env.OPENAI_API_KEY || '').trim()),
     deepseek: Boolean((process.env.DEEPSEEK_API_KEY || '').trim()),
+    gemini: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+    groq: Boolean((process.env.GROQ_API_KEY || '').trim()),
   };
 }
 app.get('/api/admin/ai/status', requireAdminAuth, (_req, res) => {
@@ -2766,6 +2768,7 @@ app.get('/api/admin/ai/status', requireAdminAuth, (_req, res) => {
     anthropicConfigured: providers.anthropic,
     openaiConfigured: providers.openai,
     deepseekConfigured: providers.deepseek,
+    freeTierConfigured: providers.gemini || providers.groq,
     dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)),
     dailyCapUsd: getAiDailyCapUsd(),
     logs: aiAuditLog.slice(-20).reverse(),
@@ -2832,7 +2835,7 @@ app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedReq
   try {
     const { model, tier, reply, costUsd } = await callDepartmentAdvisor({
       role, prompt: `${userPrompt}\n\nLIVE CONTEXT:\n${buildDepartmentContext(role, captureVektorOrgSnapshot())}`, escalated: Boolean(b.escalated),
-      keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY },
+      keys: { anthropic: process.env.ANTHROPIC_API_KEY, openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY, gemini: process.env.GEMINI_API_KEY, groq: process.env.GROQ_API_KEY },
     });
     aiDailySpendUsd += costUsd;
     const entry: AiAuditEntry = { id: `ai-${Date.now()}`, at: Date.now(), role, model, tier, promptPreview: userPrompt.slice(0, 120), reply, costUsd };

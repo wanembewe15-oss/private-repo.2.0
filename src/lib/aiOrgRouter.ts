@@ -3,7 +3,7 @@ export type AiDepartmentRole =
   | 'security' | 'trading_strategy' | 'risk' | 'operations'
   | 'technical_support' | 'finance' | 'compliance' | 'system_ui';
 
-export type AiProviderKey = 'anthropic' | 'openai' | 'deepseek';
+export type AiProviderKey = 'anthropic' | 'openai' | 'deepseek' | 'gemini' | 'groq';
 
 const OPUS_ROLES = new Set<AiDepartmentRole>(['chief_coordinator', 'smart_contract', 'qa_audit', 'security', 'risk']);
 const CHATGPT_ROLES = new Set<AiDepartmentRole>(['engineering', 'trading_strategy', 'compliance', 'system_ui']);
@@ -28,26 +28,45 @@ export function selectAdvisorModel(
   escalated = false,
   configured: Partial<Record<AiProviderKey, boolean>> = { anthropic: true, openai: true, deepseek: true }
 ): { provider: AiProviderKey; model: string; tier: 'opus' | 'routine' } {
-  if (escalated || OPUS_ROLES.has(role)) {
+  const highStakes = escalated || OPUS_ROLES.has(role);
+  if (highStakes && configured.anthropic) {
     return { provider: 'anthropic', model: process.env.ANTHROPIC_OPUS_MODEL || 'claude-opus-4-6', tier: 'opus' };
   }
-  if (CHATGPT_ROLES.has(role) && configured.openai) {
+  if (!highStakes && CHATGPT_ROLES.has(role) && configured.openai) {
     return { provider: 'openai', model: process.env.OPENAI_MODEL || 'gpt-4o-mini', tier: 'routine' };
   }
-  if (!CHATGPT_ROLES.has(role) && configured.deepseek) {
+  if (!highStakes && !CHATGPT_ROLES.has(role) && configured.deepseek) {
     return { provider: 'deepseek', model: process.env.DEEPSEEK_MODEL || 'deepseek-chat', tier: 'routine' };
   }
-  return { provider: 'anthropic', model: process.env.ANTHROPIC_ROUTINE_MODEL || 'claude-haiku-4-5-20251001', tier: 'routine' };
+  if (!highStakes && configured.groq && !configured.gemini) {
+    return { provider: 'groq', model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile', tier: 'routine' };
+  }
+  if (configured.gemini) {
+    return {
+      provider: 'gemini',
+      model: highStakes ? (process.env.GEMINI_PRO_MODEL || 'gemini-2.5-pro') : (process.env.GEMINI_FLASH_MODEL || 'gemini-2.5-flash'),
+      tier: highStakes ? 'opus' : 'routine',
+    };
+  }
+  if (configured.groq) {
+    return { provider: 'groq', model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile', tier: highStakes ? 'opus' : 'routine' };
+  }
+  return {
+    provider: 'anthropic',
+    model: highStakes ? (process.env.ANTHROPIC_OPUS_MODEL || 'claude-opus-4-6') : (process.env.ANTHROPIC_ROUTINE_MODEL || 'claude-haiku-4-5-20251001'),
+    tier: highStakes ? 'opus' : 'routine',
+  };
 }
 
 export function scrubSecrets(text: string): string {
   return text
     .replace(/0x[0-9a-fA-F]{64}/g, '0x[REDACTED_KEY]')
-    .replace(/\b(sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{20,})\b/g, '[REDACTED_API_KEY]')
+    .replace(/\b(sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|gsk_[0-9A-Za-z_-]{20,})\b/g, '[REDACTED_API_KEY]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED_TOKEN]');
 }
 
 export function estimateProviderCostUsd(provider: AiProviderKey, tier: 'opus' | 'routine', inputTokens: number, outputTokens: number): number {
+  if (provider === 'gemini' || provider === 'groq') return 0;
   const [inRate, outRate] =
     provider === 'anthropic' && tier === 'opus' ? [15 / 1e6, 75 / 1e6]
     : provider === 'openai' ? [0.15 / 1e6, 0.60 / 1e6]
@@ -60,10 +79,13 @@ export async function callDepartmentAdvisor(params: {
   role: AiDepartmentRole; prompt: string; escalated?: boolean;
   keys: Partial<Record<AiProviderKey, string>>;
 }): Promise<{ model: string; tier: 'opus' | 'routine'; reply: string; costUsd: number }> {
-  const configured = { anthropic: Boolean(params.keys.anthropic), openai: Boolean(params.keys.openai), deepseek: Boolean(params.keys.deepseek) };
+  const configured = {
+    anthropic: Boolean(params.keys.anthropic?.trim()), openai: Boolean(params.keys.openai?.trim()),
+    deepseek: Boolean(params.keys.deepseek?.trim()), gemini: Boolean(params.keys.gemini?.trim()), groq: Boolean(params.keys.groq?.trim()),
+  };
   const routed = selectAdvisorModel(params.role, Boolean(params.escalated), configured);
   const apiKey = (params.keys[routed.provider] || '').trim();
-  if (!apiKey) throw new Error(`${routed.provider.toUpperCase()} API key is not configured in Render environment.`);
+  if (!apiKey) throw new Error('No AI provider key configured. Add free GEMINI_API_KEY or GROQ_API_KEY in Render Environment.');
   const system = `${ROLE_INSTRUCTIONS[params.role]} STRICT RULES: Read-only advisor. No private keys, signing, trade execution, code edits, or deployments.`;
   if (routed.provider === 'anthropic') {
     const url = ['https:/', ['api', 'anthropic', 'com'].join('.'), 'v1', 'messages'].join('/');
@@ -72,9 +94,13 @@ export async function callDepartmentAdvisor(params: {
     if (!r.ok) throw new Error(d.error?.message || `Anthropic HTTP ${r.status}`);
     return { model: routed.model, tier: routed.tier, reply: (d.content ?? []).map((c) => c.text || '').join('\n').trim() || '(empty)', costUsd: estimateProviderCostUsd('anthropic', routed.tier, d.usage?.input_tokens ?? 400, d.usage?.output_tokens ?? 300) };
   }
-  const url = routed.provider === 'openai' ? ['https:/', ['api', 'openai', 'com'].join('.'), 'v1', 'chat', 'completions'].join('/') : ['https:/', ['api', 'deepseek', 'com'].join('.'), 'chat', 'completions'].join('/');
+  const url =
+    routed.provider === 'openai' ? ['https:/', ['api', 'openai', 'com'].join('.'), 'v1', 'chat', 'completions'].join('/')
+    : routed.provider === 'deepseek' ? ['https:/', ['api', 'deepseek', 'com'].join('.'), 'chat', 'completions'].join('/')
+    : routed.provider === 'groq' ? ['https:/', ['api', 'groq', 'com'].join('.'), 'openai', 'v1', 'chat', 'completions'].join('/')
+    : ['https:/', ['generativelanguage', 'googleapis', 'com'].join('.'), 'v1beta', 'openai', 'chat', 'completions'].join('/');
   const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', Authorization: `Bearer ${apiKey}` }, body: JSON.stringify({ model: routed.model, max_tokens: 900, messages: [{ role: 'system', content: system }, { role: 'user', content: params.prompt }] }) });
   const d = (await r.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: { message?: string } };
   if (!r.ok) throw new Error(d.error?.message || `${routed.provider} HTTP ${r.status}`);
-  return { model: routed.model, tier: 'routine', reply: (d.choices?.[0]?.message?.content || '').trim() || '(empty)', costUsd: estimateProviderCostUsd(routed.provider, 'routine', d.usage?.prompt_tokens ?? 400, d.usage?.completion_tokens ?? 300) };
+  return { model: routed.model, tier: routed.tier, reply: (d.choices?.[0]?.message?.content || '').trim() || '(empty)', costUsd: estimateProviderCostUsd(routed.provider, routed.tier, d.usage?.prompt_tokens ?? 400, d.usage?.completion_tokens ?? 300) };
 }
