@@ -2865,6 +2865,39 @@ app.post('/api/admin/ai/briefing', requireAdminAuth, async (_req, res) => {
     res.json({ entry, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
   } catch (e) { res.status(502).json({ error: e instanceof Error ? e.message : 'Executive briefing failed' }); }
 });
+
+app.post('/api/admin/ai/meeting', requireAdminAuth, async (req, res) => {
+  syncAiSpendDay();
+  const cap = getAiDailyCapUsd();
+  if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
+  const b = (req.body ?? {}) as { topic?: unknown; roles?: unknown; rounds?: unknown };
+  const topic = scrubSecrets(String(b.topic ?? '')).trim().slice(0, 1500);
+  if (!topic) { res.status(400).json({ error: 'Meeting topic is required.' }); return; }
+  const valid = new Set(Object.keys(ROLE_INSTRUCTIONS));
+  const roles = (Array.isArray(b.roles) ? b.roles : []).map(String).filter((r, k, a) => valid.has(r) && r !== 'chief_coordinator' && a.indexOf(r) === k).slice(0, 5) as AiDepartmentRole[];
+  if (roles.length < 2) { res.status(400).json({ error: 'Pick at least 2 departments.' }); return; }
+  const rounds = Number(b.rounds) === 2 ? 2 : 1;
+  const snap = captureVektorOrgSnapshot();
+  const keys = getAiKeys();
+  const say = async (role: AiDepartmentRole, prompt: string, escalated = false) => {
+    if (aiDailySpendUsd >= cap) throw new Error('Daily AI spend limit reached mid-meeting.');
+    const o = await callDepartmentAdvisor({ role, prompt, keys, escalated });
+    aiDailySpendUsd += o.costUsd;
+    return o;
+  };
+  try {
+    const r1 = await Promise.all(roles.map(async (r) => ({ r, o: await say(r, `MEETING TOPIC: ${topic}\nGive your department's view only.\n${buildDepartmentContext(r, snap)}`) })));
+    let log = r1.map(({ r, o }) => `[${r}]: ${o.reply}`).join('\n\n');
+    if (rounds === 2) {
+      const r2 = await Promise.all(roles.map(async (r) => ({ r, o: await say(r, `MEETING TOPIC: ${topic}\nColleagues said:\n${log}\nRespond: name any disagreement and say what you would change.`) })));
+      log += '\n\n--- ROUND 2 ---\n\n' + r2.map(({ r, o }) => `[${r}]: ${o.reply}`).join('\n\n');
+    }
+    const chair = await say('chief_coordinator', `Chair this meeting. Topic: ${topic}\n${log}\nList decisions needed from the Owner, open disagreements, and action items the Owner can do.`, true);
+    const entry: AiAuditEntry = { id: `meet-${Date.now()}`, at: Date.now(), role: 'chief_coordinator', model: chair.model, tier: 'opus', promptPreview: `Meeting: ${topic.slice(0, 80)}`, reply: `${chair.reply}\n\n=== TRANSCRIPT ===\n${log}`, costUsd: chair.costUsd };
+    aiAuditLog.push(entry);
+    res.json({ entry, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
+  } catch (e) { res.status(502).json({ error: e instanceof Error ? e.message : 'Meeting failed' }); }
+});
 app.post('/api/admin/ai/consult', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
   syncAiSpendDay();
   const cap = getAiDailyCapUsd();
