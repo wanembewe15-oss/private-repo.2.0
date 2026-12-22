@@ -38,7 +38,7 @@ export function selectAdvisorModel(
   if (!highStakes && !CHATGPT_ROLES.has(role) && configured.deepseek) {
     return { provider: 'deepseek', model: process.env.DEEPSEEK_MODEL || 'deepseek-chat', tier: 'routine' };
   }
-  if (!highStakes && configured.groq && !configured.gemini) {
+  if (!highStakes && !CHATGPT_ROLES.has(role) && configured.groq) {
     return { provider: 'groq', model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile', tier: 'routine' };
   }
   if (configured.gemini) {
