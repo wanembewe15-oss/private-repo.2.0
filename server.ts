@@ -8871,6 +8871,10 @@ async function startServer() {
     child.stderr?.on('data', (d) => process.stderr.write(String(d)));
   }
 
+  app.all('/api/*', (req, res) => {
+    res.status(404).json({ error: `API route not found: ${req.method} ${req.path}` });
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(serverDir, 'dist');
     app.use(express.static(distPath));
