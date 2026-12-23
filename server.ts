@@ -2788,6 +2788,79 @@ app.post('/api/admin/ai/approve', requireAdminAuth, (req: AuthenticatedRequest, 
   entry.approvedBy = req.authEmail || req.authUid || 'owner';
   res.json({ ok: true, entry });
 });
+interface AiProposal {
+  id: string; at: number; role: string; model: string; file: string; reason: string;
+  edits: Array<{ find: string; replace: string }>;
+  status: 'proposed' | 'approved' | 'rejected'; decidedBy?: string;
+}
+const aiProposals: AiProposal[] = [];
+const PROPOSAL_ROLES = new Set(['engineering', 'system_ui', 'technical_support']);
+function isProposalPathAllowed(rel: string): boolean {
+  if (rel.includes('..') || rel.includes('\\') || rel.startsWith('/')) return false;
+  if (!/^(src\/components|src\/lib|tests)\/[A-Za-z0-9_./-]+\.(ts|tsx)$/.test(rel)) return false;
+  return rel !== 'src/lib/aiOrgRouter.ts' && rel !== 'src/components/AdminOrgPanel.tsx';
+}
+function parseProposalEdits(text: string): { reason: string; edits: Array<{ find: string; replace: string }> } | null {
+  const reason = (text.match(/REASON:\s*(.+)/)?.[1] || '').trim().slice(0, 300);
+  const edits: Array<{ find: string; replace: string }> = [];
+  const re = /@@FIND@@\r?\n([\s\S]*?)\r?\n@@WITH@@\r?\n([\s\S]*?)\r?\n@@END@@/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) && edits.length < 3) {
+    if (m[1].trim()) edits.push({ find: m[1], replace: m[2] });
+  }
+  return edits.length ? { reason: reason || 'No reason given', edits } : null;
+}
+function applyProposalEdits(src: string, edits: Array<{ find: string; replace: string }>): string | null {
+  let out = src;
+  for (const e of edits) {
+    if (out.split(e.find).length - 1 !== 1) return null;
+    out = out.replace(e.find, () => e.replace);
+  }
+  return out === src ? null : out;
+}
+app.get('/api/admin/ai/proposals', requireAdminAuth, (_req, res) => {
+  res.json({ proposals: aiProposals.slice(-30).reverse() });
+});
+app.post('/api/admin/ai/proposals', requireAdminAuth, async (req: AuthenticatedRequest, res) => {
+  syncAiSpendDay();
+  const cap = getAiDailyCapUsd();
+  if (aiDailySpendUsd >= cap) { res.status(429).json({ error: `Daily AI spend limit ($${cap.toFixed(2)}) reached.` }); return; }
+  const b = (req.body ?? {}) as { role?: unknown; file?: unknown; request?: unknown };
+  const role = String(b.role ?? '');
+  if (!PROPOSAL_ROLES.has(role)) { res.status(400).json({ error: 'Only Engineering, System UI and Technical Support can propose changes.' }); return; }
+  const file = String(b.file ?? '').trim();
+  if (!isProposalPathAllowed(file)) { res.status(400).json({ error: 'That file is not allowed. Use a .ts or .tsx file under src/components, src/lib or tests (not the AI router or admin panel).' }); return; }
+  const request = scrubSecrets(String(b.request ?? '').trim()).slice(0, 2000);
+  if (!request) { res.status(400).json({ error: 'Describe the change you want.' }); return; }
+  let source = '';
+  try {
+    const { readFile } = await import('node:fs/promises');
+    source = await readFile(path.resolve(serverDir, file), 'utf8');
+  } catch { res.status(404).json({ error: 'File not found on the server.' }); return; }
+  if (source.length > 24000) { res.status(400).json({ error: 'File is too large for an advisor edit (24,000 character limit).' }); return; }
+  const prompt = `CODE EDIT TASK. Ignore the usual Verdict/bullets format for this reply and output ONLY the format below.\nFile: ${file}\nRequest: ${request}\n\nFormat:\nREASON: <one sentence>\n@@FIND@@\n<exact existing text, copied character for character, appearing once in the file>\n@@WITH@@\n<replacement text>\n@@END@@\n\nUse at most 3 blocks. Keep each block small. Do not touch secrets, keys, signing or trade execution. If the request cannot be done safely, reply exactly: REASON: cannot do safely\n\nCURRENT FILE:\n${scrubSecrets(source)}`;
+  try {
+    const out = await callDepartmentAdvisor({ role: role as AiDepartmentRole, prompt, keys: getAiKeys() });
+    aiDailySpendUsd += out.costUsd;
+    const parsed = parseProposalEdits(out.reply);
+    if (!parsed) { res.status(422).json({ error: 'The advisor did not return a usable edit. Try a smaller, more specific request.' }); return; }
+    if (applyProposalEdits(source, parsed.edits) === null) { res.status(422).json({ error: 'The advisor edit did not match the file exactly, so it was discarded. Try again.' }); return; }
+    const proposal: AiProposal = { id: `prop-${Date.now()}`, at: Date.now(), role, model: out.model, file, reason: parsed.reason, edits: parsed.edits, status: 'proposed' };
+    aiProposals.push(proposal);
+    if (aiProposals.length > 50) aiProposals.shift();
+    res.json({ proposal, dailySpendUsd: Number(aiDailySpendUsd.toFixed(4)), dailyCapUsd: cap });
+  } catch (e) { res.status(502).json({ error: e instanceof Error ? e.message : 'Proposal request failed' }); }
+});
+app.post('/api/admin/ai/proposals/decide', requireAdminAuth, (req: AuthenticatedRequest, res) => {
+  const b = (req.body ?? {}) as { id?: unknown; decision?: unknown };
+  const p = aiProposals.find((x) => x.id === String(b.id ?? ''));
+  if (!p) { res.status(404).json({ error: 'Proposal not found.' }); return; }
+  if (p.status !== 'proposed') { res.status(409).json({ error: `Already ${p.status}.` }); return; }
+  if (b.decision !== 'approve' && b.decision !== 'reject') { res.status(400).json({ error: 'Decision must be approve or reject.' }); return; }
+  p.status = b.decision === 'approve' ? 'approved' : 'rejected';
+  p.decidedBy = req.authEmail || req.authUid || 'owner';
+  res.json({ ok: true, proposal: p });
+});
 function captureVektorOrgSnapshot(): VektorOrgSnapshot {
   syncAiSpendDay();
   const opps = cachedOpportunities?.data ?? [];
