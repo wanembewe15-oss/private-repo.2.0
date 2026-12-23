@@ -92,6 +92,7 @@ export async function callDepartmentAdvisor(params: {
   if (img) {
     if (!/^image\/(png|jpeg|webp)$/.test(img.mime)) throw new Error('Unsupported image type. Use PNG, JPEG or WebP.');
     if (img.data.length > 600000) throw new Error('Image is too large. Use a smaller screenshot.');
+    if (routed.provider === 'groq' && process.env.GROQ_VISION_MODEL?.trim()) routed.model = process.env.GROQ_VISION_MODEL.trim();
     if (routed.provider === 'deepseek' || (routed.provider === 'groq' && routed.model.startsWith('openai/gpt-oss'))) {
       throw new Error(`The selected advisor model (${routed.model}) cannot read images. Remove the picture or use a vision-capable model.`);
     }
